@@ -42,7 +42,8 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LANE_TOOLS, laneCallContext, newLaneContext, prependLaneBlock } from "./session/laneStatus.js";
+import { dispatchDriftCheck, resolveDriftReminder, type DriftHandlerResult } from "./session/driftDispatch.js";
+import { LANE_TOOLS, isUsableConversationId, laneCallContext, newLaneContext, prependLaneBlock, prependLaneBlockPart } from "./session/laneStatus.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { appendHostImageRoute, HOST_IMAGE_ROUTING_GUIDANCE } from "./tools/hostImageRouting.js";
@@ -907,6 +908,8 @@ export function createServer() {
     // within the handler body (e.g. imageCaptioner, embeddings backfill).
     // Drift-fix D-2a: this call's lane context (conversation, program, recorded blocks).
     const laneCtx = newLaneContext(args, name, server.getClientVersion?.()?.name);
+    // A session_detect_drift answer the handler verified: its lane block goes in a separate text part.
+    let verifiedDrift = false;
     const invocationContext = rootSpan ? trace.setSpan(otelContext.active(), rootSpan) : otelContext.active();
     return laneCallContext.run(laneCtx, () => otelContext.with(invocationContext, async () => {
       const _ddStart = Date.now();
@@ -957,8 +960,8 @@ export function createServer() {
           case "session_save_ledger":
             if (!SESSION_MEMORY_ENABLED) throw new Error("Session memory not configured. Set SUPABASE_URL and SUPABASE_KEY.");
             result = await sessionSaveLedgerHandler(args);
-            // GATE 5: the handler resets the drift timer itself, and only when
-            // it wrote an entry (not on a refusal or the greeting-only skip).
+            // GATE 5: the handler records a ledger checkpoint itself, only when it wrote an entry. A checkpoint
+            // never clears the drift reminder; only a completed session_detect_drift does.
             // Savings sync (paid, opt-in, fail-soft): session end is the natural
             // push point. pushSavings gates itself — disabled/free/no-jwt all
             // return without a request, and nothing here awaits it.
@@ -970,9 +973,12 @@ export function createServer() {
             // REVIEWER NOTE: v0.4.0 passes the server reference so the
             // handler can trigger resource update notifications after
             // a successful save. See notifyResourceUpdate() above.
-            result = await sessionSaveHandoffHandler(args, server); // Handoff sync (paid, opt-in, fail-soft): seal to the account's
-            // devices and relay ciphertext. Gated entirely inside the module.
-            void import("./sync/handoffSync.js").then(m => m.pushHandoffFromArgs(args)).catch(() => {});
+            result = await sessionSaveHandoffHandler(args, server);
+            // Handoff sync (paid, opt-in, fail-soft): seal to the account's devices and relay ciphertext, only after a
+            // saved handoff (a refused or failed save relays nothing). Gated entirely inside the module.
+            if (result && !result.isError) {
+              void import("./sync/handoffSync.js").then(m => m.pushHandoffFromArgs(args)).catch(() => {});
+            }
             break;
 
           case "session_share_project_memory":
@@ -1141,10 +1147,14 @@ export function createServer() {
 
           case "session_detect_drift":
             if (!SESSION_MEMORY_ENABLED) throw new Error("Session memory not configured. Set SUPABASE_URL and SUPABASE_KEY.");
-            result = await sessionDetectDriftHandler(args);
-            // GATE 5: Reset drift timer — detect_drift is the canonical check
-            { const cid = (args as Record<string, unknown>)?.conversation_id as string | undefined;
-              if (cid) { const { noteDriftCheck } = await import("./session/sessionContext.js"); noteDriftCheck(cid); } }
+            {
+              // GATE 5: only a drift answer for this project, scoped to this conversation, resets the reminder (for
+              // the session live at entry); a failure, an unscoped answer or a rejected one leaves it due. Credited
+              // before the reminder below is decided, so a valid check never carries its own overdue notice.
+              const drift = await dispatchDriftCheck(args, sessionDetectDriftHandler as (a: unknown) => Promise<DriftHandlerResult>);
+              if (!drift.isError) verifiedDrift = true;
+              result = drift as typeof result;
+            }
             break;
 
           case "session_set_program_register":
@@ -1276,10 +1286,20 @@ export function createServer() {
         // hook dependency — works on any host, not just Claude Code.
         if (result && !result.isError && Array.isArray(result.content)) {
           const convId = (args as Record<string, unknown>)?.conversation_id as string | undefined;
-          if (convId) {
+          // Only a scope that can satisfy it gets the mandatory reminder: an id session_detect_drift accepts, and a
+          // storage that can run the check (local-only memory cannot).
+          if (isUsableConversationId(convId)) {
             try {
-              const { getDriftReminder } = await import("./session/sessionContext.js");
-              const reminder = getDriftReminder(convId);
+              const { getStorage } = await import("./storage/index.js");
+              const storage = await getStorage();
+              if (typeof (storage as { detectDrift?: unknown }).detectDrift !== "function") throw new Error("no drift check");
+              const cloudMemoryCall = name === SESSION_LOAD_CONTEXT_TOOL.name ||
+                name === SESSION_SAVE_LEDGER_TOOL.name || name === SESSION_SAVE_HANDOFF_TOOL.name;
+              const { getDriftGoalState } = storage as typeof storage & {
+                getDriftGoalState?: (project: string, conversationId: string) => Promise<{ checkedAt: string | null }>;
+              };
+              const reminder = await resolveDriftReminder(convId,
+                cloudMemoryCall ? getDriftGoalState?.bind(storage) : undefined);
               if (reminder) {
                 result.content.push({ type: "text" as const, text: reminder });
               }
@@ -1288,7 +1308,10 @@ export function createServer() {
         }
 
         // Drift-fix D-2a: the lane block goes at character 0 of the first text, never on an error result.
-        if (result && !result.isError && LANE_TOOLS.has(name)) prependLaneBlock(result, laneCtx);
+        if (result && !result.isError && LANE_TOOLS.has(name)) {
+          if (verifiedDrift) prependLaneBlockPart(result, laneCtx);
+          else prependLaneBlock(result, laneCtx);
+        }
 
         // Sanitize all text content returning from MCP tools to prevent prompt injection
         if (result && Array.isArray(result.content)) {

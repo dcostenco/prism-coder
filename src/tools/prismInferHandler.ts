@@ -76,6 +76,7 @@ import { LOCAL_IMAGE_ERRORS, LOCAL_IMAGE_SELECTION_MS, localImageRequestProblem,
 import { selectedOllamaCodingModel } from "../utils/ollamaCodingModels.js";
 import { LOCAL_CODING_SELECTION_MS, selectUnassignedCodingModel } from "../utils/localCodingModelSelection.js";
 import { configuredHostProfiles, type HostProfile } from "../utils/executionRoles.js";
+import { getDriftGeneration } from "../session/sessionContext.js";
 import {
     DEFAULT_PRISM_ROUTE_TOOLS,
     applyLocalRouteContract,
@@ -1071,6 +1072,7 @@ type MemoryRecord = Record<string, unknown>;
 export interface PreparedInferArgs {
     args: PrismInferArgs;
     memory?: { project: string; depth: InferContextDepth };
+    fitProjectSystem?: (budgetBytes: number) => string | undefined;
 }
 
 /** An approved task names its provider/model; later settings changes cannot retarget it. */
@@ -1117,15 +1119,10 @@ function pickMemoryFields(
     return picked;
 }
 
-/**
- * Build a bounded, injection-resistant historical context block for a local
- * worker. The depth controls history count; it never changes the user's task.
- */
-export function formatLocalWorkerMemory(
-    project: string,
+function localWorkerMemoryParts(
     depth: InferContextDepth,
     rawContext: unknown,
-): string {
+) {
     const context = asMemoryRecord(rawContext);
     const historySource = depth === "deep"
         ? (Array.isArray(context.session_history) ? context.session_history : context.recent_sessions)
@@ -1135,10 +1132,14 @@ export function formatLocalWorkerMemory(
         ? historySource.slice(0, historyLimit).map((entry) =>
             pickMemoryFields(asMemoryRecord(entry), MEMORY_HISTORY_FIELDS))
         : [];
+    return { handoff: pickMemoryFields(context, MEMORY_HANDOFF_FIELDS), history };
+}
+
+function renderLocalWorkerMemory(project: string, depth: InferContextDepth, handoff: MemoryRecord, history: readonly MemoryRecord[]): string {
     const payload = {
         project,
         context_depth: depth,
-        handoff: pickMemoryFields(context, MEMORY_HANDOFF_FIELDS),
+        handoff,
         recent_sessions: history,
     };
     const escapedJson = JSON.stringify(payload)
@@ -1150,6 +1151,34 @@ export function formatLocalWorkerMemory(
         escapedJson,
         "</prism_memory>",
     ].join("\n");
+}
+
+/** Build a bounded historical context block without changing the user's task. */
+export function formatLocalWorkerMemory(project: string, depth: InferContextDepth, rawContext: unknown): string {
+    const { handoff, history } = localWorkerMemoryParts(depth, rawContext);
+    return renderLocalWorkerMemory(project, depth, handoff, history);
+}
+
+/** Context records are newest-first. Serialized prefixes grow monotonically. */
+function fitOptionalHistory<T>(
+    items: readonly T[],
+    fits: (kept: readonly T[]) => boolean,
+): readonly T[] | undefined {
+    if (fits(items)) return items;
+    if (!fits([])) return undefined;
+    let low = 1;
+    let high = items.length - 1;
+    let best = 0;
+    while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        if (fits(items.slice(0, mid))) {
+            best = mid;
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+    return items.slice(0, best);
 }
 
 async function loadProjectMemory(project: string, depth: InferContextDepth): Promise<unknown> {
@@ -1173,13 +1202,23 @@ export async function prepareMemoryAwareInferArgs(
     }
     const depth = configuredDepth as InferContextDepth;
     const project = args.project.trim();
-    const memory = formatLocalWorkerMemory(project, depth, await loader(project, depth));
-    const system = [args.system, LOCAL_WORKER_MEMORY_INSTRUCTION, memory]
-        .filter((part): part is string => typeof part === "string" && part.length > 0)
-        .join("\n\n");
+    const { handoff, history } = localWorkerMemoryParts(depth, await loader(project, depth));
+    const callerSystem = args.system;
+    const renderSystem = (context: MemoryRecord, recent: readonly MemoryRecord[]) =>
+        [callerSystem, LOCAL_WORKER_MEMORY_INSTRUCTION, renderLocalWorkerMemory(project, depth, context, recent)]
+            .filter(Boolean).join("\n\n");
+    const system = renderSystem(handoff, history);
     return {
         args: { ...args, project, context_depth: depth, system },
         memory: { project, depth },
+        fitProjectSystem: budgetBytes => {
+            const fits = (context: MemoryRecord, recent: readonly MemoryRecord[]) =>
+                Buffer.byteLength(renderSystem(context, recent), "utf8") <= budgetBytes;
+            const recent = fitOptionalHistory(history, kept => fits(handoff, kept));
+            if (recent) return renderSystem(handoff, recent);
+            const withoutHandoff = fitOptionalHistory(history, kept => fits({}, kept));
+            return withoutHandoff?.length ? renderSystem({}, withoutHandoff) : callerSystem;
+        },
     };
 }
 
@@ -2174,6 +2213,8 @@ export interface PrismInferResult {
     multi_turn?: MultiTurnEntitlement;
     /** How many prior turns this call carried (a count, never content). */
     history_turns?: number;
+    /** Numeric admission diagnostics for an oversized oMLX request. */
+    context_budget?: { input_bytes: number; output_tokens: number; reserve_tokens: number; window_tokens: number };
     /** When the 4b screen hedged on a multi-turn call: what the 9b's second
      *  read did (cleared_9b, confirmed_9b, reserved_9b, deadline, skipped_*). */
     layer1_second_read?: string;
@@ -2233,6 +2274,8 @@ export interface PrismInferResult {
  */
 export interface InferDeps {
     localOnly?: boolean;
+    /** Available only on new requests with auto-attached project memory. */
+    fitProjectSystem?: PreparedInferArgs["fitProjectSystem"];
     /** Internal policy for callers that own a separate configured-provider fallback. */
     requireConfirmedLocalExhaustion?: boolean;
     /** Host-owned ordinary local bridge budget, never read from tool arguments. */
@@ -2658,7 +2701,11 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             requireBudget();
             const target = await detect().catch(error => { requireBudget(); throw error; });
             requireBudget();
-            releaseDevice = await runtime!.acquire(undefined, { recoveryProviderId: target.url });
+            releaseDevice = await runtime!.acquire(undefined, {
+                recoveryProviderId: target.url,
+                deadlineMs: executionDeadline,
+                signal: context?.signal,
+            });
             requireBudget();
             // Before Layer 1 or anything else: a stale marker of this provider
             // is cleared on proof, or the call is refused.
@@ -3145,9 +3192,30 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
             throw new Error(`prism_infer: ${reason}; explicit oMLX will not substitute another backend`);
         }
         // Fit is conservative in UTF-8 bytes; refuse before changing Ollama state.
-        const inputBytes = Buffer.byteLength(args.prompt + (args.system ?? ""), "utf8")
+        const requestBytes = Buffer.byteLength(args.prompt, "utf8")
+            + (image ? 0 : 8)
             + (args.messages ?? []).reduce((n, turn) => n + Buffer.byteLength(turn.content, "utf8") + 8, 0);
-        if (inputBytes + localMaxTokens + 1_300 > omlxTarget.contextTokens) {
+        const reserveTokens = 1_300;
+        const systemBudget = omlxTarget.contextTokens - localMaxTokens - reserveTokens - requestBytes;
+        const systemFramingBytes = image ? 0 : 8;
+        const systemSize = (system?: string) =>
+            system === undefined ? 0 : Buffer.byteLength(system, "utf8") + systemFramingBytes;
+        const defaultTextSystem = () => image ? undefined : clinicalPlanScaffold(args.prompt) || undefined;
+        let systemBytes = systemSize(args.system ?? defaultTextSystem());
+        if (systemBytes > systemBudget && !image && mode === "code" && deps.fitProjectSystem) {
+            const system = deps.fitProjectSystem(systemBudget - systemFramingBytes) ?? defaultTextSystem();
+            args = { ...args, system };
+            systemBytes = systemSize(system);
+        }
+        if (systemBytes > systemBudget) {
+            if (wantReport) {
+                const reason = "omlx_ctx_insufficient";
+                attempts.push({ tier: "omlx", reason });
+                return { ...refusedResult(reason), context_budget: {
+                    input_bytes: requestBytes + systemBytes, output_tokens: localMaxTokens,
+                    reserve_tokens: reserveTokens, window_tokens: omlxTarget.contextTokens,
+                } };
+            }
             throw new Error("prism_infer: omlx_ctx_insufficient");
         }
         attempts.push({ tier: "omlx", reason: "authenticated_model_detected" });
@@ -4804,7 +4872,7 @@ export function inferResponseHeader(
 const STRUCTURED_INFER_FIELDS = [
     "selection", "host_handoff",
     "output", "backend", "model_picked", "ram_free_mb", "latency_ms", "used_cloud",
-    "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer",
+    "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer", "context_budget",
     "prompt_tokens", "completion_tokens", "quality_gate_failed", "entitlements_source", "output_origin",
 ] as const satisfies readonly (keyof PrismInferResult)[];
 
@@ -4851,6 +4919,11 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
                 ? `Invalid arguments for prism_infer: with messages, prompt is capped at ${MULTI_TURN_PROMPT_MAX_CHARS} chars (got ${(raw.prompt as string).length})`
                 : "Invalid arguments for prism_infer (need {prompt: string})");
     }
+    // The session this inference starts under, captured before any preparation: its telemetry at the end goes to
+    // that session only, never to one that replaced it meanwhile.
+    const _driftGeneration = typeof args.conversation_id === "string"
+        ? getDriftGeneration(args.conversation_id)
+        : undefined;
     try {
         requireActive(context);
         const required = hostTasksRequired();
@@ -4904,7 +4977,10 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
                 throw new Error("prism_infer: local_memory_approval_changed");
             }
         }
-        const result = await runInfer(prepared.args, deps ?? productionInferDeps(),
+        const inferDeps = deps ?? productionInferDeps();
+        // Approval digests bind exact content. Only an ordinary request can refit attached context.
+        const result = await runInfer(prepared.args, prepared.fitProjectSystem && !approved
+            ? { ...inferDeps, fitProjectSystem: prepared.fitProjectSystem } : inferDeps,
             localOnly ? { ...context, localOnly: true, approvedLocalSystem } : context, started);
 
         debugLog(`[prism_infer] backend=${result.backend} model=${result.model_picked} latency=${result.latency_ms}ms free=${result.ram_free_mb}MB`);
@@ -4925,7 +5001,7 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
                 noteInferenceForSession(_convId, {
                     backend: result.backend,
                     usedCloud: result.used_cloud,
-                });
+                }, _driftGeneration);
             }).catch(() => { /* non-critical */ });
         }
 

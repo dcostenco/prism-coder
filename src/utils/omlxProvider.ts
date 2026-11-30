@@ -8,12 +8,14 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { OwnedAcknowledgement, OwnedAction, OwnedProviderRequest } from "./omlxJobControl.js";
 import type { ControlEndpoint } from "./omlxControl.js";
 import { operationStatus } from "./omlxControl.js";
 import { advertisedImageCapability, type LocalImageModelObservation } from "./localImageModels.js";
 
 export const OMLX_LEASE_PORT = 19438;
+const LEASE_POLL_MS = 100;
 export const OMLX_MIN_AVAILABLE_BYTES = 2 * 1024 ** 3;
 const PROBE_TIMEOUT_MS = 3_000;
 const WATCH_INTERVAL_MS = 1_000;
@@ -148,20 +150,50 @@ export interface OmlxLeaseOptions {
     stateDirectory?: string;
     /** Internal runOwnedJob recovery only; acquiring is not dispatch authority. */
     recoveryProviderId?: string;
+    /** Absolute request deadline. Callers without a deadline try once. */
+    deadlineMs?: number;
+    signal?: AbortSignal;
+}
+
+function nextLeaseWaitMs(deadlineMs: number | undefined, nowMs: number, pollMs: number): number {
+    if (deadlineMs === undefined || !Number.isFinite(deadlineMs) || deadlineMs <= nowMs) {
+        return 0;
+    }
+    return Math.min(pollMs, deadlineMs - nowMs);
 }
 
 /** Atomic OS-owned exclusion across disposable MCP processes. No lock files,
  * stale-owner recovery, daemon control, or credentials on this listener. */
 export async function acquireOmlxLease(port = OMLX_LEASE_PORT, options: OmlxLeaseOptions = {}): Promise<() => Promise<void>> {
-    const server = createServer(socket => socket.destroy());
-    try {
-        await new Promise<void>((resolve, reject) => {
-            server.once("error", reject);
-            server.listen({ host: "127.0.0.1", port, exclusive: true }, resolve);
-        });
-    } catch (error) {
-        throw new OmlxError((error as NodeJS.ErrnoException).code === "EADDRINUSE"
-            ? "omlx_resource_busy" : "omlx_lease_unavailable");
+    const { deadlineMs, signal } = options;
+    const assertActive = () => {
+        if (signal?.aborted) throw new OmlxError("omlx_task_cancelled");
+        if (deadlineMs !== undefined && nextLeaseWaitMs(deadlineMs, Date.now(), LEASE_POLL_MS) === 0) {
+            throw new OmlxError("omlx_task_deadline_exceeded");
+        }
+    };
+    let server: ReturnType<typeof createServer>;
+    for (;;) {
+        assertActive();
+        const listener = createServer(socket => socket.destroy());
+        try {
+            await new Promise<void>((resolve, reject) => {
+                listener.once("error", reject);
+                listener.listen({ host: "127.0.0.1", port, exclusive: true }, resolve);
+            });
+            server = listener;
+            break;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") {
+                throw new OmlxError("omlx_lease_unavailable");
+            }
+            if (deadlineMs === undefined) throw new OmlxError("omlx_resource_busy");
+            const waitMs = nextLeaseWaitMs(deadlineMs, Date.now(), LEASE_POLL_MS);
+            if (waitMs > 0) {
+                try { await delay(waitMs, undefined, { signal }); }
+                catch (error) { assertActive(); throw error; }
+            }
+        }
     }
     server.removeAllListeners("error");
     server.on("error", () => {});
@@ -172,7 +204,12 @@ export async function acquireOmlxLease(port = OMLX_LEASE_PORT, options: OmlxLeas
         released = true;
         await new Promise<void>(resolve => server.close(() => resolve()));
     };
-    try { await checkLocalAiMaintenance(); checkInferenceDeviceQuarantine(options.stateDirectory, options.recoveryProviderId); }
+    try {
+        assertActive();
+        await checkLocalAiMaintenance();
+        checkInferenceDeviceQuarantine(options.stateDirectory, options.recoveryProviderId);
+        assertActive();
+    }
     catch (error) { await release(); throw error; }
     return release;
 }

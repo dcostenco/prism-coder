@@ -2153,19 +2153,22 @@ export function isQueryMemoryNaturalArgs(
 export const SESSION_DETECT_DRIFT_TOOL: Tool = {
   name: "session_detect_drift",
   description:
-    "Detect whether the current agent session has semantically drifted from its " +
-    "original goal. Scores recent ledger entries against the goal using synalux's " +
-    "HRR embedding stack (GloVe → Gemini/Voyage → cosine similarity), then runs " +
-    "the rolling-window drift detector algorithm.\n\n" +
-    "**Triggers:**\n" +
-    "- `goal-drift` — cumulative alignment loss is high and monotonic (not random tangents)\n" +
-    "- `context-collapse` — average output quality has dropped below floor\n\n" +
-    "**Pre-warning:**\n" +
-    "- `quality-degrading` — quality slope steeply negative before collapse\n\n" +
-    "**Returns:** drifted, reason, warning, drift_score (0..1), goal_alignment, " +
-    "quality_avg, sample_count, adaptive_threshold, recommendation. When the account has a program register, the " +
-    "output may begin with a lane-status text line or block before the JSON: read the stalled lanes first. When there is too little evidence to judge, the answer may carry " +
-    "alignment_status \"not_evaluated\" with drifted, drift_score and goal_alignment null: that means not evaluated, never \"no drift\".\n\n" +
+    "Checks recent ledger entries against the supplied goal within the requested time window, on the Synalux " +
+    "portal. It can flag work that moves away from the goal or stays off goal. Needs cloud memory.\n\n" +
+    "**reason** (when drifted is true):\n" +
+    "- `goal-drift` — recent work moved away from the goal, or stays off it\n" +
+    "- `context-collapse` — average output quality has dropped below the floor\n\n" +
+    "**warning:** `quality-degrading` — quality is falling steeply before a collapse\n\n" +
+    "**alignment_status** says what the answer covers:\n" +
+    "- `evaluated` — this conversation's entries were checked; drifted and drift_score are the verdict.\n" +
+    "- `not_evaluated` — too few entries for this conversation, or a goal that cannot be scored (alignment_reason " +
+    "says which). drifted, drift_score and goal_alignment may be null: not evaluated, never \"no drift\". A quality " +
+    "collapse can still return drifted: true, and then it comes first: stop, do not just check later.\n" +
+    "- `unscoped` — no conversation_id was sent, so the answer covers the whole project; re-run with the id.\n\n" +
+    "**Returns:** alignment_status, alignment_reason (when not evaluated), conversation_scoped, drifted, reason, " +
+    "warning, drift_score (0..1), goal_alignment, quality_avg, sample_count, adaptive_threshold (when entries were " +
+    "found), recommendation. When the account has a program register, the output may begin with a lane-status text " +
+    "line or block before the JSON: read the stalled lanes first.\n\n" +
     "Use alongside GATE 5 (60-minute drift check): call this tool instead of " +
     "session_cognitive_route for goal-alignment drift detection.",
   inputSchema: {
@@ -2174,8 +2177,11 @@ export const SESSION_DETECT_DRIFT_TOOL: Tool = {
       conversation_id: {
         type: "string",
         description:
-          "Optional. Session key (same id used in session_load_context). " +
-          "When provided, resets the server-side drift timer for this conversation.",
+          "Optional. Session key (same id used in session_load_context): scopes the check to this conversation. " +
+          "Must be a non-blank string of at most 255 UTF-16 code units. A completed check for this conversation and its " +
+          "active project (the one named in the hourly reminder) resets that reminder. A receipt-backed save switches the active project " +
+          "only if the resident session and active project still match at the receipt decision. " +
+          "omit it for a project-wide check.",
       },
       project: {
         type: "string",
@@ -2184,8 +2190,8 @@ export const SESSION_DETECT_DRIFT_TOOL: Tool = {
       goal: {
         type: "string",
         description:
-          "The original session goal — the task you started this session to accomplish. " +
-          "Used as the semantic reference vector. Be specific: 'implement drift detection for prism-mcp' " +
+          "The session goal. An active goal approved through Portal takes precedence for that conversation. " +
+          "Recent entries are checked against it. Be specific: 'implement drift detection for prism-mcp' " +
           "is better than 'work on prism'.",
       },
       window_hours: {
@@ -2196,7 +2202,7 @@ export const SESSION_DETECT_DRIFT_TOOL: Tool = {
       min_directional_ratio: {
         type: "number",
         description:
-          "Directional ratio floor for the tremor filter (0..1). " +
+          "Directional ratio floor (0..1). " +
           "Random topic tangents that return to the goal are suppressed below this threshold. " +
           "Default 0.2. Set to 0 to disable filter.",
       },
@@ -2204,10 +2210,9 @@ export const SESSION_DETECT_DRIFT_TOOL: Tool = {
         type: "string",
         enum: ["coder", "bcba", "aac"],
         description:
-          "Optional domain for domain-specific drift signals. " +
-          "'coder' adds file_entropy, summary_vagueness, test_coverage_ratio, trajectory_divergence. " +
-          "'bcba' adds clinical_specificity, function_aligned, contraindication_safe (requires behavior_functions, contraindications, client_descriptors params). " +
-          "'aac' is reserved for future AAC prediction drift (use the AAC-specific endpoint instead).",
+          "Optional domain: for 'coder' or 'bcba', an answer over at least one entry carries domain_signals. " +
+          "'bcba' uses behavior_functions, contraindications and client_descriptors when given. " +
+          "'aac' is reserved (use the AAC-specific endpoint instead).",
       },
       behavior_functions: {
         type: "array",

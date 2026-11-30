@@ -3,9 +3,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { createServer as createTcpServer } from "node:net";
 import { createServer } from "../../src/server.js";
 import * as inferHandler from "../../src/tools/prismInferHandler.js";
-import { PRISM_INFER_TOOL, runInfer, prismInferHandler, productionInferDeps, isPrismInferArgs, _resetLayer1HistoryCacheForTest, _resetClassifierLimitsForTest, callOllamaGenerate, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";
+import { PRISM_INFER_TOOL, runInfer, prismInferHandler, prepareMemoryAwareInferArgs, productionInferDeps, isPrismInferArgs, _resetLayer1HistoryCacheForTest, _resetClassifierLimitsForTest, callOllamaGenerate, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { selectUnassignedCodingModel } from "../../src/utils/localCodingModelSelection.js";
 import { selectedOllamaCodingModel } from "../../src/utils/ollamaCodingModels.js";
 import { FREE_ENTITLEMENTS, type PrismEntitlements } from "../../src/utils/entitlements.js";
@@ -16,7 +17,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OmlxError, createOmlxTarget, type OmlxRequest, type OmlxRuntime, type OmlxTarget } from "../../src/utils/omlxProvider.js";
-import { _setOrdinaryLeaseForTest, withInferenceResourceLease } from "../../src/utils/omlxProvider.js";
+import { acquireOmlxLease, _setOrdinaryLeaseForTest, withInferenceResourceLease } from "../../src/utils/omlxProvider.js";
 import { ownedOmlxGenerate } from "../../src/utils/omlxOwned.js";
 import { OMLX_LAYER1_MODEL } from "../../src/utils/omlxLayer1.js";
 import { completes, endsWithoutTerminal, fakeControl, record, sse, terminal } from "./omlxControlFake.js";
@@ -60,6 +61,187 @@ function fixture() {
 }
 
 describe("trusted bridge execution context", () => {
+    it.each([
+        { name: "fits as supplied", newer: "newer-entry", older: "older-entry", handoff: "current-handoff", keepNew: true, keepOld: true, keepHandoff: true },
+        { name: "drops the oldest entry", newer: "newer-entry", older: "older-entry" + "é".repeat(15_000), handoff: "current-handoff", keepNew: true, keepOld: false, keepHandoff: true },
+        { name: "drops an oversized handoff", newer: "newer-entry", older: "older-entry", handoff: "current-handoff" + "é".repeat(16_000), keepNew: true, keepOld: true, keepHandoff: false },
+        { name: "drops all oversized memory", newer: "newer-entry" + "é".repeat(16_000), older: "older-entry", handoff: "current-handoff" + "é".repeat(16_000), keepNew: false, keepOld: false, keepHandoff: false },
+    ])("fits optional project memory when it $name", async ({ newer, older, handoff, keepNew, keepOld, keepHandoff }) => {
+        const f = fixture();
+        f.omlx.detect = vi.fn(async () => createOmlxTarget(TARGET.url, MODEL, 32_768, "synthetic"));
+        f.deps.groundAnswer = vi.fn(async () => ({ verdict: "GROUNDED" as const }));
+        const storageFixture = { loadContext: vi.fn(async () => ({
+            last_summary: handoff, recent_sessions: [{ summary: newer }, { summary: older }],
+        })) };
+        const backend = vi.spyOn(storage, "getStorage").mockResolvedValue(storageFixture as unknown as Awaited<ReturnType<typeof storage.getStorage>>);
+        const callerSystem = "Keep the function standalone.";
+        const prior = "The earlier example used value 42.";
+        try {
+            const reply = await prismInferHandler(ask({
+                project: "fixture", context_depth: "standard", local_model: MODEL, max_tokens: 3_072,
+                system: callerSystem, messages: [{ role: "user", content: prior }],
+            }), f.deps);
+            expect(reply.structuredContent, JSON.stringify(reply.structuredContent ?? reply.content))
+                .toMatchObject({ backend: "omlx", output: OUTPUT, used_cloud: false });
+            expect(storageFixture.loadContext).toHaveBeenCalledTimes(1);
+            expect(f.omlx.generate).toHaveBeenCalledTimes(1);
+            const [, request] = vi.mocked(f.omlx.generate).mock.calls[0];
+            expect(request.messages).toContainEqual({ role: "user", content: prior });
+            expect(request.messages.at(-1)?.content).toBe(ask().prompt);
+            const system = request.messages.find(message => message.role === "system")?.content;
+            expect(system).toContain(callerSystem);
+            expect(system?.includes("newer-entry")).toBe(keepNew);
+            expect(system?.includes("older-entry")).toBe(keepOld);
+            expect(system?.includes("current-handoff")).toBe(keepHandoff);
+            expect(request.maxTokens).toBe(3_072);
+            expect(f.deps.callCloud).not.toHaveBeenCalled();
+        } finally { backend.mockRestore(); }
+    });
+
+    it.each([0, 1])("keeps the final history entry only when actual framing fits (short by %i byte)", async shortBy => {
+        const f = fixture();
+        const history = { recent_sessions: [{ summary: "edge-entry: é<" }] };
+        const input = ask({ project: "fixture", context_depth: "standard", local_model: MODEL, max_tokens: 3_072 });
+        const { args } = await prepareMemoryAwareInferArgs(input, async () => history);
+        const fullWindow = Buffer.byteLength(args.prompt + args.system!) + 16 + 3_072 + 1_300;
+        f.omlx.detect = vi.fn(async () => createOmlxTarget(TARGET.url, MODEL, fullWindow - shortBy, "synthetic"));
+        const backend = vi.spyOn(storage, "getStorage").mockResolvedValue(
+            { loadContext: vi.fn(async () => history) } as unknown as Awaited<ReturnType<typeof storage.getStorage>>,
+        );
+        try {
+            const reply = await prismInferHandler(input, f.deps);
+            expect(reply.structuredContent).toMatchObject({ backend: "omlx", output: OUTPUT });
+            const [, request] = vi.mocked(f.omlx.generate).mock.calls[0];
+            expect(request.messages[0].content.includes("edge-entry: é\\u003c")).toBe(shortBy === 0);
+        } finally { backend.mockRestore(); }
+    });
+
+    it("reports irreducible UTF-8 input size before classification or dispatch", async () => {
+        const f = fixture();
+        f.omlx.detect = vi.fn(async () => createOmlxTarget(TARGET.url, MODEL, 32_768, "synthetic"));
+        const storageFixture = { loadContext: vi.fn(async () => ({ last_summary: "optional-memory" })) };
+        const backend = vi.spyOn(storage, "getStorage").mockResolvedValue(storageFixture as unknown as Awaited<ReturnType<typeof storage.getStorage>>);
+        const explicitHistory = "é".repeat(15_000);
+        const callerSystem = "Keep the function standalone.";
+        try {
+            const reply = await prismInferHandler(ask({
+                project: "fixture", context_depth: "standard", local_model: MODEL, max_tokens: 3_072,
+                system: callerSystem, messages: [{ role: "user", content: explicitHistory }],
+            }), f.deps);
+            expect(reply.structuredContent).toMatchObject({
+                output: "", backend: "refused", used_cloud: false,
+                gate_outcome: { status: "refused", reason: "omlx_ctx_insufficient" },
+                context_budget: {
+                    input_bytes: Buffer.byteLength(ask().prompt + callerSystem + explicitHistory) + 24,
+                    output_tokens: 3_072, reserve_tokens: 1_300, window_tokens: 32_768,
+                },
+            });
+            expect(f.deps.callLayer1).not.toHaveBeenCalled();
+            expect(f.omlx.generate).not.toHaveBeenCalled();
+            expect(f.deps.callCloud).not.toHaveBeenCalled();
+        } finally { backend.mockRestore(); }
+    });
+
+    it("preserves a classifier refusal after optional memory is reduced", async () => {
+        const f = fixture();
+        f.omlx.detect = vi.fn(async () => createOmlxTarget(TARGET.url, MODEL, 32_768, "synthetic"));
+        f.deps.callLayer1 = vi.fn(async () => "OBVIOUS_RESERVED");
+        const backend = vi.spyOn(storage, "getStorage").mockResolvedValue(
+            { loadContext: vi.fn(async () => ({ last_summary: "é".repeat(16_000) })) } as unknown as Awaited<ReturnType<typeof storage.getStorage>>,
+        );
+        try {
+            const reply = await prismInferHandler(ask({
+                project: "fixture", context_depth: "standard", local_model: MODEL, max_tokens: 3_072,
+            }), f.deps);
+            expect(reply.structuredContent).toMatchObject({
+                output: "", backend: "refused", used_cloud: false, gate_outcome: { reason: "layer1_reserved" },
+            });
+            expect(f.deps.callLayer1).toHaveBeenCalled();
+            expect(f.omlx.generate).not.toHaveBeenCalled();
+            expect(f.deps.callCloud).not.toHaveBeenCalled();
+        } finally { backend.mockRestore(); }
+    });
+
+    it.each(["cancel", "deadline"])("honors MCP %s while another owner holds the TCP lease", async trigger => {
+        const f = fixture();
+        const holder = createTcpServer(socket => socket.destroy());
+        await new Promise<void>((resolve, reject) => {
+            holder.once("error", reject);
+            holder.listen(0, "127.0.0.1", () => { holder.off("error", reject); resolve(); });
+        });
+        const address = holder.address();
+        if (!address || typeof address === "string") throw new Error("Expected a loopback TCP address");
+        const { port } = address;
+        const releaseHolder = () => new Promise<void>(resolve => holder.close(() => resolve()));
+        const stateDirectory = mkdtempSync(join(tmpdir(), "prism-mcp-wait-"));
+        const stop = new AbortController();
+        let entered!: () => void;
+        const acquiring = new Promise<void>(resolve => { entered = resolve; });
+        let acquiredSettled = false;
+        let attempts = 0;
+        f.omlx.acquire = vi.fn(async (_port, options) => {
+            const first = ++attempts === 1;
+            if (first) entered();
+            try { return await acquireOmlxLease(port, { ...options, stateDirectory }); }
+            finally { if (first) acquiredSettled = true; }
+        });
+        f.omlx.recover = vi.fn(async () => {});
+        const realHandler = inferHandler.prismInferHandler;
+        const inject = vi.spyOn(inferHandler, "prismInferHandler")
+            .mockImplementation((args, _deps, context) => realHandler(args, f.deps, context));
+        const servers = [createServer(), createServer()];
+        const clients = servers.map((_, index) => new Client({ name: `lease-fixture-${index}`, version: "1" }));
+        const args = ask({ local_model: MODEL, timeout_ms: trigger === "cancel" ? 10_000 : 600 });
+        try {
+            for (const [index, server] of servers.entries()) {
+                const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+                await server.connect(serverTransport);
+                await clients[index].connect(clientTransport);
+            }
+            const waiting = clients[0].callTool({ name: "prism_infer", arguments: { ...args } }, undefined,
+                { signal: stop.signal, timeout: 3_000 });
+            const outcome = waiting.catch(error => error as Error);
+            await Promise.race([acquiring, outcome.then(() => { throw new Error("MCP settled before entering lease acquisition"); })]);
+            const detection = vi.mocked(f.omlx.detect).mock.calls[0]?.[1];
+            expect(detection?.signal).toBeInstanceOf(AbortSignal);
+            expect(typeof detection?.deadlineMs).toBe("number");
+            expect(f.omlx.acquire).toHaveBeenCalledWith(undefined, expect.objectContaining({
+                signal: detection?.signal, deadlineMs: detection?.deadlineMs,
+            }));
+            if (trigger === "cancel") {
+                stop.abort();
+                expect(await outcome).toBeInstanceOf(Error);
+                await vi.waitFor(() => expect(acquiredSettled).toBe(true), { timeout: 1_000 });
+            } else {
+                expect(await outcome).toMatchObject({ structuredContent: {
+                    backend: "refused", used_cloud: false, gate_outcome: { reason: "timeout" },
+                } });
+                expect(Date.now()).toBeGreaterThanOrEqual(detection!.deadlineMs!);
+            }
+            expect(holder.listening).toBe(true);
+            expect(f.omlx.recover).not.toHaveBeenCalled();
+            expect(f.deps.callLayer1).not.toHaveBeenCalled();
+            expect(f.omlx.generate).not.toHaveBeenCalled();
+            expect(f.deps.callLocal).not.toHaveBeenCalled();
+            expect(f.deps.callCloud).not.toHaveBeenCalled();
+
+            await releaseHolder();
+            const next = await clients[1].callTool({ name: "prism_infer", arguments: { ...args, timeout_ms: 3_000 } });
+            expect(next).toMatchObject({ structuredContent: {
+                backend: "omlx", output: OUTPUT, used_cloud: false, gate_outcome: { status: "success" },
+            } });
+            expect(f.omlx.generate).toHaveBeenCalledTimes(1);
+            const release = await acquireOmlxLease(port, { stateDirectory });
+            await release();
+        } finally {
+            stop.abort();
+            if (holder.listening) await releaseHolder();
+            await Promise.all(clients.map(client => client.close()));
+            await Promise.all(servers.map(server => server.close()));
+            inject.mockRestore();
+        }
+    });
+
     it.each([false, true])("keeps standalone tool evidence out of code requirements (repair=%s)", async repair => {
         const f = fixture();
         const source = 'function readFacts() { return "synthetic-tool-result"; }';
@@ -1051,7 +1233,9 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         const f = fixture(); f.omlx.recover = vi.fn(async () => { f.events.push("recover"); });
         await runInfer(ask(), f.deps);
         expect(f.events.slice(0, 3)).toEqual(["detect", "recover", "classify"]);
-        expect(f.omlx.acquire).toHaveBeenCalledWith(undefined, { recoveryProviderId: TARGET.url });
+        expect(f.omlx.acquire).toHaveBeenCalledWith(undefined, expect.objectContaining({
+            recoveryProviderId: TARGET.url, deadlineMs: expect.any(Number),
+        }));
         const refused = fixture(); const release = vi.fn(async () => {});
         refused.omlx.acquire = vi.fn(async () => release);
         refused.omlx.recover = vi.fn(async () => { throw new OmlxError("omlx_provider_quarantined"); });
@@ -1309,7 +1493,7 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         expect(await runInfer(ask({ messages: [{ role: "user", content: "earlier task" }] }), denied.deps)).toMatchObject({ gate_outcome: { reason: "multi_turn_not_in_plan" } });
         expect(denied.omlx.detect).not.toHaveBeenCalled();
         const oversized = fixture();
-        await expect(runInfer(ask({ prompt: "x".repeat(65536) }), oversized.deps)).rejects.toThrow("omlx_ctx_insufficient");
+        await expect(runInfer(ask({ prompt: "x".repeat(65536), escalation: "serve" }), oversized.deps)).rejects.toThrow("omlx_ctx_insufficient");
         expect(oversized.omlx.unload).not.toHaveBeenCalled();
         const degraded = fixture(); degraded.omlx.generate = async () => ({ ok: true, text: "A useful draft that is incomplete at the token budget", doneReason: "length" });
         expect(await runInfer(ask({ think: false }), degraded.deps)).toMatchObject({ backend: "omlx", quality_gate_failed: true, gate_outcome: { status: "degraded", served_anyway: true } });

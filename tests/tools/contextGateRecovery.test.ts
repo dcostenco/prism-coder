@@ -199,12 +199,13 @@ describe("the recovery a refusal names clears the refusal", () => {
   });
 
   it("idle past the 6 h TTL: the same recovery works for a conversation that had been loaded", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    // Idle expiry runs on elapsed time (a wall-clock step alone ends nothing): move both clocks together.
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     vi.setSystemTime(new Date("2026-10-01T09:00:00Z"));
     await sessionLoadContextHandler(load("proj-ttl", "conv-ttl"));
     expect((await sessionSaveLedgerHandler(ledger("proj-ttl", "conv-ttl"))).isError).toBeFalsy();
 
-    vi.setSystemTime(new Date("2026-10-01T16:30:00Z")); // 7.5 h later, no activity
+    vi.advanceTimersByTime(7.5 * 60 * 60 * 1000); // 7.5 h later, no activity
     const refused = await sessionSaveLedgerHandler(ledger("proj-ttl", "conv-ttl"));
     expect(refused.isError).toBe(true);
     expect(text(refused)).toMatch(/^context_not_loaded:/);

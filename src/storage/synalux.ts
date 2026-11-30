@@ -132,7 +132,8 @@ function accessIds(ids: string[]): string[] {
 }
 
 function buildContextLoadKey(project: string, level: string, userId: string, role?: string): string {
-  return JSON.stringify({ project, level, userId, role: role ?? "" });
+  // An omitted role is left off the request and an empty one is sent, so they are different requests.
+  return JSON.stringify({ project, level, userId, role: role ?? null });
 }
 
 export class SynaluxStorage extends SupabaseStorage {
@@ -231,7 +232,8 @@ export class SynaluxStorage extends SupabaseStorage {
   private cachedJwt: string | null = null;
   private cachedJwtExpiresAt = 0;
   private inflightExchange: Promise<string> | null = null;
-  private readonly inflightContextLoads = new Map<string, Promise<ContextResult>>();
+  // The shared request and the raw lane fields of its answer, for callers that join it.
+  private readonly inflightContextLoads = new Map<string, { request: Promise<ContextResult>; lane: { lane_status?: unknown; lane_block?: unknown } }>();
   private readonly closeController = new AbortController();
   private closed = false;
   private factoryReady = false;
@@ -358,7 +360,7 @@ export class SynaluxStorage extends SupabaseStorage {
    * tight). Returns parsed JSON or throws on non-2xx / malformed.
    */
   private async portalPost(path: string, requestBody: Record<string, unknown>): Promise<PortalResponse> {
-    // Lane status (drift-fix D-2a): the four lane actions carry this call's conversation, program and host.
+    // Lane status (drift-fix D-2a): the four lane actions carry this call's conversation and host; loads also carry the program.
     const body = decorateLaneRequest(requestBody);
     const url = `${this.baseUrl}${path}`;
     const send = async (jwt: string): Promise<Response> => {
@@ -601,12 +603,26 @@ export class SynaluxStorage extends SupabaseStorage {
   // ─── Context ─────────────────────────────────────────────────
 
   async loadContext(project: string, level: string, userId: string, role?: string): Promise<ContextResult> {
-    // Two conversations (or two programs) loading the same project never share one request: each gets its own lane block.
+    // Calls share one request only when they would send the same request (the key holds every field the request and
+    // its lane decoration carry): with lane status on, two conversations
+    // (or two programs) loading the same project each get their own request and lane block; with it off (or no lane
+    // context), nothing conversation-specific is sent, so they share.
     const lane = laneCallContext.getStore();
-    const key = `${buildContextLoadKey(project, level, userId, role)}|${lane?.conversationId ?? ""}|${lane?.program ?? ""}${lane?.enabled === false ? "|off" : ""}`;
+    // The key is what decorateLaneRequest will send: no context or a disabled one adds nothing; an enabled one adds
+    // the conversation, program and host (prism-mcp when the client gave none).
+    const decorated = !!lane && lane.enabled !== false;
+    const key = JSON.stringify([buildContextLoadKey(project, level, userId, role), decorated,
+      decorated ? lane!.conversationId ?? null : null, decorated ? lane!.program ?? null : null,
+      decorated ? lane!.host ?? "prism-mcp" : null]);
     const existing = this.inflightContextLoads.get(key);
-    if (existing) return existing;
+    if (existing) {
+      // A caller that joins records the same block into its OWN call context (the first caller's was recorded by portalPost).
+      const context = await existing.request;
+      recordLaneBlock(project, "load_context", existing.lane);
+      return context;
+    }
 
+    const lane0: { lane_status?: unknown; lane_block?: unknown } = {};
     const request = (async (): Promise<ContextResult> => {
       const result = await this.portalPost("/api/v1/prism/memory", {
         action: "load_context",
@@ -615,6 +631,9 @@ export class SynaluxStorage extends SupabaseStorage {
         user_id: userId,
         role,
       });
+      // Kept before the normalization below drops the lane fields.
+      lane0.lane_status = (result as Record<string, unknown>).lane_status;
+      lane0.lane_block = (result as Record<string, unknown>).lane_block;
       // Current portals return the canonical flat `context`. Older deployed
       // portals returned `{ handoff, recent_sessions }`; normalize that envelope
       // here so the formatter can still see last_summary, TODOs, version, and
@@ -632,12 +651,13 @@ export class SynaluxStorage extends SupabaseStorage {
       }
       return result as ContextResult;
     })();
-    this.inflightContextLoads.set(key, request);
+    const entry = { request, lane: lane0 };
+    this.inflightContextLoads.set(key, entry);
 
     try {
       return await request;
     } finally {
-      if (this.inflightContextLoads.get(key) === request) {
+      if (this.inflightContextLoads.get(key) === entry) {
         this.inflightContextLoads.delete(key);
       }
     }
@@ -1264,9 +1284,8 @@ export class SynaluxStorage extends SupabaseStorage {
   }
 
   /**
-   * Detect semantic drift between the session goal and recent ledger entries.
-   * Delegates embedding + detection to the Synalux portal (source of truth for
-   * the HRR/GloVe/cosine stack). Prism-mcp never does NLP directly.
+   * Checks recent ledger entries against the session goal on the Synalux portal, which owns the detection.
+   * The conversation id and host are added to the request by decorateLaneRequest (program goes only on loads).
    */
   async detectDrift(
     project: string,
@@ -1279,8 +1298,34 @@ export class SynaluxStorage extends SupabaseStorage {
     if (typeof windowHours === "number") body.window_hours = windowHours;
     if (typeof minDirectionalRatio === "number") body.min_directional_ratio = minDirectionalRatio;
     if (extraParams) Object.assign(body, extraParams);
+    const lane = laneCallContext.getStore();
+    const conversationId = lane?.enabled === false ? undefined : lane?.conversationId;
+    if (conversationId) body.goal_revision_protocol = 2;
     const result = await this.portalPost("/api/v1/prism/memory", body);
+    // Portals before revision support omit the field. A supported reply binds
+    // the verdict to a revision, even when no goal has been approved yet.
+    if (conversationId && Object.hasOwn(result, "goal_revision")) {
+      const current = await this.getDriftGoalState(project, conversationId);
+      if (current.revision !== result.goal_revision) {
+        throw new Error("The approved conversation goal changed while checking drift. Run the check again.");
+      }
+    }
     return result as Record<string, unknown>;
+  }
+
+  async getDriftGoalState(project: string, conversationId: string): Promise<{ revision: string | null; checkedAt: string | null }> {
+    const current = await this.portalPost("/api/v1/prism/memory", {
+      action: "get_drift_goal_revision", project, conversation_id: conversationId,
+    });
+    if (current.status !== "success" || current.action !== "get_drift_goal_revision" ||
+      current.project !== project || current.conversation_id !== conversationId ||
+      (current.goal_revision !== null && typeof current.goal_revision !== "string")) {
+      throw new Error("Portal returned invalid conversation goal state.");
+    }
+    return {
+      revision: current.goal_revision,
+      checkedAt: typeof current.checked_at === "string" ? current.checked_at : null,
+    };
   }
 
   /**

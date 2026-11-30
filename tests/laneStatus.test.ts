@@ -96,6 +96,64 @@ describe("the request: conversation, program and host travel with the four lane 
     expect(requests(fetch).map(body => body.conversation_id).sort()).toEqual(["conv-a", "conv-b"]);
   });
 
+  it("two identical overlapping loads share one request, and each caller shows the lane block once", async () => {
+    const { storage, fetch } = portal({ status: "success", context: { last_summary: "one" }, ...attach.bound.response });
+    const [a, b] = await Promise.all([
+      inCall({ conversation_id: "conv-same" }, async ctx => { await storage.loadContext("proj", "quick", "u"); const r = result("A"); prependLaneBlock(r, ctx); return r.content[0].text; }),
+      inCall({ conversation_id: "conv-same" }, async ctx => { await storage.loadContext("proj", "quick", "u"); const r = result("B"); prependLaneBlock(r, ctx); return r.content[0].text; }),
+    ]);
+    expect(requests(fetch)).toHaveLength(1);
+    for (const [text, tail] of [[a, "A"], [b, "B"]] as const) {
+      expect(text, tail).toMatch(/^Lane status \(alpha, register v1\):\na STALLED /);
+      expect(text.match(/^Lane status/gm), tail).toHaveLength(1);
+      expect(text.endsWith(tail), tail).toBe(true);
+    }
+  });
+
+  it("overlapping loads from different hosts are two requests, each with its own block", async () => {
+    const { storage, fetch } = portal({ status: "success", context: { last_summary: "one" }, ...attach.bound.response },
+      { status: "success", context: { last_summary: "two" }, ...attach.bound.response });
+    const run = (host: string) => laneCallContext.run(newLaneContext({ conversation_id: "conv-same" }, undefined, host), async () => {
+      const ctx = laneCallContext.getStore()!;
+      await storage.loadContext("proj", "quick", "u");
+      const r = result(host); prependLaneBlock(r, ctx); return r.content[0].text;
+    });
+    const [a, b] = await Promise.all([run("host-one"), run("host-two")]);
+    expect(requests(fetch).map(body => body.host).sort()).toEqual(["host-one", "host-two"]);
+    expect(a).toMatch(/^Lane status/);
+    expect(b).toMatch(/^Lane status/);
+  });
+
+  it("a load with lane fields never joins a load without them, whatever the ids look like", async () => {
+    const { storage, fetch } = portal({ status: "success", context: { last_summary: "off" } }, { status: "success", context: { last_summary: "on" } });
+    await Promise.all([
+      laneCallContext.run(newLaneContext({ conversation_id: "work" }, "prism_infer", "desk"), () => storage.loadContext("proj", "quick", "u")),
+      laneCallContext.run(newLaneContext({ conversation_id: "work|", program: "desk" }, "session_load_context", "off"), () => storage.loadContext("proj", "quick", "u")),
+    ]);
+    const sent = requests(fetch);
+    expect(sent).toHaveLength(2);
+    expect(sent.filter(body => body.conversation_id === "work|" && body.program === "desk")).toHaveLength(1);
+  });
+
+  it("a load outside any lane context never absorbs an enabled one (which sends the fallback host)", async () => {
+    const { storage, fetch } = portal({ status: "success", context: { last_summary: "plain" } }, { status: "success", context: { last_summary: "lane" } });
+    await Promise.all([
+      storage.loadContext("proj", "quick", "u"),
+      laneCallContext.run(newLaneContext({}, "session_load_context"), () => storage.loadContext("proj", "quick", "u")),
+    ]);
+    const sent = requests(fetch);
+    expect(sent).toHaveLength(2);
+    expect(sent.filter(body => body.host === "prism-mcp")).toHaveLength(1);
+  });
+
+  it("an omitted role and an empty one are different requests, so they do not share", async () => {
+    const { storage, fetch } = portal({ status: "success", context: { last_summary: "none" } }, { status: "success", context: { last_summary: "empty" } });
+    await Promise.all([storage.loadContext("proj", "quick", "u"), storage.loadContext("proj", "quick", "u", "")]);
+    const sent = requests(fetch);
+    expect(sent).toHaveLength(2);
+    expect(sent.filter(body => Object.hasOwn(body, "role") && body.role === "")).toHaveLength(1);
+  });
+
   it("an invalid program name is never sent", () => {
     expect(newLaneContext({ program: "bad name!" }).program).toBeUndefined();
     expect(newLaneContext({ program: "alpha" }).program).toBe("alpha");
@@ -142,7 +200,7 @@ describe("the block at character 0 (T4, T5 client half), from the shared contrac
     expect(laneBlockFrom({ lane_status: { program: "alpha" }, lane_block: fresh })).toBe(fresh);
   });
 
-  it("the stall line is the first line of the first text block for save_ledger, save_handoff and detect_drift", async () => {
+  it("the lane header is at character 0 and the first stalled lane on the next line, for save_ledger, save_handoff and detect_drift", async () => {
     for (const action of ["save_ledger", "save_handoff", "detect_drift"]) {
       const { storage } = portal({ status: "success", result: { status: "updated", version: 1 }, ...attach.bound.response });
       const text = await inCall({ conversation_id: "c" }, async ctx => {
@@ -153,6 +211,7 @@ describe("the block at character 0 (T4, T5 client half), from the shared contrac
         prependLaneBlock(res, ctx);
         return res.content[0].text;
       });
+      expect(text.split("\n")[0], action).toMatch(/^Lane status \(alpha, register v1\):$/);
       expect(text.split("\n")[1], action).toMatch(/^a STALLED /);
       expect(text.endsWith('{"status":"ok"}'), action).toBe(true);
     }
