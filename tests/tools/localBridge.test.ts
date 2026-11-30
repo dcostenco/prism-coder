@@ -31,7 +31,7 @@ describe("local bridge transport", () => {
         const infer = vi.fn(async () => ({ content: [] })), active = signal();
         await handleLocalBridge({ action: "infer", follow_dashboard: true, request: { prompt: "Draft a helper", local_role: "reviewer" } }, active, { snapshot: localAiSnapshot, infer });
         expect(infer).toHaveBeenCalledExactlyOnceWith({ prompt: "Draft a helper", local_role: "reviewer", mode: "code",
-            cloud_fallback: false, escalation: "report", timeout_ms: 180000 }, { signal: active, requiredLocalBackend: "omlx" });
+            cloud_fallback: false, escalation: "report", timeout_ms: 180000 }, { signal: active, requiredLocalBackend: "omlx", localOnly: true });
     });
     it("allows a deliberate oMLX pin and retains prior turns unchanged", async () => {
         const infer = vi.fn(async () => ({ content: [] }));
@@ -44,7 +44,7 @@ describe("local bridge transport", () => {
         await handleLocalBridge({ action: "infer", backend: "ollama", follow_dashboard: true,
             request: { prompt: "Draft a helper" } }, active, { snapshot: localAiSnapshot, infer });
         expect(infer).toHaveBeenCalledExactlyOnceWith({ prompt: "Draft a helper", local_role: "coder", mode: "code",
-            cloud_fallback: false, escalation: "report", timeout_ms: 180000 }, { signal: active, requiredLocalBackend: "ollama" });
+            cloud_fallback: false, escalation: "report", timeout_ms: 180000 }, { signal: active, requiredLocalBackend: "ollama", localOnly: true });
     });
     it.each([
         { action: "infer", follow_dashboard: true, request: { prompt: "x", cloud_fallback: true } },

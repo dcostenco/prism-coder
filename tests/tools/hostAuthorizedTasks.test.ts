@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { InferDeps, PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { FREE_ENTITLEMENTS } from "../../src/utils/entitlements.js";
 
-const state = vi.hoisted(() => ({ memoryReads: 0, roles: {} as Record<string, unknown> }));
+const state = vi.hoisted(() => ({ memoryReads: 0, localMemoryReads: 0, localSummary: "Strict local project context.", roles: {} as Record<string, unknown> }));
 vi.mock("../../src/utils/executionRoles.js", () => ({
     readExecutionAssignments: async () => state.roles,
     configuredHostProfiles: async () => [],
@@ -16,13 +16,21 @@ vi.mock("../../src/utils/localImageSettings.js", async importOriginal => ({ ...a
 vi.mock("../../src/storage/index.js", async importOriginal => ({ ...await importOriginal<any>(), getStorage: async () => ({
     loadContext: async () => { state.memoryReads++; return { last_summary: "Frozen routine project context." }; },
 }) }));
+vi.mock("../../src/storage/sqlite.js", () => ({ SqliteStorage: class {
+    async initialize() {}
+    async close() {}
+    async loadContext() { state.localMemoryReads++; return { last_summary: state.localSummary }; }
+} }));
+vi.mock("../../src/utils/ddLogger.js", () => ({ ddLog: vi.fn() }));
 vi.mock("../../src/utils/inferenceMetrics.js", async importOriginal => ({ ...await importOriginal<any>(), recordInference: vi.fn(), formatInferenceMetrics: () => "" }));
 vi.mock("../../src/utils/omlxProvider.js", async importOriginal => ({ ...await importOriginal<any>(),
     withInferenceResourceLease: async (_uses: boolean, work: () => Promise<unknown>) => work(),
     withOllamaResourceLease: async (work: () => Promise<unknown>) => work() }));
 let temp: string;
 beforeEach(() => {
-    vi.resetModules(); temp = mkdtempSync(join(tmpdir(), "prism-host-entrypoint-")); state.memoryReads = 0; state.roles = {};
+    vi.clearAllMocks();
+    vi.resetModules(); temp = mkdtempSync(join(tmpdir(), "prism-host-entrypoint-")); state.memoryReads = 0; state.localMemoryReads = 0;
+    state.localSummary = "Strict local project context."; state.roles = {};
     vi.stubEnv("PRISM_HOST_TASKS", "required"); vi.stubEnv("PRISM_DATA_DIR", temp); vi.stubEnv("PRISM_CONFIG_PATH", join(temp, "config.db"));
 });
 afterEach(async () => {
@@ -82,7 +90,8 @@ describe("host-authorized inference entrypoints", () => {
         const response = await prismInferHandler({ ...ask(), project: "fixture-project" }, deps,
             { signal: new AbortController().signal });
         expect(response).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("local_endpoint_required") }] });
-        expect(state.memoryReads).toBe(1);
+        expect(state.memoryReads).toBe(0);
+        expect(state.localMemoryReads).toBe(1);
         for (const call of [generate, deps.callLocal, deps.callCloud, deps.callLayer1, deps.listTags, deps.omlx?.detect])
             expect(call).not.toHaveBeenCalled();
     });
@@ -96,11 +105,30 @@ describe("host-authorized inference entrypoints", () => {
         const packet = body(await prismInferHandler(request, deps));
         expect(packet.host_task.request).toEqual(request);
         expect(packet.host_task.execution).toMatchObject({ cloud_fallback: false, verify: false, route_guard: "local" });
+        expect(JSON.stringify(packet)).not.toContain(state.localSummary);
+        expect(packet.host_task.metadata.localSystemSha256).toMatch(/^[a-f0-9]{64}$/);
         const result = await executeApprovedHostTask(packet, (_kind, input) => prismInferHandler(input, deps));
         expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("local_endpoint_required") }] });
-        expect(state.memoryReads).toBe(1);
+        expect(state.memoryReads).toBe(0);
+        expect(state.localMemoryReads).toBe(2);
         for (const call of [generate, deps.callLocal, deps.callCloud, deps.callLayer1, deps.listTags, deps.omlx?.detect])
             expect(call).not.toHaveBeenCalled();
+    });
+    it.each(["PRISM_FORCE_LOCAL", "PRISM_STRICT_LOCAL_MODE"])("binds strict privacy to a projectless MCP request with %s", async flag => {
+        vi.stubEnv(flag, "true");
+        const { deps, generate } = await fixture();
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const { executeApprovedHostTask } = await import("../../src/utils/hostTasks.js");
+        const request = { ...ask(), cloud_fallback: true, verify: true, route_guard: "auto" as const,
+            evidence: [{ source: "fixture", content: "Synthetic evidence." }] };
+        const packet = body(await prismInferHandler(request, deps));
+        expect(packet.host_task.request).toEqual(request);
+        expect(packet.host_task.execution).toMatchObject({ cloud_fallback: false, verify: false, route_guard: "local" });
+        expect(packet.host_task.metadata.localOnly).toBe(true);
+        const result = await executeApprovedHostTask(packet, (_kind, input) => prismInferHandler(input, deps));
+        expect(result.structuredContent?.backend).toBe("omlx");
+        expect(generate).toHaveBeenCalledOnce();
+        expect(deps.callCloud).not.toHaveBeenCalled();
     });
     it("keeps a trusted on-device draft local after host replay without a project", async () => {
         vi.stubEnv("PRISM_FORCE_LOCAL", "true");
@@ -119,16 +147,78 @@ describe("host-authorized inference entrypoints", () => {
     it.each([true, false])("keeps the ordinary oMLX path available in forced-local mode (attach memory: %s)", async memory => {
         vi.stubEnv("PRISM_FORCE_LOCAL", "true");
         const { deps, generate } = await fixture();
-        // This URL is unused by the selected oMLX backend for a request without stored memory.
-        if (!memory) deps.ollamaUrl = "http://ollama.fixture.test:11434";
         const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
         const { executeApprovedHostTask } = await import("../../src/utils/hostTasks.js");
         const packet = body(await prismInferHandler({ ...ask(), ...(memory ? { project: "fixture-project" } : {}) }, deps));
         const result = await executeApprovedHostTask(packet, (_kind, input) => prismInferHandler(input, deps));
         expect(result.structuredContent?.backend).toBe("omlx");
         expect(generate).toHaveBeenCalledTimes(1);
-        expect(state.memoryReads).toBe(memory ? 1 : 0);
+        expect(state.memoryReads).toBe(0);
+        expect(state.localMemoryReads).toBe(memory ? 2 : 0);
+        if (memory) expect(generate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            messages: expect.arrayContaining([expect.objectContaining({ role: "system", content: expect.stringContaining(state.localSummary) })]),
+        }), expect.anything());
         expect(deps.callCloud).not.toHaveBeenCalled();
+    });
+    it("requires fresh approval when the private memory changes after packet preparation", async () => {
+        vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
+        const { deps, generate } = await fixture();
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const { executeApprovedHostTask } = await import("../../src/utils/hostTasks.js");
+        const packet = body(await prismInferHandler({ ...ask(), project: "fixture-project" }, deps));
+        expect(JSON.stringify(packet)).not.toContain(state.localSummary);
+        state.localSummary = "Updated synthetic local project context.";
+        const result = await executeApprovedHostTask(packet, (_kind, input) => prismInferHandler(input, deps));
+        expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("local_memory_approval_changed") }] });
+        expect(generate).not.toHaveBeenCalled();
+        expect(deps.callLayer1).not.toHaveBeenCalled();
+    });
+    it("handles a deterministic safety response without reading project memory", async () => {
+        vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
+        const { deps, generate } = await fixture();
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const result = await prismInferHandler({ ...ask(), project: "fixture-project", prompt: "I might hurt myself tonight." }, deps);
+        expect(result.structuredContent?.backend).toBe("safety_gate");
+        expect(state.localMemoryReads).toBe(0);
+        expect(state.memoryReads).toBe(0);
+        expect(generate).not.toHaveBeenCalled();
+    });
+    it("serves a strict-local request using cold local defaults with no outbound fetch or telemetry", async () => {
+        vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
+        vi.stubEnv("PRISM_HOST_TASKS", "legacy");
+        vi.stubEnv("PRISM_SYNALUX_BASE_URL", "https://portal.fixture.test");
+        const { deps, generate } = await fixture();
+        const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("outbound fetch prohibited"));
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const { ddLog } = await import("../../src/utils/ddLogger.js");
+        const result = await prismInferHandler({ ...ask(), max_tokens: 1024, verify: true }, { ...deps, entitlements: undefined });
+        expect(result.structuredContent).toMatchObject({ backend: "omlx", used_cloud: false, entitlements_source: "fallback_free" });
+        expect(generate).toHaveBeenCalledOnce();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(ddLog).not.toHaveBeenCalled();
+    });
+    it.each([{ NODE_USE_ENV_PROXY: "1" }, { NODE_OPTIONS: '"--use-env-proxy"' }])(
+        "keeps strict-local requests off a Node environment proxy (%j)", async environment => {
+            vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
+            vi.stubEnv("PRISM_HOST_TASKS", "legacy");
+            for (const [name, value] of Object.entries(environment)) vi.stubEnv(name, value);
+            const { deps, generate } = await fixture();
+            const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+            const result = await prismInferHandler(ask(), deps);
+            expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("local_proxy_not_supported") }] });
+            expect(deps.omlx?.detect).not.toHaveBeenCalled();
+            expect(deps.callLayer1).not.toHaveBeenCalled();
+            expect(generate).not.toHaveBeenCalled();
+        },
+    );
+    it.each(["/mounted/fixture.png", "\\\\fixture\\share\\test.png"])("refuses filesystem images in strict-local MCP calls", async image => {
+        vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
+        const { deps, generate } = await fixture();
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const result = await prismInferHandler({ prompt: "Describe an image.", images: [image] }, deps);
+        expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("local_inline_image_required") }] });
+        expect(deps.omlx?.detect).not.toHaveBeenCalled();
+        expect(generate).not.toHaveBeenCalled();
     });
     it("pins the saved reviewer assignment without replacing it with the coder", async () => {
         const f = await fixture(), { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");

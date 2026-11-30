@@ -78,6 +78,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import {
   SERVER_CONFIG, SESSION_MEMORY_ENABLED, PRISM_USER_ID, PRISM_ENABLE_HIVEMIND,
+  PRISM_FORCE_LOCAL, PRISM_STRICT_LOCAL_MODE,
   WATCHDOG_INTERVAL_MS, WATCHDOG_STALE_MIN, WATCHDOG_FROZEN_MIN,
   WATCHDOG_OFFLINE_MIN, WATCHDOG_LOOP_THRESHOLD,
   PRISM_SCHEDULER_ENABLED, PRISM_SCHEDULER_INTERVAL_MS,
@@ -891,7 +892,8 @@ export function createServer() {
     // Start the root span for this MCP tool invocation.
     // All child spans (llm.generate_text, worker.vlm_caption, etc.) are
     // automatically parented to this span via the propagated context.
-    const rootSpan = getTracer().startSpan("mcp.call_tool", {
+    const privateInference = name === PRISM_INFER_TOOL.name && (PRISM_FORCE_LOCAL || PRISM_STRICT_LOCAL_MODE);
+    const rootSpan = privateInference ? undefined : getTracer().startSpan("mcp.call_tool", {
       attributes: {
         "tool.name": name,
         // Capture the project attribute if present (most memory tools have it)
@@ -905,7 +907,8 @@ export function createServer() {
     // within the handler body (e.g. imageCaptioner, embeddings backfill).
     // Drift-fix D-2a: this call's lane context (conversation, program, recorded blocks).
     const laneCtx = newLaneContext(args, name, server.getClientVersion?.()?.name);
-    return laneCallContext.run(laneCtx, () => otelContext.with(trace.setSpan(otelContext.active(), rootSpan), async () => {
+    const invocationContext = rootSpan ? trace.setSpan(otelContext.active(), rootSpan) : otelContext.active();
+    return laneCallContext.run(laneCtx, () => otelContext.with(invocationContext, async () => {
       const _ddStart = Date.now();
       try {
         if (!args) {
@@ -1221,9 +1224,9 @@ export function createServer() {
             };
         }
 
-        rootSpan.setStatus({ code: SpanStatusCode.OK });
+        rootSpan?.setStatus({ code: SpanStatusCode.OK });
         const _ddDuration = Date.now() - _ddStart;
-        ddInfo("mcp.tool.success", { tool: name, project: (args as Record<string, unknown>)?.project, durationMs: _ddDuration });
+        if (!privateInference) ddInfo("mcp.tool.success", { tool: name, project: (args as Record<string, unknown>)?.project, durationMs: _ddDuration });
 
         recordInvocation(
           name,
@@ -1302,9 +1305,9 @@ export function createServer() {
         const errMsg = error instanceof Error ? error.message : String(error);
         const _ddErrDuration = Date.now() - _ddStart;
         console.error(`Error in tool handler: ${sanitizeForLog(errMsg)}`);
-        ddLogError("mcp.tool.error", error instanceof Error ? error : undefined, { tool: name, project: (args as Record<string, unknown>)?.project, durationMs: _ddErrDuration });
-        rootSpan.recordException(error instanceof Error ? error : new Error(errMsg));
-        rootSpan.setStatus({
+        if (!privateInference) ddLogError("mcp.tool.error", error instanceof Error ? error : undefined, { tool: name, project: (args as Record<string, unknown>)?.project, durationMs: _ddErrDuration });
+        rootSpan?.recordException(error instanceof Error ? error : new Error(errMsg));
+        rootSpan?.setStatus({
           code: SpanStatusCode.ERROR,
           message: errMsg,
         });
@@ -1331,7 +1334,7 @@ export function createServer() {
       } finally {
         // Always end the root span — even on error — to avoid span leaks
         // in the BatchSpanProcessor's in-memory queue.
-        rootSpan.end();
+        rootSpan?.end();
       }
     }));
   });

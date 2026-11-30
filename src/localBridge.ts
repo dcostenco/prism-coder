@@ -3,7 +3,7 @@ import { localAiSnapshot } from "./dashboard/localAiActions.js";
 import { LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY } from "./utils/localCodingSettings.js";
 import { EXECUTION_ROLES_KEY } from "./utils/executionRoles.js";
 import { localCodingPreference, resolveLocalCodingBackend } from "./utils/localCodingPreference.js";
-import { getEntitlements } from "./utils/entitlements.js";
+import { FREE_ENTITLEMENTS, peekEntitlements } from "./utils/entitlements.js";
 import { isPrismInferArgs, prismInferHandler, type InferExecutionContext, type PrismInferArgs } from "./tools/prismInferHandler.js";
 
 const MAX_INPUT_BYTES = 256 * 1024;
@@ -23,7 +23,7 @@ const production: BridgeDependencies = {
         const preference = await localCodingPreference("coder");
         if (preference.assignment?.runtime === "host" || preference.assignment?.runtime === "synalux")
             return { coder: { runtime: preference.assignment.runtime } };
-        const ceiling = preference.effective === "auto" ? (await getEntitlements()).model_ceiling : undefined;
+        const ceiling = preference.effective === "auto" ? (peekEntitlements() ?? FREE_ENTITLEMENTS).model_ceiling : undefined;
         return { coder: { runtime: resolveLocalCodingBackend({ mode: "code", model_ceiling: ceiling }, preference) } };
     },
 };
@@ -56,7 +56,7 @@ export async function handleLocalBridge(value: unknown, signal: AbortSignal, dep
         ...(!input.follow_dashboard ? { local_backend: backend } : {}) };
     if (!isPrismInferArgs(args) || !Number.isInteger(args.timeout_ms) || (args.timeout_ms as number) < 1
         || (args.timeout_ms as number) > MAX_TIMEOUT_MS) throw new Error("bridge_invalid_request");
-    return deps.infer(args, { signal, requiredLocalBackend: backend });
+    return deps.infer(args, { signal, requiredLocalBackend: backend, localOnly: true });
 }
 
 /** One bounded UTF-8 JSON document, completed by closing stdin. */

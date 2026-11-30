@@ -285,6 +285,7 @@ export function parseClassifierInputPolicy(bytes: string, expectSha256: string =
 interface LoadOptions {
     fetchImpl?: typeof fetch;
     deadlineMs?: number;
+    cacheOnly?: boolean;
     /** Tests only: the hash to fetch and accept instead of the pinned one. */
     expectSha256?: string;
 }
@@ -299,6 +300,7 @@ function pinned<T>(pinnedSha: string, parse: (bytes: string, sha: string) => T |
     let retryAt = 0;
     let generation = 0;
     const get = async (o: LoadOptions = {}): Promise<T | null> => {
+        if (o.cacheOnly) return cached;
         const baseUrl = resolvePortalBaseUrl();
         if (!baseUrl) return null;
         if (cached) return cached;
