@@ -93,6 +93,16 @@ describe("getSecondReadPolicy", () => {
         expect(await load()).toBe(a);
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
+    it("uses only an already verified artifact for a cache-only request", async () => {
+        expect(await load({ cacheOnly: true })).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(mockGetSynaluxJwt).not.toHaveBeenCalled();
+        const verified = await load();
+        expect(verified).not.toBeNull();
+        expect(await load({ cacheOnly: true })).toBe(verified);
+        expect(fetchMock).toHaveBeenCalledOnce();
+        expect(mockGetSynaluxJwt).toHaveBeenCalledOnce();
+    });
     it("the real pin is what an unconfigured call fetches", async () => {
         await getSecondReadPolicy({ fetchImpl: fetchMock as unknown as typeof fetch });
         expect(String(fetchMock.mock.calls[0][0])).toBe(`${PORTAL}/api/v1/prism/inference-policy/${SECOND_READ_POLICY_SHA256}`);

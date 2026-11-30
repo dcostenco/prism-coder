@@ -133,9 +133,46 @@ async function ensureSupabaseCredentials(): Promise<boolean> {
 
 let storageInstance: StorageBackend | null = null;
 let storageInitialization: Promise<StorageBackend> | null = null;
+let localStorageInitialization: Promise<StorageBackend> | null = null;
+let storageClosing: Promise<void> | null = null;
 export let activeStorageBackend: string = "local";
 
+/** Open the device's SQLite store without consulting or reconciling a hosted backend. */
+export async function getLocalStorage(): Promise<StorageBackend> {
+  if (storageClosing) throw new Error("Prism storage is closing");
+  return initializeLocalStorage();
+}
+
+function initializeLocalStorage(): Promise<StorageBackend> {
+  if (!localStorageInitialization) {
+    localStorageInitialization = (async () => {
+      const { SqliteStorage } = await import("./sqlite.js");
+      return initializeBackend(new SqliteStorage(), true);
+    })().catch(error => {
+      localStorageInitialization = null;
+      throw error;
+    });
+  }
+  return localStorageInitialization;
+}
+
+async function initializeBackend(instance: StorageBackend, local: boolean): Promise<StorageBackend> {
+  try {
+    await instance.initialize(local);
+  } catch (error) {
+    try { await instance.close(); } catch (cleanupError) {
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; storage cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  return instance;
+}
+
 export async function getStorage(): Promise<StorageBackend> {
+  if (storageClosing) throw new Error("Prism storage is closing");
   if (storageInitialization) return storageInitialization;
   if (storageInstance) return storageInstance;
   storageInitialization = initializeStorage();
@@ -232,26 +269,13 @@ async function initializeStorage(): Promise<StorageBackend> {
   let instance: StorageBackend;
   if (activeStorageBackend === "synalux") {
     const { SynaluxStorage } = await import("./synalux.js");
-    instance = new SynaluxStorage();
+    instance = await initializeBackend(new SynaluxStorage(), false);
   } else if (activeStorageBackend === "supabase") {
-    instance = new SupabaseStorage();
+    instance = await initializeBackend(new SupabaseStorage(), false);
   } else if (activeStorageBackend === "local") {
-    const { SqliteStorage } = await import("./sqlite.js");
-    instance = new SqliteStorage();
+    instance = await initializeLocalStorage();
   } else {
     throw new Error(`Unknown PRISM_STORAGE value: "${activeStorageBackend}".`);
-  }
-
-  try {
-    await instance.initialize(activeStorageBackend === "local");
-  } catch (error) {
-    try { await instance.close(); } catch (cleanupError) {
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)}; storage cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
-        { cause: error },
-      );
-    }
-    throw error;
   }
 
   // ─── Cross-backend reconciliation (local + Supabase available) ─
@@ -274,10 +298,18 @@ async function initializeStorage(): Promise<StorageBackend> {
   return instance;
 }
 
-export async function closeStorage(): Promise<void> {
+export function closeStorage(): Promise<void> {
+  if (!storageClosing) {
+    storageClosing = closeStorageHandles().finally(() => { storageClosing = null; });
+  }
+  return storageClosing;
+}
+
+async function closeStorageHandles(): Promise<void> {
   if (storageInitialization) await storageInitialization.catch(() => {});
-  if (!storageInstance) return;
-  const closing = storageInstance;
+  const local = await localStorageInitialization?.catch(() => null);
+  const closing = new Set([storageInstance, local].filter(instance => instance != null));
+  if (!closing.size) return;
   // Clear the slot in `finally`: if close() throws, the previous code left a
   // DEAD instance installed as the singleton, and every later getStorage()
   // handed that broken connection to callers. An empty slot is strictly
@@ -285,10 +317,13 @@ export async function closeStorage(): Promise<void> {
   // propagates, so a caller like restoreFromBackup can abort before swapping
   // the database file.
   try {
-    await closing.close();
+    const results = await Promise.allSettled([...closing].map(instance => instance.close()));
+    const failure = results.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
   } finally {
     storageInstance = null;
     storageInitialization = null;
+    localStorageInitialization = null;
     // A cloud account's recorded embedding failures never carry over to the next store.
     const { resetEmbeddingHealth } = await import("../utils/embeddingHealth.js");
     resetEmbeddingHealth();

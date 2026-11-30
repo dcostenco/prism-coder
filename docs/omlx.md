@@ -584,8 +584,19 @@ The same entitlement, reserved-content, history, quality, output-safety, and
 verification policies apply. Explicit oMLX never falls back to Ollama/cloud
 inference. `cloud_fallback: false`, `verify: false`, and `route_guard: "local"`
 keep content-bearing cloud channels disabled for a local draft.
+Set `PRISM_FORCE_LOCAL=true` or `PRISM_STRICT_LOCAL_MODE=true` in the host
+environment to enforce these settings for all `prism_infer` requests, including
+those without a project. Strict inference uses on-device project memory,
+cached policies and entitlements, and local defaults when the caches are empty.
+Automatic project memory is omitted from the host review packet. At execution,
+Prism rereads it locally and requires a new packet if it has changed.
+Features that require verified entitlements or a pinned policy may be
+unavailable in a fresh offline process. Strict inference will fail closed if
+those features are required and the necessary inputs are unavailable locally.
+Strict-local vision accepts inline image bytes. Filesystem paths can point to
+network mounts, so strict-local inference refuses those paths.
 Selecting oMLX controls local classification and generation; it does not disable
-separately enabled Portal grounding verification. On paid plans, `verify: true`
+separately enabled Portal grounding verification outside strict-local mode. On paid plans, `verify: true`
 or nonempty `evidence` with `verify` omitted can send the draft and evidence to
 the Portal, even with `cloud_fallback: false`. Natural-memory synthesis requests
 grounding verification by default; its `verify: false` option skips that optional

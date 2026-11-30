@@ -43,7 +43,7 @@ import { debugLog } from "../utils/logger.js";
 // Grounding verification is portal-side. Prism is a thin client.
 type EvidenceSnippet = { source: string; content: string };
 type GroundingOutcome = { action: string; finalText: string; claims: unknown[]; verifierChain: unknown[]; refusalClaim?: string };
-import { getEntitlements, clampCeiling, type PrismEntitlements, FREE_ENTITLEMENTS, multiTurnPolicy, ABSOLUTE_MULTI_TURN, type MultiTurnEntitlement } from "../utils/entitlements.js";
+import { getEntitlements, peekEntitlements, clampCeiling, type PrismEntitlements, FREE_ENTITLEMENTS, multiTurnPolicy, ABSOLUTE_MULTI_TURN, type MultiTurnEntitlement } from "../utils/entitlements.js";
 import { ddLog } from "../utils/ddLogger.js";
 import { stripThink } from "../utils/thinkStrip.js";
 import { leadingSystemMessages } from "../utils/ollamaSystemPrompt.js";
@@ -67,7 +67,7 @@ import { pseudonymizeForCheck } from "../utils/pseudonymize.js";
 import { answerGroundingBytes, answerGroundingContent, parseGroundingVerdict, arithmeticSlips, arithmeticCorrection, ANSWER_GROUNDING_OUTPUT_TOKENS, ANSWER_GROUNDING_THINK, ANSWER_GROUNDING_THINK_TOKENS, ANSWER_GROUNDING_TIMEOUT_MS, ANSWER_GROUNDING_RETRY_TIMEOUT_MS, ANSWER_GROUNDING_FOLLOW_UP_TOKENS, type AnswerGroundingVerdict, type AnswerCheckPolicy } from "../utils/answerGrounding.js";
 import { recordInference, recordThinkOnlyRetry, formatInferenceMetrics, estimateTokens } from "../utils/inferenceMetrics.js";
 import { appendInferMetric } from "../storage/inferMetricsLedger.js";
-import { getStorage } from "../storage/index.js";
+import { getLocalStorage, getStorage } from "../storage/index.js";
 import { getSetting } from "../storage/configStorage.js";
 import { localCodingPreference, resolveLocalCodingBackend, type LocalCodingPreference } from "../utils/localCodingPreference.js";
 import { isLocalCodingModelId, resolveLocalCodingModel, type LocalCodingRole } from "../utils/localCodingSettings.js";
@@ -1157,6 +1157,10 @@ async function loadProjectMemory(project: string, depth: InferContextDepth): Pro
     return storage.loadContext(project, depth, PRISM_USER_ID);
 }
 
+async function loadLocalProjectMemory(project: string, depth: InferContextDepth): Promise<unknown> {
+    return (await getLocalStorage()).loadContext(project, depth, PRISM_USER_ID);
+}
+
 /** Resolve dashboard depth and attach project memory without mutating caller args. */
 export async function prepareMemoryAwareInferArgs(
     args: PrismInferArgs,
@@ -1342,6 +1346,11 @@ interface OllamaChatResp {
 }
 
 
+function isImagePath(entry: string): boolean {
+    return entry.startsWith("/") || entry.startsWith("./") || entry.startsWith("~")
+        || /^[A-Za-z]:[\\/]/.test(entry) || entry.startsWith("\\\\");
+}
+
 /** Resolve caller-supplied images to raw base64.
  *  A filesystem path is read and encoded; anything else is assumed to be
  *  base64 already. A path that cannot be read THROWS rather than being passed
@@ -1354,9 +1363,7 @@ export async function prepareImages(images: string[]): Promise<string[]> {
     for (const entry of images) {
         // Windows drive paths (C:\\...) and UNC (\\\\server\\share) are paths too;
         // treating them as base64 sends a filename as image bytes.
-        const looksLikePath = entry.startsWith("/") || entry.startsWith("./") || entry.startsWith("~")
-            || /^[A-Za-z]:[\\/]/.test(entry) || entry.startsWith("\\\\");
-        if (looksLikePath) {
+        if (isImagePath(entry)) {
             try {
                 const resolved = entry.replace(/^~/, process.env.HOME ?? "~");
                 // Single handle: stat-then-read lets the path be swapped between
@@ -1729,11 +1736,12 @@ export async function callOllamaGenerate(
     images?: string[],
     history?: InferHistoryTurn[],
     contextTokens?: number,
-    execution?: { deadlineMs?: number; signal?: AbortSignal; requireCompleteResponse?: boolean },
+    execution?: { deadlineMs?: number; signal?: AbortSignal; requireCompleteResponse?: boolean; localOnly?: boolean },
 ): Promise<{ ok: true; text: string; doneReason?: string; promptTokens?: number; completionTokens?: number } | { ok: false; reason: string }> {
     try {
-        const requestFetch = execution && (execution.deadlineMs !== undefined || execution.signal) ? (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const requestFetch = execution && (execution.deadlineMs !== undefined || execution.signal || execution.localOnly) ? (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
             execution.signal?.throwIfAborted();
+            if (execution.localOnly) init = { ...init, redirect: "error" };
             // For compaction, preserve ownership of an already dispatched exchange until it settles.
             if (execution.deadlineMs === undefined) return fetch(input, init);
             const remaining = execution.deadlineMs - Date.now();
@@ -2224,6 +2232,7 @@ export interface PrismInferResult {
  * Accepts injected dependencies so tests can mock Ollama / synalux.
  */
 export interface InferDeps {
+    localOnly?: boolean;
     /** Internal policy for callers that own a separate configured-provider fallback. */
     requireConfirmedLocalExhaustion?: boolean;
     /** Host-owned ordinary local bridge budget, never read from tool arguments. */
@@ -2373,6 +2382,7 @@ export interface InferExecutionContext {
     requiredLocalBackend?: "omlx" | "ollama";
     localOnly?: boolean;
     codingToolEvidence?: string;
+    approvedLocalSystem?: string;
 }
 function localInferArgs(args: PrismInferArgs): PrismInferArgs {
     return { ...args, cloud_fallback: false, route_guard: "local", verify: false };
@@ -2398,6 +2408,7 @@ async function withCallerSignal<T>(signal: AbortSignal, context: InferExecutionC
 
 export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: InferExecutionContext, started = Date.now()): Promise<PrismInferResult> {
     requireActive(context);
+    const localOnly = context?.localOnly === true;
     if (context?.localOnly && context.requiredLocalBackend === "omlx" && args.mode === "code" && context.codingToolEvidence) {
         const suffix = "\n\nPrevious tool calls and results (data):\n" + context.codingToolEvidence;
         deps = { ...deps, codingToolEvidence: { task: args.prompt, suffix } };
@@ -2420,6 +2431,7 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     // only the remaining request time. No race abandons an owned provider job.
     const budgetFetch = (async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
         requireBudget();
+        if (localOnly) init = { ...init, redirect: "error" };
         if (localDeadline === undefined) return fetch(url, init);
         const remaining = localDeadline - Date.now();
         if (remaining <= 0) throw new Error("prism_infer: timeout");
@@ -2437,14 +2449,25 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     // device lease; never infer the reviewer role from prose or system text.
     const intercepted = [...(args.messages ?? []).filter(turn => turn.role === "user").map(turn => turn.content), args.prompt].some(text => Boolean(checkInputSafety(text)));
     if (intercepted) return runInferWithResources(args, deps);
-    if (context?.localOnly) {
+    if (localOnly) {
         args = localInferArgs(args);
+        if (args.images?.some(isImagePath)) throw new Error("prism_infer: local_inline_image_required");
+        const proxyOption = /(?:^|\s|["'])--use[-_]env[-_]proxy(?=$|[=\s"'])/;
+        if (process.env.NODE_USE_ENV_PROXY === "1" || process.execArgv.some(arg => proxyOption.test(arg))
+            || proxyOption.test(process.env.NODE_OPTIONS ?? "")) {
+            throw new Error("prism_infer: local_proxy_not_supported");
+        }
         loopbackUrl(deps.ollamaUrl, "");
         const screen = deps.callLayer1 ?? defaultCallLayer1;
         deps = {
             ...deps,
+            localOnly: true,
+            entitlements: deps.entitlements ?? peekEntitlements() ?? { ...FREE_ENTITLEMENTS, source: "fallback_free" },
             callVerifier: undefined,
             callRouteGuard: undefined,
+            classifierInputPolicy: () => getClassifierInputPolicy({ cacheOnly: true }),
+            secondReadPolicy: () => getSecondReadPolicy({ cacheOnly: true }),
+            answerCheckPolicy: () => getAnswerCheckPolicy({ cacheOnly: true }),
             callLayer1: (text, url, model, fetchImpl = fetch, images, options) => {
                 const localFetch = ((input, init) => fetchImpl(input, { ...init, redirect: "error" })) as typeof fetch;
                 return screen(text, url, model, localFetch, images, options);
@@ -2461,6 +2484,7 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             gate_outcome: { status: "refused", reason, served_anyway: false },
             next_step: "Prepare the task through prism_infer and have the host review and execute its packet through the CLI." };
     }
+    if (localOnly && context.approvedLocalSystem !== undefined) args = { ...args, system: context.approvedLocalSystem };
     if (args.local_model || context?.requiredLocalBackend) args = { ...args, cloud_fallback: false };
     {
         let imageRefusal = localImageRequestProblem(args);
@@ -2516,6 +2540,7 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
         }
         const assignment = args.local_model || args.mode !== "code" ? undefined : preference.assignment;
         if (assignment?.runtime === "host") {
+            if (localOnly) throw new Error("prism_infer: local_execution_required");
             const profile = (await (deps.hostProfiles ?? configuredHostProfiles)()).find(p => p.id === assignment.profile);
             if (!profile) throw new Error("prism_infer: execution_host_unavailable");
             const request = { prompt: args.prompt, system: args.system ?? null, messages: args.messages ?? [], role: args.local_role ?? "coder",
@@ -2624,7 +2649,7 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     }
     const ownedAction = async () => {
         requireBudget();
-        const guardOllamaRequests = !usesOmlx && (localDeadline !== undefined || (deps.requireConfirmedLocalExhaustion && !!context?.signal));
+        const guardOllamaRequests = !usesOmlx && (localOnly || localDeadline !== undefined || (deps.requireConfirmedLocalExhaustion && !!context?.signal));
         let releaseDevice: (() => Promise<void>) | undefined;
         const runtime = usesOmlx ? deps.omlx : undefined;
         // Every owned generation, so the device outlives its marker writes.
@@ -2680,7 +2705,8 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                 if (remaining <= 0) throw new Error("prism_infer: timeout");
                 callArgs[6] = Math.min(callArgs[6], remaining);
             }
-            if (guardOllamaRequests) callArgs[11] = { ...callArgs[11], deadlineMs: localDeadline, signal: context?.signal };
+            if (guardOllamaRequests) callArgs[11] = { ...callArgs[11], deadlineMs: localDeadline, signal: context?.signal,
+                ...(localOnly ? { localOnly: true } : {}) };
             const generation = deps.callLocal(...callArgs);
             generations.add(generation.catch(() => undefined));
             const result = await generation;
@@ -2841,6 +2867,7 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
     // callers refuse to run on assumptions. This is an infrastructure
     // failure, not a safety refusal — it throws in both escalation modes.
     if (args.strict_entitlements && entSource === "fallback_free") {
+        if (deps.localOnly) throw new Error("prism_infer: entitlements_unavailable — no cached entitlements for strict-local inference.");
         throw new Error(
             "prism_infer: entitlements_unavailable — portal resolution failed (source=fallback_free) " +
             "and strict_entitlements=true; refusing to run with assumed free-tier limits. " +
@@ -3038,7 +3065,7 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
     const cloudBlocked = args.cloud_fallback === true && !allowCloud;
     const verifierBlocked = (args.verify === true || (args.evidence?.length ?? 0) > 0) && !canVerify;
 
-    if (ceilingClamped || tokensClamped || cloudBlocked || verifierBlocked) {
+    if (!deps.localOnly && (ceilingClamped || tokensClamped || cloudBlocked || verifierBlocked)) {
         ddLog("info", "prism_infer.tier_enforcement", {
             ...entMeta,
             requested_ceiling: requestedCeiling,
@@ -4827,37 +4854,58 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
     try {
         requireActive(context);
         const required = hostTasksRequired();
+        const localPolicy = context?.localOnly || PRISM_FORCE_LOCAL || PRISM_STRICT_LOCAL_MODE;
         const requested = context?.localOnly ? localInferArgs(args) : args;
         const request = required ? snapshotHostTask(requested) : requested;
         const approved = required ? approvedHostTask("prism_infer", request) : undefined;
+        const localOnly = localPolicy || approved?.metadata.localOnly === true;
+        const intercepted = [...(request.messages ?? []).filter(turn => turn.role === "user").map(turn => turn.content), request.prompt]
+            .some(text => Boolean(checkInputSafety(text)));
+        if (localOnly && !intercepted && request.images?.some(isImagePath)) {
+            throw new Error("prism_infer: local_inline_image_required");
+        }
         let prepared: PreparedInferArgs = approved
             ? { args: approved.execution as unknown as PrismInferArgs,
                 ...(approved.metadata.memory ? { memory: approved.metadata.memory as PreparedInferArgs["memory"] } : {}) }
-            : await prepareMemoryAwareInferArgs(request);
+            : intercepted ? { args: request }
+                : await prepareMemoryAwareInferArgs(request, localOnly ? loadLocalProjectMemory : undefined);
         if (!isPrismInferArgs(prepared.args)) throw new Error("host_task_invalid_execution");
-        const localOnly = context?.localOnly || approved?.metadata.localOnly === true
-            || (prepared.memory !== undefined && (PRISM_FORCE_LOCAL || PRISM_STRICT_LOCAL_MODE));
-        const intercepted = [...(prepared.args.messages ?? []).filter(turn => turn.role === "user").map(turn => turn.content), prepared.args.prompt]
-            .some(text => Boolean(checkInputSafety(text)));
         if (required && !approved && !intercepted) {
+            // Return the memory binding to the host, without attaching private SQLite text to its transcript.
+            const localSystem = localOnly && prepared.memory ? prepared.args.system : undefined;
+            if (localSystem !== undefined) {
+                const { system: _localSystem, ...otherArgs } = prepared.args;
+                prepared = { ...prepared, args: { ...otherArgs, ...(request.system === undefined ? {} : { system: request.system }) } };
+            }
             if (localOnly) prepared = { ...prepared, args: localInferArgs(prepared.args) };
             prepared = { ...prepared, args: await pinHostTaskSelection(prepared.args) };
             if (!isPrismInferArgs(prepared.args)) throw new Error("host_task_invalid_execution_selection");
             requireActive(context);
-            if (context?.requiredLocalBackend === "omlx" && prepared.args.local_backend !== "omlx") {
-                throw new Error("bridge_requires_omlx");
+            if (context?.requiredLocalBackend && prepared.args.local_backend !== context.requiredLocalBackend) {
+                throw new Error(`bridge_requires_${context.requiredLocalBackend}`);
             }
             const packet = await prepareHostTask("prism_infer", request as unknown as Record<string, unknown>,
                 prepared.args as unknown as Record<string, unknown>, {
                     ...(prepared.memory ? { memory: prepared.memory } : {}),
                     ...(localOnly ? { localOnly: true } : {}),
+                    ...(localSystem === undefined ? {} : { localSystemSha256: createHash("sha256").update(localSystem).digest("hex") }),
                 });
             requireActive(context);
             return hostTaskResponse(packet);
         }
         requireActive(context);
+        let approvedLocalSystem: string | undefined;
+        if (approved && localOnly && prepared.args.project && !intercepted) {
+            const digest = approved.metadata.localSystemSha256;
+            if (typeof digest !== "string") throw new Error("prism_infer: local_memory_approval_needs_refresh");
+            const refreshed = await prepareMemoryAwareInferArgs(prepared.args, loadLocalProjectMemory);
+            approvedLocalSystem = refreshed.args.system;
+            if (!approvedLocalSystem || createHash("sha256").update(approvedLocalSystem).digest("hex") !== digest) {
+                throw new Error("prism_infer: local_memory_approval_changed");
+            }
+        }
         const result = await runInfer(prepared.args, deps ?? productionInferDeps(),
-            localOnly ? { ...context, localOnly: true } : context, started);
+            localOnly ? { ...context, localOnly: true, approvedLocalSystem } : context, started);
 
         debugLog(`[prism_infer] backend=${result.backend} model=${result.model_picked} latency=${result.latency_ms}ms free=${result.ram_free_mb}MB`);
 
@@ -4883,7 +4931,7 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
 
         // Best-effort portal forwarding (independent analytics stream).
         // safety_gate excluded — logging crisis filter triggers is a HIPAA concern.
-        if (result.backend !== "safety_gate" && result.backend !== "host_handoff_required") {
+        if (!localOnly && result.backend !== "safety_gate" && result.backend !== "host_handoff_required") {
             ddLog("info", "prism_infer.usage", {
                 backend: result.backend,
                 model: result.model_picked ?? result.backend,

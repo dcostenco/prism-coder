@@ -60,6 +60,7 @@ let initializationGate: Promise<void> = Promise.resolve();
 let releaseInitialization = () => {};
 let initializationCalls = 0;
 let closeCalls = 0;
+let closeGate: Promise<void> = Promise.resolve();
 const mockReconcileHandoffs = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock("../src/storage/sqlite.js", () => ({
@@ -77,7 +78,7 @@ vi.mock("../src/storage/supabase.js", () => ({
     tag = "supabase";
     constructor() { supabaseInstances.push(this); }
     async initialize() { initializationCalls++; await initializationGate; }
-    async close() { closeCalls++; }
+    async close() { closeCalls++; await closeGate; }
   },
 }));
 
@@ -128,6 +129,7 @@ beforeEach(() => {
   synaluxCapturedKeys.length = 0;
   initializationCalls = 0;
   closeCalls = 0;
+  closeGate = Promise.resolve();
   mockReconcileHandoffs.mockReset();
   mockReconcileHandoffs.mockResolvedValue(undefined);
   initializationGate = Promise.resolve();
@@ -538,6 +540,29 @@ describe("getStorage — synalux dashboard-config fallback", () => {
 });
 
 describe("closeStorage — embedding failures", () => {
+  it("refuses a strict-local open while closing the configured backend", async () => {
+    process.env.PRISM_STORAGE = "supabase";
+    process.env.SUPABASE_URL = "https://storage.example";
+    process.env.SUPABASE_KEY = "test-credential";
+    const mod = await import("../src/storage/index.js");
+    await mod.getStorage();
+    let release!: () => void;
+    closeGate = new Promise<void>(resolve => { release = resolve; });
+    const closing = mod.closeStorage();
+    try {
+      await vi.waitFor(() => expect(closeCalls).toBe(1));
+      await expect(mod.getLocalStorage()).rejects.toThrow("Prism storage is closing");
+      expect(sqliteInstances).toHaveLength(0);
+    } finally {
+      release();
+      await closing;
+    }
+    const [one, two] = await Promise.all([mod.getLocalStorage(), mod.getLocalStorage()]);
+    expect(one).toBe(two);
+    expect(sqliteInstances).toHaveLength(1);
+    await mod.closeStorage();
+    expect(closeCalls).toBe(2);
+  });
   it("forgets embedding failures recorded for the closed store, so they never carry over to another account", async () => {
     process.env.PRISM_STORAGE = "synalux";
     process.env.PRISM_SYNALUX_BASE_URL = "https://portal.example";
