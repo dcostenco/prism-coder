@@ -76,7 +76,7 @@ export interface OmlxRequest {
 export type LocalGeneration = { ok: true; text: string; thinking?: string; doneReason?: string; promptTokens?: number; completionTokens?: number }
     | { ok: false; reason: string };
 export interface OmlxRuntime {
-    detect: (model?: string, options?: Pick<OmlxConnectionOptions, "deadlineMs" | "signal">) => Promise<OmlxTarget>;
+    detect: (model?: string, options?: Pick<OmlxConnectionOptions, "deadlineMs" | "signal"> & { allowManagedStartup?: boolean }) => Promise<OmlxTarget>;
     detectImage?: (model: string, deadlineMs?: number, signal?: AbortSignal) => Promise<OmlxTarget>;
     acquire: (port?: number, options?: OmlxLeaseOptions) => Promise<() => Promise<void>>;
     /** Clear this provider's stale owned-job marker on proof, or refuse. */
@@ -311,6 +311,7 @@ async function localJson(path: string): Promise<Record<string, any>> {
 }
 export interface OmlxConnectionOptions {
     home?: string; basePath?: string; env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; deadlineMs?: number; signal?: AbortSignal;
+    startManaged?: (port: number, deadlineMs: number, signal?: AbortSignal) => Promise<void>;
 }
 export async function omlxConfigurationDirectory(options: OmlxConnectionOptions = {}): Promise<string> {
     if (options.basePath) return options.basePath;
@@ -408,14 +409,27 @@ export async function detectOmlx(requestedModel?: string, options: OmlxConnectio
     const { settings, profiles, apiKey, url, directory, managed } = await connection(options);
     const { model, models } = selectedModel(requestedModel, managed ? { ...env, OMLX_MODEL: undefined } : env, settings, profiles);
     const contextTokens = await configuredContext(model, models, settings, directory);
-    try {
+    const probe = () => {
         const remaining = Math.min(PROBE_TIMEOUT_MS, (options.deadlineMs ?? Infinity) - Date.now());
         if (remaining <= 0 || options.signal?.aborted) throw new OmlxError("omlx_inspection_timeout");
         const timeout = AbortSignal.timeout(remaining);
-        const response = await (options.fetchImpl ?? fetch)(`${url}/models`, {
+        return (options.fetchImpl ?? fetch)(`${url}/models`, {
             headers: { Authorization: `Bearer ${apiKey}` },
             signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout, redirect: "error",
         });
+    };
+    try {
+        let response: Response;
+        try {
+            response = await probe();
+        } catch (error) {
+            const cause = error instanceof TypeError ? error.cause as { code?: unknown } | undefined : undefined;
+            if (!managed || !options.startManaged || options.deadlineMs === undefined || options.signal?.aborted ||
+                cause?.code !== "ECONNREFUSED" || settings.server?.host !== "127.0.0.1" ||
+                !Number.isInteger(settings.server.port) || settings.auth?.skip_api_key_verification !== false) throw error;
+            await options.startManaged(settings.server.port, options.deadlineMs, options.signal);
+            response = await probe();
+        }
         if (!response.ok) throw new OmlxError(response.status === 401 || response.status === 403
             ? "omlx_auth_failed" : `omlx_models_http_${response.status}`);
         const data = await response.json() as { data?: { id?: unknown }[] };

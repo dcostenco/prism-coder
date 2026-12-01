@@ -48,6 +48,43 @@ describe("authenticated oMLX discovery", () => {
         expect(inspect(target, { showHidden: true })).not.toContain("apiKey");
         expect(fetchImpl).toHaveBeenCalledWith(TARGET.url + "/models", expect.objectContaining({ headers: { Authorization: `Bearer ${FAKE_KEY}` }, redirect: "error", signal: expect.any(AbortSignal) }));
     });
+    it("starts a selected managed oMLX server once on connection refusal and rechecks its exact model", async () => {
+        const home = await config();
+        const basePath = join(home, ".prism-mcp", "omlx", "server");
+        await mkdir(basePath, { recursive: true });
+        await writeFile(join(basePath, "settings.json"), JSON.stringify({
+            server: { host: "127.0.0.1", port: 8001 },
+            auth: { api_key: FAKE_KEY, skip_api_key_verification: false },
+            sampling: { max_context_window: 65536 },
+        }));
+        const refused = new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+        const rejected = vi.fn<typeof fetch>().mockRejectedValueOnce(refused)
+            .mockResolvedValueOnce(Response.json({ data: [{ id: MODEL }] }));
+        const startManaged = vi.fn(async () => {});
+        const deadlineMs = Date.now() + 10_000;
+        const options = { home, basePath, env: {}, deadlineMs, startManaged, fetchImpl: rejected };
+        await expect(detectOmlx(MODEL, options)).resolves.toMatchObject({ url: "http://127.0.0.1:8001/v1", model: MODEL });
+        expect(startManaged).toHaveBeenCalledExactlyOnceWith(8001, deadlineMs, undefined);
+        expect(rejected).toHaveBeenCalledTimes(2);
+        const successfulProbe = { redirect: "error", headers: { Authorization: `Bearer ${FAKE_KEY}` } };
+        expect(rejected).toHaveBeenLastCalledWith("http://127.0.0.1:8001/v1/models", expect.objectContaining(successfulProbe));
+
+        startManaged.mockClear();
+        const refusedAgain = vi.fn<typeof fetch>().mockRejectedValue(refused);
+        await expect(detectOmlx(MODEL, { ...options, fetchImpl: refusedAgain })).rejects.toThrow("omlx_detection_unavailable");
+        expect(startManaged).toHaveBeenCalledTimes(1);
+        expect(refusedAgain).toHaveBeenCalledTimes(2);
+
+        startManaged.mockClear();
+        const denied = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}, { status: 401 }));
+        await expect(detectOmlx(MODEL, { ...options, fetchImpl: denied })).rejects.toThrow("omlx_auth_failed");
+        const cancelled = new AbortController();
+        cancelled.abort();
+        await expect(detectOmlx(MODEL, { ...options, signal: cancelled.signal })).rejects.toThrow("omlx_inspection_timeout");
+        await expect(detectOmlx(MODEL, { ...options, basePath: join(home, ".omlx"), fetchImpl: refusedAgain }))
+            .rejects.toThrow("omlx_detection_unavailable");
+        expect(startManaged).not.toHaveBeenCalled();
+    });
     it("accepts an environment key without exposing it in failures", async () => {
         const home = await config();
         const fetchImpl = vi.fn(async () => { throw new Error(FAKE_KEY); }) as unknown as typeof fetch;

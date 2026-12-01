@@ -136,6 +136,14 @@ retains its behavior. An explicit legacy `local_backend: "ollama"` also retains
 that routing and overrides the saved image choice. Text-only coding preferences
 remain independent. Saving a choice does not install, start or load a model.
 
+If an ordinary text coding request selects a configured model on the
+**Prism-managed server** and its loopback connection is refused, Prism can
+start the installed server within that request's deadline and retry discovery
+once. Concurrent requests share the managed setup lease. An existing server,
+an HTTP authentication failure, or a quarantined device requires its usual
+recovery path. Owner-approved bridge requests require an already running
+provider.
+
 ## Before installing
 
 - Complete [Prism setup](../README.md#get-started),

@@ -368,8 +368,15 @@ describe("trusted bridge execution context", () => {
         f.deps.codingModel = vi.fn(async () => { date.mockReturnValue(started + 600); return MODEL; });
         try {
             expect(await runInfer(ask({ timeout_ms: 1000 }), f.deps)).toMatchObject({ backend: "omlx", output: OUTPUT });
-            expect(f.omlx.detect).toHaveBeenCalledWith(MODEL, { deadlineMs: started + 1000, signal: undefined });
+            expect(f.omlx.detect).toHaveBeenCalledWith(MODEL, { deadlineMs: started + 1000, signal: undefined, allowManagedStartup: true });
         } finally { date.mockRestore(); }
+    });
+    it("keeps managed startup authority out of the sealed local bridge", async () => {
+        const f = fixture();
+        await runInfer(ask({ local_model: MODEL }), f.deps, { requiredLocalBackend: "omlx", localOnly: true });
+        const detection = vi.mocked(f.omlx.detect).mock.calls[0]?.[1];
+        expect(detection).toBeDefined();
+        expect(detection?.allowManagedStartup).toBeUndefined();
     });
     it("charges project-memory preparation against the public handler deadline", async () => {
         const f = fixture();

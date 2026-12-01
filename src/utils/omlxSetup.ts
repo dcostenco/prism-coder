@@ -6,8 +6,9 @@ import { appendFile, lstat, open, rename, statfs, unlink, writeFile } from "node
 import { createConnection, createServer } from "node:net";
 import { arch, homedir, platform, release, totalmem } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { mkdirUsable } from "./usableDirectory.js";
-import { acquireOmlxLease, inspectOmlx } from "./omlxProvider.js";
+import { acquireOmlxLease, inspectOmlx, OmlxError } from "./omlxProvider.js";
 import { beginLocalAiMaintenance, checkLocalAiMaintenance } from "./localAiMaintenance.js";
 import { OMLX_SETUP_WORKER_SOURCE } from "./omlxSetupWorker.js";
 
@@ -31,6 +32,12 @@ export interface OmlxSetupOptions {
     acquireDevice?: typeof acquireOmlxLease;
 }
 export class OmlxSetupError extends Error {}
+class OmlxSetupBusyError extends OmlxSetupError {}
+type StartupBudget = { deadlineMs: number; signal?: AbortSignal; port?: number };
+function checkStartupBudget(budget?: StartupBudget) {
+    if (budget?.signal?.aborted) throw new OmlxError("omlx_task_cancelled");
+    if (budget && Date.now() >= budget.deadlineMs) throw new OmlxError("omlx_task_deadline_exceeded");
+}
 class ManagedStartError extends OmlxSetupError {
     constructor(readonly retired: boolean, message?: string) { super(message ?? (retired ? "Managed oMLX did not start. Its starting process group retired; check the managed server log and retry." : "Managed startup needs operator recovery. The starting group did not prove retirement; inference remains blocked.")); }
 }
@@ -222,7 +229,9 @@ export class OmlxSetupManager {
     private async acquire() {
         const lease = createServer(socket => socket.destroy());
         await new Promise<void>((resolve, reject) => {
-            lease.once("error", () => reject(new OmlxSetupError("Another oMLX setup is running. Wait for it to finish.")));
+            lease.once("error", (error: NodeJS.ErrnoException) => reject(error.code === "EADDRINUSE"
+                ? new OmlxSetupBusyError("Another oMLX setup is running. Wait for it to finish.")
+                : new OmlxSetupError("Unable to acquire the oMLX setup lease.")));
             lease.listen({ host: "127.0.0.1", port: this.options.leasePort ?? SETUP_LEASE_PORT, exclusive: true }, resolve);
         });
         this.leaseHeld = true;
@@ -365,12 +374,28 @@ export class OmlxSetupManager {
             && listeners.filter(line => line.startsWith("n")).every(line => line === "n127.0.0.1:" + record.port)
             && listeners.includes("n127.0.0.1:" + record.port);
     }
-    async start() {
+    async startOnDemand(deadlineMs: number, signal?: AbortSignal, port?: number): Promise<void> {
+        const budget = { deadlineMs, signal, port };
+        for (;;) {
+            checkStartupBudget(budget);
+            try { await this.start(budget); return; }
+            catch (error) { if (!(error instanceof OmlxSetupBusyError)) throw error; }
+            // Only a competing setup owner is retried. Once it releases the
+            // lease, start() recognizes its authenticated, owned listener.
+            try { await delay(Math.min(100, Math.max(0, deadlineMs - Date.now())), undefined, { signal }); }
+            catch (error) { checkStartupBudget(budget); throw error; }
+        }
+    }
+    async start(budget?: StartupBudget) {
+        checkStartupBudget(budget);
         const releaseLease = await this.acquire();
         let releaseDevice: (() => Promise<void>) | undefined, clearMaintenance: (() => Promise<void>) | undefined;
         try {
             await checkLocalAiMaintenance(this.options.home);
             const state = await this.status();
+            checkStartupBudget(budget);
+            if (budget?.port !== undefined && budget.port !== state.server.port)
+                throw new OmlxSetupError("The managed oMLX port changed during discovery.");
             if (await workerActive(state.job ?? undefined)) throw new OmlxSetupError("A previous setup worker is still running. Wait before starting the server.");
             if (state.server.connected) {
                 if (!state.server.owned) throw new OmlxSetupError("Managed server ownership is not proven. The existing process was left running.");
@@ -378,10 +403,20 @@ export class OmlxSetupManager {
             }
             if (!state.supported || !state.installed)
                 throw new OmlxSetupError("Install oMLX before starting the managed server.");
-            releaseDevice = await (this.options.acquireDevice ?? acquireOmlxLease)();
+            if (budget) {
+                const prior = await readJson(join(this.root, "server.json"));
+                if (prior && (!Number.isSafeInteger(prior.pgid) || prior.pgid <= 1 ||
+                    (await processOutput("/bin/ps", ["-axo", "pgid="])).split(/\s+/).includes(String(prior.pgid)))) {
+                    throw new OmlxSetupError("The previous managed server group has not retired.");
+                }
+            }
+            checkStartupBudget(budget);
+            const acquireDevice = this.options.acquireDevice ?? acquireOmlxLease;
+            releaseDevice = budget ? await acquireDevice(undefined, budget) : await acquireDevice();
+            checkStartupBudget(budget);
             clearMaintenance = await beginLocalAiMaintenance(this.options.home, randomUUID());
             try {
-                const result = await this.startRuntime(this.runtime, OMLX_SETUP_COMMIT, state.server.port);
+                const result = await this.startRuntime(this.runtime, OMLX_SETUP_COMMIT, state.server.port, budget);
                 await clearMaintenance(); clearMaintenance = undefined;
                 return result;
             } catch (error) {
@@ -390,7 +425,7 @@ export class OmlxSetupManager {
             }
         } finally { try { await releaseDevice?.(); } finally { await releaseLease(); } }
     }
-    private async startRuntime(runtime: string, commit: string, port: number) {
+    private async startRuntime(runtime: string, commit: string, port: number, budget?: StartupBudget) {
             if (!Number.isInteger(port) || port < 1 || port > 65535) throw new OmlxSetupError("Managed server port is invalid.");
             const probe = createServer();
             await new Promise<void>((resolve, reject) => {
@@ -406,13 +441,14 @@ export class OmlxSetupManager {
             env.OMLX_CLUSTER_SHIM_DIRECTORY = join(this.basePath, "bin");
             let child;
             try {
+                if (budget?.signal?.aborted || (budget && Date.now() >= budget.deadlineMs)) throw new ManagedStartError(true);
                 child = spawn(join(runtime, "bin", "omlx"), ["serve", "--base-path", this.basePath],
                     { env, detached: true, stdio: ["ignore", log.fd, log.fd] });
                 await new Promise<void>((resolve, reject) => { child!.once("spawn", resolve); child!.once("error", () => reject(new Error("Unable to start the managed oMLX server."))); });
             } finally { await log.close(); }
             // Keep the setup lease through startup. A second dashboard or CLI
             // cannot spawn a duplicate while this process has not yet bound.
-            const deadline = Date.now() + (this.options.startTimeoutMs ?? 90_000);
+            const deadline = Math.min(Date.now() + (this.options.startTimeoutMs ?? 90_000), budget?.deadlineMs ?? Infinity);
             let interrupted: NodeJS.Signals | undefined;
             const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
             const handlers = signals.map(signal => { const handler = () => { interrupted = signal; }; process.on(signal, handler); return handler; });
@@ -426,11 +462,12 @@ export class OmlxSetupManager {
                 await writeFile(temporary, JSON.stringify(record), { flag: "wx", mode: 0o600 });
                 await rename(temporary, join(this.root, "server.json"));
                 while (Date.now() < deadline) {
-                    if (interrupted) throw new Error("server_start_interrupted");
+                    if (interrupted || budget?.signal?.aborted) throw new Error("server_start_interrupted");
                     if (child.exitCode !== null || child.signalCode !== null) throw new Error("server_exited");
                     const state = await this.status();
+                    checkStartupBudget(budget);
                     if (state.server.connected && state.server.owned) { child.unref(); return { running: true, alreadyRunning: false, pid: child.pid }; }
-                    await new Promise(resolve => setTimeout(resolve, 500));
+                    await delay(Math.max(0, Math.min(500, deadline - Date.now())), undefined, { signal: budget?.signal });
                 }
                 throw new Error("server_start_timeout");
             } catch {

@@ -23,7 +23,7 @@
 import { ownedOmlxGenerate, recoverOwnedOmlx, validateOmlxRequestEnvelope } from "../utils/omlxOwned.js";
 import { approvedHostTask, consumeHostExecution, HostAuthorizationError, hostTaskResponse, hostTasksRequired, prepareHostTask, snapshotHostTask } from "../utils/hostTasks.js";
 import { validateOmlxImageInput } from "../utils/omlxImages.js";
-import { OmlxError, createOmlxRuntime, guardedOmlxGenerate, loopbackUrl, omlxModelTarget, withInferenceResourceLease, withOllamaResourceLease, OMLX_MIN_AVAILABLE_BYTES, type OmlxRuntime, type OmlxTarget } from "../utils/omlxProvider.js";
+import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxModelTarget, withInferenceResourceLease, withOllamaResourceLease, OMLX_MIN_AVAILABLE_BYTES, type OmlxRuntime, type OmlxTarget } from "../utils/omlxProvider.js";
 import { omlxLayer1Model, omlxLayer1Fetch, omlxLayer1Options } from "../utils/omlxLayer1.js";
 import { createHash } from "node:crypto";
 import { type Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -2714,7 +2714,10 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             return target;
         };
         const scopedDeps = runtime ? { ...deps, executionDeadlineMs: executionDeadline, omlx: { ...runtime,
-            detect: (model?: string) => acquireTarget(() => runtime.detect(model, { deadlineMs: executionDeadline, signal: context?.signal })),
+            detect: (model?: string) => acquireTarget(() => runtime.detect(model, {
+                deadlineMs: executionDeadline, signal: context?.signal,
+                ...(args.mode === "code" && !context?.requiredLocalBackend ? { allowManagedStartup: true } : {}),
+            })),
             listLoaded: async () => {
                 requireBudget();
                 const probe = runtime.listLoaded();
@@ -4731,6 +4734,17 @@ export function productionInferDeps(requireConfirmedLocalExhaustion = false): In
         codingPreference: localCodingPreference,
         codingModel: selectUnassignedCodingModel,
         omlx: createOmlxRuntime({
+            detect: (model, options) => detectOmlx(model, {
+                ...options,
+                ...(options?.allowManagedStartup ? { startManaged: async (port, deadlineMs, signal) => {
+                    const { omlxSetup } = await import("../utils/omlxSetup.js");
+                    try { await omlxSetup.startOnDemand(deadlineMs, signal, port); }
+                    catch (error) {
+                        if (error instanceof OmlxError) throw error;
+                        throw new OmlxError("omlx_managed_start_failed");
+                    }
+                } } : {}),
+            }),
             listLoaded: () => strictLoaded(PRISM_LOCAL_LLM_URL),
             unload: model => unloadOllamaModel(PRISM_LOCAL_LLM_URL, model),
             // Every explicit oMLX call is owned through the provider's control routes.
