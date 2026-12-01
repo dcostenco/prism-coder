@@ -127,6 +127,13 @@ describe("mcp launcher pin guard", () => {
     expect(args).toContain(`prism-mcp-server@${pkg.version}`);
     expect(args).not.toContain("prism-mcp-server");
   });
+
+  it("prefers cached packages on restart and skips dependency install scripts", () => {
+    const mcp = JSON.parse(readFileSync(resolve(process.cwd(), "plugins/prism/.mcp.json"), "utf8"));
+    const { env } = mcp.mcpServers["prism-mcp"];
+    expect(env.npm_config_prefer_offline).toBe("true");
+    expect(env.npm_config_ignore_scripts).toBe("true");
+  });
 });
 
 describe("release-notes version guard", () => {

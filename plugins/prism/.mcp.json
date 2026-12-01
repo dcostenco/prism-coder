@@ -7,7 +7,8 @@
         "prism-mcp-server@20.22.5"
       ],
       "env": {
-        "npm_config_ignore_scripts": "true"
+        "npm_config_ignore_scripts": "true",
+        "npm_config_prefer_offline": "true"
       }
     }
   }
