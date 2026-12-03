@@ -51,7 +51,8 @@ let requireContextLoadedForProject: (
   conversationId: string | undefined,
   project: string,
 ) => Promise<GateResult>;
-let noteInferenceForSession: (conversationId: string, info: { backend: string; usedCloud: boolean }) => void;
+let noteInferenceForSession: (conversationId: string, info: { backend: string; usedCloud: boolean }, generation: number | undefined) => void;
+let getDriftGeneration: (conversationId: string) => number | undefined;
 let getSessionState: (conversationId: string) => unknown;
 
 beforeEach(async () => {
@@ -65,6 +66,7 @@ beforeEach(async () => {
   registerContextLoaded = (mod as any).registerContextLoaded;
   requireContextLoadedForProject = (mod as any).requireContextLoadedForProject;
   noteInferenceForSession = mod.noteInferenceForSession;
+  getDriftGeneration = mod.getDriftGeneration;
   getSessionState = mod.getSessionState;
 });
 
@@ -95,7 +97,7 @@ describe("requireContextLoaded — fail-closed defaults", () => {
   it("blocks a session by unknown id even if noteInference was called for it", () => {
     // noteInferenceForSession no longer creates stubs, so an unregistered id
     // is still unknown to the gate.
-    noteInferenceForSession("conv-telemetry-only", { backend: "local", usedCloud: false });
+    noteInferenceForSession("conv-telemetry-only", { backend: "local", usedCloud: false }, getDriftGeneration("conv-telemetry-only"));
     const result = requireContextLoaded("conv-telemetry-only");
     expect(result).not.toBeNull();
     expect(result!.blocked).toBe(true);
@@ -248,16 +250,16 @@ describe("durable project-scoped context recovery", () => {
 describe("noteInferenceForSession", () => {
   it("increments inferenceCalls on every call", () => {
     markContextLoaded("conv-inf", "proj", BOUNDARIES_VERSION);
-    noteInferenceForSession("conv-inf", { backend: "local", usedCloud: false });
-    noteInferenceForSession("conv-inf", { backend: "local", usedCloud: false });
+    noteInferenceForSession("conv-inf", { backend: "local", usedCloud: false }, getDriftGeneration("conv-inf"));
+    noteInferenceForSession("conv-inf", { backend: "local", usedCloud: false }, getDriftGeneration("conv-inf"));
     const state = getSessionState("conv-inf") as any;
     expect(state.inferenceCalls).toBe(2);
   });
 
   it("increments usedCloudCalls only for cloud calls", () => {
     markContextLoaded("conv-cloud", "proj", BOUNDARIES_VERSION);
-    noteInferenceForSession("conv-cloud", { backend: "cloud", usedCloud: true });
-    noteInferenceForSession("conv-cloud", { backend: "local", usedCloud: false });
+    noteInferenceForSession("conv-cloud", { backend: "cloud", usedCloud: true }, getDriftGeneration("conv-cloud"));
+    noteInferenceForSession("conv-cloud", { backend: "local", usedCloud: false }, getDriftGeneration("conv-cloud"));
     const state = getSessionState("conv-cloud") as any;
     expect(state.inferenceCalls).toBe(2);
     expect(state.usedCloudCalls).toBe(1);
@@ -268,7 +270,7 @@ describe("noteInferenceForSession", () => {
     // with contextLoaded=false for every conversation_id that infers.
     // Ghost stubs accumulate in the LRU and crowd out real sessions.
     // The fix: no-op when the session doesn't exist yet.
-    noteInferenceForSession("conv-new-via-note", { backend: "local", usedCloud: false });
+    noteInferenceForSession("conv-new-via-note", { backend: "local", usedCloud: false }, undefined);
     expect(getSessionState("conv-new-via-note")).toBeNull();
   });
 });

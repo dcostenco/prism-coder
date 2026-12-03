@@ -5,13 +5,27 @@ import { renderDashboardHTML } from '../../src/dashboard/ui.js';
 
 const servers: Server[] = [];
 const pages: JSDOM[] = [];
+const releaseAccountResponses: Array<() => void> = [];
 afterEach(async () => {
-  pages.splice(0).forEach(page => page.window.close());
-  await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+  releaseAccountResponses.splice(0).forEach(release => release());
+  try {
+    for (const page of pages) {
+      await vi.waitFor(() => {
+        expect(page.window.document.querySelector('#identityChip .identity-label')?.textContent).toBe('Free');
+      });
+    }
+  } finally {
+    pages.splice(0).forEach(page => page.window.close());
+    await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+  }
 });
 
 async function openDashboard(status: number, body: unknown) {
-  const server = createServer((req, res) => {
+  // Keep account loading independent of the project assertions, then drain it
+  // while its DOM still exists. Node's fetch outlives JSDOM's window.
+  const accountResponse = new Promise<void>(resolve => releaseAccountResponses.push(resolve));
+  const server = createServer(async (req, res) => {
+    if (req.url?.startsWith('/api/account?')) await accountResponse;
     if (req.url === '/') {
       res.setHeader('Content-Type', 'text/html');
       res.end(renderDashboardHTML('test'));

@@ -3,37 +3,65 @@
  *
  * This is NOT business logic — it's MCP connection lifecycle state.
  * Business logic (skill routing, budget tranching, content resolution)
- * lives in the synalux portal at /api/v1/prism/skills.
+ * lives in the Synalux service.
  *
- * What stays here (host lifecycle state, cannot be portal-side):
+ * What stays here (host lifecycle state, cannot be service-side):
  *   markContextLoaded / requireContextLoaded — write-gate for session tools
  *   noteInferenceForSession — telemetry counter
  *   drift timer — connection-scoped GATE 5 enforcement
  *
- * What moved to portal (business logic):
- *   Skill routing, budget tranching, content loading, phantom detection,
- *   prompt-keyword matching, user-local skill loading, context-discovery.
+ * Receipts. A successful context load writes a receipt to the local config store, keyed by hashes of the
+ * conversation and the project (the project name itself is also stored, in plain text, locally). Another Prism
+ * process, or this one after a restart, accepts a ledger or handoff save for that exact project while the receipt is
+ * wall-fresh (6 h since its last refresh). Receipt expiry uses wall-clock time; a resident session's expiry and the
+ * drift reminder use monotonic time. When two writers refresh the same receipt, the last write wins.
  */
 
 import { createHash } from "node:crypto";
 import { BOUNDARIES_VERSION as CURRENT_BOUNDARIES_VERSION } from "../boundaries/boundaries.js";
 import * as configStorage from "../storage/configStorage.js";
+import { sanitizeMcpOutput } from "../utils/sanitizer.js";
 import type { SessionContextReceipt } from "../storage/configStorage.js";
 
 interface SessionState {
   contextLoaded: boolean;
-  /** Version of the BOUNDARIES_TEXT delivered to this session. */
+  /** Version of the BOUNDARIES_TEXT delivered for the active project. */
   boundariesVersion: string | null;
+  /** The active project: the one last loaded explicitly, or accepted from its receipt by a save. */
   project: string | null;
+  /** Wall-clock ms of the last activity (informational; receipts carry their own times). */
   lastSeen: number;
+  /** Monotonic ms of the last activity: in-process idle expiry uses this, so a wall-clock step cannot end or revive a session. */
+  lastActive: number;
   inferenceCalls: number;
   usedCloudCalls: number;
-  // Drift detection timer (GATE 5 — server-side tracking)
-  /** Epoch ms when session_load_context was called (session start). */
-  driftSessionStart?: number;
-  /** Epoch ms of the last session_detect_drift or session_save_ledger call. */
-  driftLastCheck?: number;
+  /** Identifies this session object: a reply to a call started in an earlier, ended session leaves it alone. */
+  generation: number;
+  /** Counts changes of the active context (explicit loads and receipt switches): a receipt read that sees it change
+   *  decides as a race and switches nothing. */
+  /** Wall-clock ms written as the active project's receipt `loaded_at`: the latest explicit load, or the accepted
+   *  receipt's start; clamped so it is never later than the write that stores it. */
+  originWall?: number;
+  // GATE 5 drift reminder, per Prism process and in memory. Times are monotonic (performance.now), so a wall-clock
+  // jump neither fires nor postpones it.
+  /** Monotonic ms of the start of this session's reminder hour: its first load in this process, or, for a session a
+   *  receipt recovery created, the receipt's start. Reloads and project switches do not move it. */
+  driftStart?: number;
+  /** Monotonic ms of the last COMPLETED scoped drift check, per project. The reminder reads the active project's. */
+  driftChecks?: Map<string, number>;
+  /** Projects whose current revision's check credit is owned by Portal. */
+  portalManagedDrift?: Set<string>;
+  /** Monotonic ms of the last plan refusal of the check, per project: defers the reminder an hour, no check credit. */
+  driftRefusals?: Map<string, number>;
+  /** Epoch ms of the last written ledger entry. A checkpoint, not a drift check: it never silences the reminder. */
+  ledgerLastCheckpoint?: number;
 }
+
+/** Monotonic milliseconds for elapsed time in this process (idle expiry and the drift reminder). */
+const monotonicNow = () => performance.now();
+/** A session idle past the TTL in this process has ended. */
+const isIdleExpired = (s: SessionState) => monotonicNow() - s.lastActive > SESSION_TTL_MS;
+let sessionGeneration = 0;
 
 /** Return type for requireContextLoaded — discriminated union. */
 export type GateResult =
@@ -43,12 +71,13 @@ export type GateResult =
 
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000; // 6 h — conversation-scoped
 const MAX_SESSIONS   = 10_000;
+/** A receipt may be at most this far in the future (clock skew between processes). */
 const RECEIPT_CLOCK_SKEW_MS = 60_000;
 
 /**
- * Connection-scoped fallback: remember the last conversation_id seen via
- * markContextLoaded so that tools which don't carry conversation_id
- * (e.g. prism_infer) still benefit from drift reminders.
+ * The last conversation_id seen via markContextLoaded. getDriftReminder falls back to it only when it is called
+ * without an id; the dispatcher shows the reminder only on successful calls whose arguments carry a usable
+ * conversation_id.
  */
 let lastSeenConversationId: string | undefined;
 
@@ -60,38 +89,47 @@ function touch(conversationId: string, s: SessionState): void {
   // Re-insert to move this entry to the end of insertion order (most-recently-used).
   sessions.delete(conversationId);
   s.lastSeen = Date.now();
+  s.lastActive = monotonicNow();
   sessions.set(conversationId, s);
 }
 
 function evictStale(): void {
-  const cutoff = Date.now() - SESSION_TTL_MS;
   for (const [k, v] of sessions) {
-    if (v.lastSeen < cutoff) sessions.delete(k);
+    if (isIdleExpired(v)) sessions.delete(k);
   }
   // Hard cap: evict least-recently-used entries (the ones at the front of the Map,
-  // because touch() always re-inserts accessed entries at the back).
+  // because touch() always re-inserts accessed entries at the back). An evicted conversation recovers from its
+  // receipt like a restarted process.
   // Guard: use !== undefined (not truthy) so an empty-string key doesn't stall the loop.
   while (sessions.size > MAX_SESSIONS) {
     const oldest = sessions.keys().next().value;
-    if (oldest !== undefined) sessions.delete(oldest);
-    else break;
+    if (oldest === undefined) break;
+    sessions.delete(oldest);
   }
 }
 
+function newSession(conversationId: string): SessionState {
+  const s: SessionState = {
+    contextLoaded: false,
+    boundariesVersion: null,
+    project: null,
+    lastSeen: Date.now(),
+    lastActive: monotonicNow(),
+    inferenceCalls: 0,
+    usedCloudCalls: 0,
+    generation: ++sessionGeneration,
+  };
+  sessions.set(conversationId, s);
+  if (sessions.size > MAX_SESSIONS) evictStale();
+  return s;
+}
+
 function getOrInit(conversationId: string): SessionState {
-  let s = sessions.get(conversationId);
-  if (!s) {
-    s = {
-      contextLoaded: false,
-      boundariesVersion: null,
-      project: null,
-      lastSeen: Date.now(),
-      inferenceCalls: 0,
-      usedCloudCalls: 0,
-    };
-    sessions.set(conversationId, s);
-    if (sessions.size > MAX_SESSIONS) evictStale();
-    return s;
+  const s = sessions.get(conversationId);
+  // A session idle past the TTL has ended: start a new one rather than carrying its old drift clock forward.
+  if (!s || isIdleExpired(s)) {
+    if (s) sessions.delete(conversationId);
+    return newSession(conversationId);
   }
   // Touch on access — maintains O(1) LRU eviction order in the Map.
   touch(conversationId, s);
@@ -99,9 +137,8 @@ function getOrInit(conversationId: string): SessionState {
 }
 
 /**
- * Called by sessionLoadContextHandler after it successfully assembles context.
- * Server-side equivalent of mark_loaded.py — fires from the tool handler
- * itself, so it works for every host, not just Claude Code.
+ * Marks the conversation's active project as loaded (the in-memory part of a context load). sessionLoadContextHandler
+ * calls registerContextLoaded, which also writes the receipt.
  */
 export function markContextLoaded(
   conversationId: string,
@@ -165,6 +202,18 @@ function contextExpiredError(): GateResult {
   };
 }
 
+/** The soft advisory when the context was loaded with an older BOUNDARIES_VERSION; null when current. */
+function boundariesAdvisory(version: string | null): GateResult {
+  if (version === null || version === CURRENT_BOUNDARIES_VERSION) return null;
+  return {
+    blocked: false,
+    warning:
+      `[advisory] Operating boundaries updated (session loaded v${version}, ` +
+      `server now at v${CURRENT_BOUNDARIES_VERSION}). Call session_load_context again ` +
+      `to receive the latest boundaries. Proceeding with current write.`,
+  };
+}
+
 /**
  * Longest project or conversation_id a refusal echoes back. A longer value gets
  * the remedy without a literal call: a clipped value would register the wrong
@@ -199,13 +248,18 @@ function hashReceiptScope(kind: "conversation" | "project", value: string): stri
   return createHash("sha256").update(`prism-session-${kind}\0${value}`).digest("hex");
 }
 
+/**
+ * Writes the receipt for (conversation, project) with `last_seen = now` and `loaded_at = min(loadedAt, now)`, best
+ * effort: a read-only or damaged config store keeps the in-process path working and logs the degraded recovery.
+ * Uses the caller's decision time so receipt and resident timestamps agree even across a wall-clock step.
+ */
 async function persistContextReceipt(
   conversationId: string,
   project: string,
   boundariesVersion: string,
   loadedAt: number,
+  now: number,
 ): Promise<void> {
-  const now = Date.now();
   const receipt: SessionContextReceipt = {
     conversationHash: hashReceiptScope("conversation", conversationId),
     projectHash: hashReceiptScope("project", project),
@@ -214,20 +268,9 @@ async function persistContextReceipt(
     loadedAt,
     lastSeen: now,
   };
-  await configStorage.saveSessionContextReceipt(receipt, now - SESSION_TTL_MS);
-}
-
-async function persistContextReceiptBestEffort(
-  conversationId: string,
-  project: string,
-  boundariesVersion: string,
-  loadedAt: number,
-): Promise<void> {
   try {
-    await persistContextReceipt(conversationId, project, boundariesVersion, loadedAt);
+    await configStorage.saveSessionContextReceipt(receipt, now - SESSION_TTL_MS);
   } catch (error) {
-    // Keep the established same-process path available on read-only or damaged
-    // config stores, but make degraded restart recovery visible to operators.
     console.error(
       `[sessionContext] Durable context receipt unavailable for project "${project}": ` +
       `${error instanceof Error ? error.message : String(error)}`,
@@ -235,9 +278,19 @@ async function persistContextReceiptBestEffort(
   }
 }
 
+/** A receipt for this project whose times are consistent and at most the allowed clock skew in the future. */
+function isWellFormedReceipt(receipt: SessionContextReceipt, project: string, now: number): boolean {
+  return receipt.project === project &&
+    Number.isFinite(receipt.loadedAt) &&
+    Number.isFinite(receipt.lastSeen) &&
+    receipt.loadedAt > 0 &&
+    receipt.loadedAt <= receipt.lastSeen &&
+    receipt.lastSeen <= now + RECEIPT_CLOCK_SKEW_MS;
+}
+
 /**
- * Registers successful context materialization and persists an opaque receipt.
- * The conversation_id never leaves this process unhashed.
+ * Registers a successful context load: the project becomes the conversation's active one and its receipt is
+ * written with this load's time as its start. The receipt is keyed by hashes of the conversation and project.
  */
 export async function registerContextLoaded(
   conversationId: string,
@@ -247,12 +300,9 @@ export async function registerContextLoaded(
   markContextLoaded(conversationId, project, boundariesVersion);
   noteDriftSessionStart(conversationId);
   const s = sessions.get(conversationId);
-  await persistContextReceiptBestEffort(
-    conversationId,
-    project,
-    boundariesVersion,
-    s?.driftSessionStart ?? Date.now(),
-  );
+  const loadedAt = Date.now();
+  if (s) s.originWall = loadedAt;
+  await persistContextReceipt(conversationId, project, boundariesVersion, loadedAt, loadedAt);
 }
 
 /**
@@ -279,9 +329,8 @@ export function requireContextLoaded(conversationId: string | undefined): GateRe
 
   const s = sessions.get(conversationId);
 
-  // #9: Enforce TTL on reads. A session loaded 6 h+ ago is treated as expired
-  // even if no write has triggered eviction yet. Evict immediately on detection.
-  if (s && (Date.now() - s.lastSeen) > SESSION_TTL_MS) {
+  // Enforce TTL on reads. A session idle 6 h+ is treated as expired even if no write has triggered eviction yet.
+  if (s && isIdleExpired(s)) {
     sessions.delete(conversationId);
     return contextExpiredError();
   }
@@ -292,60 +341,77 @@ export function requireContextLoaded(conversationId: string | undefined): GateRe
 
   // Touch on valid read — maintains LRU order.
   touch(conversationId, s);
-
-  // #15: Soft warning when this session was loaded with an older BOUNDARIES_VERSION.
-  // The server may have been updated mid-session. Don't block writes — that would
-  // be disruptive — but advise the host to reload context to pick up the new boundaries.
-  if (s.boundariesVersion !== null && s.boundariesVersion !== CURRENT_BOUNDARIES_VERSION) {
-    return {
-      blocked: false,
-      warning:
-        `[advisory] Operating boundaries updated (session loaded v${s.boundariesVersion}, ` +
-        `server now at v${CURRENT_BOUNDARIES_VERSION}). Call session_load_context again ` +
-        `to receive the latest boundaries. Proceeding with current write.`,
-    };
-  }
-
-  return null;
+  return boundariesAdvisory(s.boundariesVersion);
 }
 
 /**
- * Project-scoped durable gate used by ledger and handoff writes.
- *
- * The in-memory state remains the hot path. If another MCP process loaded the
- * requested project, or this process restarted, an unexpired hashed receipt
- * restores only that exact project. Unknown, malformed, expired, and
- * cross-project lookups remain fail-closed.
+ * Project-scoped gate used by ledger and handoff writes. The active project is accepted from memory; any other
+ * project (or a conversation with no resident session, after a restart or in another Prism process) is accepted from
+ * a well-formed, wall-fresh receipt for that exact project. Unknown, malformed, expired, and cross-project lookups
+ * remain fail-closed.
  */
 export async function requireContextLoadedForProject(
   conversationId: string | undefined,
   project: string,
 ): Promise<GateResult> {
-  const gate = await evaluateContextGateForProject(conversationId, project);
-  return conversationId === undefined ? gate : withExactCall(gate, conversationId, project);
+  return (await requireContextLoadedForProjectAt(conversationId, project)).gate;
+}
+
+/**
+ * The same gate, with the generation of a session this call created itself by receipt recovery (undefined when it
+ * created none). A caller's later bookkeeping applies to the session that was live when the call started, or, when
+ * there was none, to the one this call created.
+ */
+export async function requireContextLoadedForProjectAt(
+  conversationId: string | undefined,
+  project: string,
+): Promise<{ gate: GateResult; createdGeneration: number | undefined }> {
+  const decision = await evaluateContextGateForProject(conversationId, project);
+  const gate = conversationId === undefined ? decision.gate : withExactCall(decision.gate, conversationId, project);
+  return { gate, createdGeneration: gate && gate.blocked ? undefined : decision.createdGeneration };
+}
+
+/** Accepts the resident session's active project: touch, refresh its receipt, and return its advisory. */
+async function acceptFromMemory(conversationId: string, s: SessionState): Promise<GateResult> {
+  touch(conversationId, s);
+  const project = s.project as string;
+  const version = s.boundariesVersion ?? CURRENT_BOUNDARIES_VERSION;
+  // Everything this save decides is fixed before the receipt write: a receipt-path save that switches the session to
+  // another project during the write must not have its start or version overwritten afterwards. The start is clamped
+  // after a backward wall-clock step, and the session keeps the clamped value until the next explicit load.
+  const advisory = boundariesAdvisory(s.boundariesVersion);
+  const now = Date.now();
+  const origin = Math.min(s.originWall ?? now, now);
+  s.originWall = origin;
+  await persistContextReceipt(conversationId, project, version, origin, now);
+  return advisory;
 }
 
 async function evaluateContextGateForProject(
   conversationId: string | undefined,
   project: string,
-): Promise<GateResult> {
-  if (conversationId === undefined) return null;
-  if (!conversationId) return emptyConversationIdError();
-  if (!project.trim()) return contextNotLoadedError(project || undefined);
+): Promise<{ gate: GateResult; createdGeneration?: number }> {
+  if (conversationId === undefined) return { gate: null };
+  if (!conversationId) return { gate: emptyConversationIdError() };
+  if (!project.trim()) return { gate: contextNotLoadedError(project || undefined) };
 
-  const memoryGate = requireContextLoaded(conversationId);
-  const memoryState = sessions.get(conversationId);
-  if (memoryState?.contextLoaded && memoryState.project === project &&
-      !(memoryGate && memoryGate.blocked)) {
-    await persistContextReceiptBestEffort(
-      conversationId,
-      project,
-      memoryState.boundariesVersion ?? CURRENT_BOUNDARIES_VERSION,
-      memoryState.driftSessionStart ?? memoryState.lastSeen,
-    );
-    return memoryGate;
+  let s = sessions.get(conversationId);
+  let refusal: GateResult;
+  if (s && isIdleExpired(s)) {
+    // The session idled out: it has ended. A wall-fresh receipt can still authorize the save below.
+    sessions.delete(conversationId);
+    s = undefined;
+    refusal = contextExpiredError();
+  } else if (!s || !s.contextLoaded) {
+    refusal = contextNotLoadedError();
+  } else if (s.project === project) {
+    return { gate: await acceptFromMemory(conversationId, s) };
+  } else {
+    refusal = contextNotLoadedError(project);
   }
 
+  // Only switch the active project if the resident session and active project still match at the decision.
+  const before = s ? { generation: s.generation, project: s.project } : undefined;
   let receipt: SessionContextReceipt | null = null;
   try {
     receipt = await configStorage.getSessionContextReceipt(
@@ -357,46 +423,66 @@ async function evaluateContextGateForProject(
       `[sessionContext] Durable context receipt lookup failed for project "${project}": ` +
       `${error instanceof Error ? error.message : String(error)}`,
     );
-    return memoryGate && memoryGate.blocked ? memoryGate : contextNotLoadedError(project);
+    // A failed read refuses, whatever was loaded meanwhile.
+    return { gate: refusal };
   }
 
-  if (!receipt) return memoryGate?.blocked ? memoryGate : contextNotLoadedError(project);
+  // Synchronously from here to the decision.
+  let cur = sessions.get(conversationId);
+  if (cur && isIdleExpired(cur)) {
+    sessions.delete(conversationId);
+    cur = undefined;
+  }
+  // The requested project became active during the read (an explicit load, or another save's recovery): accept it
+  // from memory with that context's version.
+  if (cur && cur.contextLoaded && cur.project === project) {
+    return { gate: await acceptFromMemory(conversationId, cur) };
+  }
+  if (!receipt) return { gate: refusal };
 
   const now = Date.now();
-  const invalidReceipt =
-    receipt.project !== project ||
-    !Number.isFinite(receipt.loadedAt) ||
-    !Number.isFinite(receipt.lastSeen) ||
-    receipt.loadedAt <= 0 ||
-    receipt.loadedAt > receipt.lastSeen ||
-    receipt.lastSeen > now + RECEIPT_CLOCK_SKEW_MS;
-  if (invalidReceipt) return contextNotLoadedError(project);
-  if ((now - receipt.lastSeen) > SESSION_TTL_MS) return contextExpiredError();
+  if (!isWellFormedReceipt(receipt, project, now)) return { gate: contextNotLoadedError(project) };
+  if ((now - receipt.lastSeen) > SESSION_TTL_MS) return { gate: contextExpiredError() };
 
-  markContextLoaded(conversationId, project, receipt.boundariesVersion);
-  const restored = sessions.get(conversationId);
-  if (restored) restored.driftSessionStart = receipt.loadedAt;
-
-  const restoredGate = requireContextLoaded(conversationId);
-  await persistContextReceiptBestEffort(
-    conversationId,
-    project,
-    receipt.boundariesVersion,
-    receipt.loadedAt,
-  );
-  return restoredGate;
+  const loadedAt = Math.min(receipt.loadedAt, now);
+  let createdGeneration: number | undefined;
+  if (!cur) {
+    // No resident session (restart, another process, eviction, idle expiry): recovery creates one with this
+    // project active; its reminder hour continues from the receipt's start.
+    const created = newSession(conversationId);
+    created.contextLoaded = true;
+    created.project = project;
+    created.boundariesVersion = receipt.boundariesVersion;
+    created.originWall = loadedAt;
+    created.driftStart = monotonicNow() - Math.max(0, now - loadedAt);
+    lastSeenConversationId = conversationId;
+    createdGeneration = created.generation;
+  } else if (before && cur.generation === before.generation && cur.project === before.project) {
+    // The save's project becomes active without moving the reminder hour. Reloading the same active project
+    // during the read does not change this decision.
+    cur.contextLoaded = true;
+    cur.project = project;
+    cur.boundariesVersion = receipt.boundariesVersion;
+    cur.originWall = loadedAt;
+    touch(conversationId, cur);
+    lastSeenConversationId = conversationId;
+  }
+  // Otherwise the session changed during the read: the receipt authorizes this save, and the session's active
+  // project, activity time and reminder hour stay as they are.
+  await persistContextReceipt(conversationId, project, receipt.boundariesVersion, loadedAt, now);
+  return { gate: boundariesAdvisory(receipt.boundariesVersion), createdGeneration };
 }
 
 /** Best-effort telemetry from prism_infer. Never affects a safety decision. */
 export function noteInferenceForSession(
   conversationId: string,
   info: { backend: string; usedCloud: boolean },
+  generation: number | undefined,
 ): void {
   // Only update sessions that already exist — don't create ghost stubs for
   // conversations that never called session_bootstrap or session_load_context.
-  // Ghost stubs would
-  // accumulate in the LRU and crowd out legitimate registered sessions.
-  const s = sessions.get(conversationId);
+  // Only the session the inference started under: a replacement loaded meanwhile is left alone.
+  const s = sessionFor(conversationId, generation);
   if (!s) return;
   s.inferenceCalls += 1;
   if (info.usedCloud) s.usedCloudCalls += 1;
@@ -415,69 +501,137 @@ export function getSessionState(conversationId: string): Readonly<SessionState> 
 // can only inject when a tool is called, so we piggyback on every
 // prism-mcp tool response when the timer is overdue.
 
-const DRIFT_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 60 minutes
+export const DRIFT_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 60 minutes
+
+/** The session if it exists and has not been idle past the TTL; an ended one is removed. */
+function liveSession(conversationId: string): SessionState | undefined {
+  const s = sessions.get(conversationId);
+  if (s && isIdleExpired(s)) {
+    sessions.delete(conversationId);
+    return undefined;
+  }
+  return s;
+}
 
 /**
- * Called by sessionLoadContextHandler to mark session start for drift timing.
+ * Called when context is loaded: the first time starts this session's reminder hour in this process; a reload never
+ * moves it.
  */
 export function noteDriftSessionStart(conversationId: string): void {
   const s = sessions.get(conversationId);
   if (!s) return;
-  s.driftSessionStart = Date.now();
-  // Don't set driftLastCheck — the first check should happen 60 min after start
+  s.driftStart ??= monotonicNow();
 }
 
 /**
- * Called after session_detect_drift or session_save_ledger completes
- * to reset the drift timer for this conversation.
+ * The generation of the conversation's live session, read without ending an idle-expired one (undefined then, and
+ * when there is none), so the gate a caller runs next still reports the expiry. Callers capture it synchronously at
+ * entry and pass it back with their bookkeeping, so a reply that arrives after the session ended and was loaded again
+ * changes nothing.
  */
-export function noteDriftCheck(conversationId: string): void {
+export function getDriftGeneration(conversationId: string): number | undefined {
   const s = sessions.get(conversationId);
+  return s && !isIdleExpired(s) ? s.generation : undefined;
+}
+
+function sessionFor(conversationId: string, generation: number | undefined): SessionState | undefined {
+  const s = liveSession(conversationId);
+  return s && generation !== undefined && s.generation === generation ? s : undefined;
+}
+
+/**
+ * Called by the dispatcher after a session_detect_drift answer it verified: a drift answer for the requested
+ * project, scoped to this conversation (`evaluated` or `not_evaluated`). Only this resets the reminder, for that
+ * project, for an hour.
+ */
+export function noteCompletedDriftCheck(conversationId: string, project: string, generation: number | undefined): void {
+  const s = sessionFor(conversationId, generation);
+  if (!s || s.portalManagedDrift?.has(project)) return;
+  (s.driftChecks ??= new Map()).set(project, monotonicNow());
+  touch(conversationId, s);
+}
+
+export function notePortalManagedDrift(conversationId: string, project: string, generation: number | undefined): void {
+  const s = sessionFor(conversationId, generation);
   if (!s) return;
-  s.driftLastCheck = Date.now();
+  (s.portalManagedDrift ??= new Set()).add(project);
+  s.driftChecks?.delete(project);
+  s.driftRefusals?.delete(project);
+  touch(conversationId, s);
+}
+
+export function getPortalManagedDriftProject(conversationId: string): string | undefined {
+  const session = liveSession(conversationId);
+  const project = session?.project;
+  return project && session?.portalManagedDrift?.has(project) ? project : undefined;
+}
+
+/**
+ * Called by the dispatcher when the account's plan refused session_detect_drift: the reminder for that project
+ * waits an hour and then asks again (which also picks up a plan change). It is not a completed check.
+ */
+export function noteDriftRefusedByPlan(conversationId: string, project: string, generation: number | undefined): void {
+  const s = sessionFor(conversationId, generation);
+  if (!s || s.portalManagedDrift?.has(project)) return;
+  (s.driftRefusals ??= new Map()).set(project, monotonicNow());
   touch(conversationId, s);
 }
 
 /**
- * Returns a GATE 5 drift reminder string if 60+ minutes have elapsed
- * since session start AND 60+ minutes since the last drift check.
- * Returns empty string if no reminder is due or if the session is too
- * young (< 60 min).
- *
- * This is called from the common tool response path in server.ts and
- * appended to every prism-mcp tool response when overdue.
+ * Called on session_save_ledger's write path for the project it wrote. Records the checkpoint; it does not count as
+ * a drift check. Applies only to the session the save is bound to (the one live at its entry, or the one its gate
+ * created) and only when that project is the session's active one.
+ */
+export function noteLedgerCheckpoint(conversationId: string, project: string, generation: number | undefined): void {
+  const s = sessionFor(conversationId, generation);
+  if (!s || s.project !== project) return;
+  s.ledgerLastCheckpoint = Date.now();
+  touch(conversationId, s);
+}
+
+/** The active project as the reminder names it: JSON-quoted, or a generic phrase when too long to echo. */
+function reminderProject(project: string): string {
+  return project.length > MAX_ECHOED_VALUE ? "the active project" : `project ${JSON.stringify(project)}`;
+}
+
+/**
+ * The GATE 5 drift reminder, or "" when none is due: due once the session's reminder hour has run and an hour has
+ * passed since the last completed check (or plan refusal) of the active project. Shown on the next eligible
+ * successful tool response, where the check can be satisfied. It names the project it is for.
  */
 export function getDriftReminder(conversationId: string | undefined): string {
   const effectiveId = conversationId || lastSeenConversationId;
   if (!effectiveId) return "";
 
-  const s = sessions.get(effectiveId);
-  if (!s || !s.contextLoaded || !s.driftSessionStart) return "";
+  const s = liveSession(effectiveId);
+  if (!s || !s.contextLoaded || s.driftStart === undefined) return "";
+  // No reminder it cannot clear: a project the drift check refuses (blank, or changed by the output filter), or a
+  // conversation id the filter would change (a verdict echoing it could not be shown).
+  if (!s.project || !s.project.trim() || sanitizeMcpOutput(s.project) !== s.project) return "";
+  if (sanitizeMcpOutput(effectiveId) !== effectiveId) return "";
 
-  const now = Date.now();
-  const sessionAge = now - s.driftSessionStart;
-
-  // Session must be at least 60 minutes old before reminders kick in
+  const now = monotonicNow();
+  const sessionAge = now - s.driftStart;
   if (sessionAge < DRIFT_CHECK_INTERVAL_MS) return "";
+  const lastCheck = s.driftChecks?.get(s.project);
+  const lastRefusal = s.driftRefusals?.get(s.project);
+  const last = Math.max(lastCheck ?? -Infinity, lastRefusal ?? -Infinity);
+  if (Number.isFinite(last) && now - last < DRIFT_CHECK_INTERVAL_MS) return "";
 
-  // If a drift check has been done, only remind if 60+ min since last check
-  if (s.driftLastCheck) {
-    const sinceLastCheck = now - s.driftLastCheck;
-    if (sinceLastCheck < DRIFT_CHECK_INTERVAL_MS) return "";
-  }
-
-  // Drift reminder is overdue
   const minutesSinceStart = Math.round(sessionAge / 60_000);
-  const minutesSinceCheck = s.driftLastCheck
-    ? Math.round((now - s.driftLastCheck) / 60_000)
-    : minutesSinceStart;
-
+  const since = Number.isFinite(last)
+    ? `${Math.round((now - last) / 60_000)} min since the last check or plan refusal, context loaded ${minutesSinceStart} min ago`
+    : `${minutesSinceStart} min since context load`;
+  const target = reminderProject(s.project);
   return (
-    `\n\n[⏰ GATE 5 — DRIFT CHECK OVERDUE (${minutesSinceCheck} min since last check, session ${minutesSinceStart} min old)]\n` +
+    `\n\n[⏰ GATE 5 — DRIFT CHECK OVERDUE for ${target} (${since})]\n` +
     `Long-session drift protocol requires action NOW:\n` +
-    `1. Call session_save_ledger — snapshot current state\n` +
-    `2. Call session_detect_drift — check drift vs original goals\n` +
-    `3. If major_drift returned: call session_compact_ledger + reload context\n` +
+    `1. Call session_save_ledger for the project you are working in — snapshot current state\n` +
+    `2. Call session_detect_drift for ${target} with this conversation_id and the current goal\n` +
+    `3. Read \`recommendation\` first: a domain alert there (for example, review immediately) takes precedence. ` +
+    `On a scoped answer with \`reason\` set (drifted: true), stop and follow the drift skill; on a project-wide ` +
+    `(\`unscoped\`) answer, re-run with this conversation_id before acting; otherwise (\`not_evaluated\`, or no ` +
+    `drift) keep working and check again later\n` +
     `This check is MANDATORY every 60 minutes. Do not skip.`
   );
 }

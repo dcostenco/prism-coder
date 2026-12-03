@@ -120,13 +120,21 @@ describe("each lane tool through the real server", () => {
   const load = (conversation: string) => callTool("session_load_context", { project: "proj", level: "quick", conversation_id: conversation });
 
   it("session_detect_drift sends the conversation id and host, starts with the block, and does not repeat the raw lane fields", async () => {
+    // A complete scoped drift answer, with every field the deployed route sends, and the lane fields attached.
+    const DRIFT = { status: "success", action: "detect_drift", project: "proj", domain: null, alignment_status: "evaluated",
+      drifted: false, reason: null, warning: null, drift_score: 0, goal_alignment: 0.8, goal_alignment_recent: 0.8,
+      goal_scorable: true, conversation_scoped: true, quality_avg: 0.9, sample_count: 4, adaptive_threshold: 1.2,
+      recommendation: "Session is healthy — no drift detected." };
+    portal({ ...DRIFT, scorer: "server-side-scorer", lane_status: attach.bound.response.lane_status, lane_block: BOUND_BLOCK, lane_paths: attach.bound.response.lane_paths });
     const reply = await callTool("session_detect_drift", { project: "proj", goal: "keep the plan", conversation_id: "conv-d" }, "claude-code");
     expect(portalRequests().find(body => body.action === "detect_drift")).toMatchObject({ project: "proj", goal: "keep the plan", conversation_id: "conv-d", host: "claude-code" });
     const text = firstText(reply);
     expect(text.startsWith(BOUND_BLOCK)).toBe(true);
-    const json = text.slice(BOUND_BLOCK.length);
-    expect(JSON.parse(json)).toEqual({ status: "success", context: CONTEXT }); // the answer itself is still there, minus the raw lane fields
+    // A verified drift answer is its own text part after the block, minus the raw lane fields.
+    const json = ((reply.content as Array<{ text?: string }>)[1]?.text) ?? "";
+    expect(JSON.parse(json)).toEqual(DRIFT);
     expect(json).not.toContain("lane_block");
+    expect(json).not.toContain("scorer"); // the portal's scoring method is not shown
     expect(json).not.toContain("lane_status");
     expect(json).not.toContain("lane_paths");
   });

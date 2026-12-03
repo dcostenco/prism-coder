@@ -173,6 +173,29 @@ describe("host-authorized inference entrypoints", () => {
         expect(generate).not.toHaveBeenCalled();
         expect(deps.callLayer1).not.toHaveBeenCalled();
     });
+    it("refuses oversized approved context without changing the bound memory", async () => {
+        vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
+        state.localSummary = "é".repeat(16_000);
+        const { deps, generate } = await fixture();
+        const { createOmlxTarget } = await import("../../src/utils/omlxProvider.js");
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const { executeApprovedHostTask } = await import("../../src/utils/hostTasks.js");
+        deps.omlx!.detect = vi.fn(async () =>
+            createOmlxTarget("http://127.0.0.1:18000/v1", "fixture-coder", 32_768, "synthetic-host-test-key"));
+        const packet = body(await prismInferHandler({ ...ask(), project: "fixture-project", max_tokens: 3_072 }, deps));
+        expect(JSON.stringify(packet)).not.toContain(state.localSummary);
+
+        const result = await executeApprovedHostTask(packet, (_kind, input) => prismInferHandler(input, deps));
+        expect(result.structuredContent).toMatchObject({
+            output: "", backend: "refused", used_cloud: false,
+            gate_outcome: { reason: "omlx_ctx_insufficient" },
+            context_budget: { input_bytes: expect.any(Number), window_tokens: 32_768 },
+        });
+        expect(state.localMemoryReads).toBe(2);
+        expect(generate).not.toHaveBeenCalled();
+        expect(deps.callLayer1).not.toHaveBeenCalled();
+        expect(deps.callCloud).not.toHaveBeenCalled();
+    });
     it("handles a deterministic safety response without reading project memory", async () => {
         vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
         const { deps, generate } = await fixture();

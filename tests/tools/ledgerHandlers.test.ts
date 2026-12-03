@@ -121,16 +121,25 @@ vi.mock("../../src/utils/imageCaptioner.js", () => ({
 
 // Gate is tested separately in src/tools/__tests__/ledgerHandlers.test.ts.
 // Allow all calls through here so existing handler-behavior tests stay focused.
-vi.mock("../../src/session/sessionContext.js", () => ({
+vi.mock("../../src/session/sessionContext.js", () => {
+  const gateMock = vi.fn(() => Promise.resolve(null));
+  return {
   requireContextLoaded: vi.fn(() => null),
-  requireContextLoadedForProject: vi.fn(() => Promise.resolve(null)),
+  requireContextLoadedForProject: gateMock,
+  // The save path asks for the generation too; it delegates, so per-test gate results still apply.
+  requireContextLoadedForProjectAt: vi.fn(async (c: unknown, pr: unknown) => {
+    const gate = await (gateMock as unknown as (c: unknown, p: unknown) => Promise<{ blocked?: boolean } | null>)(c, pr);
+    return { gate, generation: gate && gate.blocked ? undefined : 7 };
+  }),
   markContextLoaded: vi.fn(),
   registerContextLoaded: vi.fn(() => Promise.resolve()),
   noteDriftSessionStart: vi.fn(),
-  noteDriftCheck: vi.fn(),
+  noteLedgerCheckpoint: vi.fn(),
+  getDriftGeneration: vi.fn(() => 7),
   noteInferenceForSession: vi.fn(),
   getSessionState: vi.fn(() => null),
-}));
+  };
+});
 
 vi.mock("../../src/boundaries/boundaries.js", () => ({
   BOUNDARIES_VERSION: "1",

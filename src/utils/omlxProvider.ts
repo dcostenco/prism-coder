@@ -8,12 +8,14 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { OwnedAcknowledgement, OwnedAction, OwnedProviderRequest } from "./omlxJobControl.js";
 import type { ControlEndpoint } from "./omlxControl.js";
 import { operationStatus } from "./omlxControl.js";
 import { advertisedImageCapability, type LocalImageModelObservation } from "./localImageModels.js";
 
 export const OMLX_LEASE_PORT = 19438;
+const LEASE_POLL_MS = 100;
 export const OMLX_MIN_AVAILABLE_BYTES = 2 * 1024 ** 3;
 const PROBE_TIMEOUT_MS = 3_000;
 const WATCH_INTERVAL_MS = 1_000;
@@ -74,7 +76,7 @@ export interface OmlxRequest {
 export type LocalGeneration = { ok: true; text: string; thinking?: string; doneReason?: string; promptTokens?: number; completionTokens?: number }
     | { ok: false; reason: string };
 export interface OmlxRuntime {
-    detect: (model?: string, options?: Pick<OmlxConnectionOptions, "deadlineMs" | "signal">) => Promise<OmlxTarget>;
+    detect: (model?: string, options?: Pick<OmlxConnectionOptions, "deadlineMs" | "signal"> & { allowManagedStartup?: boolean }) => Promise<OmlxTarget>;
     detectImage?: (model: string, deadlineMs?: number, signal?: AbortSignal) => Promise<OmlxTarget>;
     acquire: (port?: number, options?: OmlxLeaseOptions) => Promise<() => Promise<void>>;
     /** Clear this provider's stale owned-job marker on proof, or refuse. */
@@ -148,20 +150,50 @@ export interface OmlxLeaseOptions {
     stateDirectory?: string;
     /** Internal runOwnedJob recovery only; acquiring is not dispatch authority. */
     recoveryProviderId?: string;
+    /** Absolute request deadline. Callers without a deadline try once. */
+    deadlineMs?: number;
+    signal?: AbortSignal;
+}
+
+function nextLeaseWaitMs(deadlineMs: number | undefined, nowMs: number, pollMs: number): number {
+    if (deadlineMs === undefined || !Number.isFinite(deadlineMs) || deadlineMs <= nowMs) {
+        return 0;
+    }
+    return Math.min(pollMs, deadlineMs - nowMs);
 }
 
 /** Atomic OS-owned exclusion across disposable MCP processes. No lock files,
  * stale-owner recovery, daemon control, or credentials on this listener. */
 export async function acquireOmlxLease(port = OMLX_LEASE_PORT, options: OmlxLeaseOptions = {}): Promise<() => Promise<void>> {
-    const server = createServer(socket => socket.destroy());
-    try {
-        await new Promise<void>((resolve, reject) => {
-            server.once("error", reject);
-            server.listen({ host: "127.0.0.1", port, exclusive: true }, resolve);
-        });
-    } catch (error) {
-        throw new OmlxError((error as NodeJS.ErrnoException).code === "EADDRINUSE"
-            ? "omlx_resource_busy" : "omlx_lease_unavailable");
+    const { deadlineMs, signal } = options;
+    const assertActive = () => {
+        if (signal?.aborted) throw new OmlxError("omlx_task_cancelled");
+        if (deadlineMs !== undefined && nextLeaseWaitMs(deadlineMs, Date.now(), LEASE_POLL_MS) === 0) {
+            throw new OmlxError("omlx_task_deadline_exceeded");
+        }
+    };
+    let server: ReturnType<typeof createServer>;
+    for (;;) {
+        assertActive();
+        const listener = createServer(socket => socket.destroy());
+        try {
+            await new Promise<void>((resolve, reject) => {
+                listener.once("error", reject);
+                listener.listen({ host: "127.0.0.1", port, exclusive: true }, resolve);
+            });
+            server = listener;
+            break;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") {
+                throw new OmlxError("omlx_lease_unavailable");
+            }
+            if (deadlineMs === undefined) throw new OmlxError("omlx_resource_busy");
+            const waitMs = nextLeaseWaitMs(deadlineMs, Date.now(), LEASE_POLL_MS);
+            if (waitMs > 0) {
+                try { await delay(waitMs, undefined, { signal }); }
+                catch (error) { assertActive(); throw error; }
+            }
+        }
     }
     server.removeAllListeners("error");
     server.on("error", () => {});
@@ -172,7 +204,12 @@ export async function acquireOmlxLease(port = OMLX_LEASE_PORT, options: OmlxLeas
         released = true;
         await new Promise<void>(resolve => server.close(() => resolve()));
     };
-    try { await checkLocalAiMaintenance(); checkInferenceDeviceQuarantine(options.stateDirectory, options.recoveryProviderId); }
+    try {
+        assertActive();
+        await checkLocalAiMaintenance();
+        checkInferenceDeviceQuarantine(options.stateDirectory, options.recoveryProviderId);
+        assertActive();
+    }
     catch (error) { await release(); throw error; }
     return release;
 }
@@ -274,6 +311,7 @@ async function localJson(path: string): Promise<Record<string, any>> {
 }
 export interface OmlxConnectionOptions {
     home?: string; basePath?: string; env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; deadlineMs?: number; signal?: AbortSignal;
+    startManaged?: (port: number, deadlineMs: number, signal?: AbortSignal) => Promise<void>;
 }
 export async function omlxConfigurationDirectory(options: OmlxConnectionOptions = {}): Promise<string> {
     if (options.basePath) return options.basePath;
@@ -371,14 +409,27 @@ export async function detectOmlx(requestedModel?: string, options: OmlxConnectio
     const { settings, profiles, apiKey, url, directory, managed } = await connection(options);
     const { model, models } = selectedModel(requestedModel, managed ? { ...env, OMLX_MODEL: undefined } : env, settings, profiles);
     const contextTokens = await configuredContext(model, models, settings, directory);
-    try {
+    const probe = () => {
         const remaining = Math.min(PROBE_TIMEOUT_MS, (options.deadlineMs ?? Infinity) - Date.now());
         if (remaining <= 0 || options.signal?.aborted) throw new OmlxError("omlx_inspection_timeout");
         const timeout = AbortSignal.timeout(remaining);
-        const response = await (options.fetchImpl ?? fetch)(`${url}/models`, {
+        return (options.fetchImpl ?? fetch)(`${url}/models`, {
             headers: { Authorization: `Bearer ${apiKey}` },
             signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout, redirect: "error",
         });
+    };
+    try {
+        let response: Response;
+        try {
+            response = await probe();
+        } catch (error) {
+            const cause = error instanceof TypeError ? error.cause as { code?: unknown } | undefined : undefined;
+            if (!managed || !options.startManaged || options.deadlineMs === undefined || options.signal?.aborted ||
+                cause?.code !== "ECONNREFUSED" || settings.server?.host !== "127.0.0.1" ||
+                !Number.isInteger(settings.server.port) || settings.auth?.skip_api_key_verification !== false) throw error;
+            await options.startManaged(settings.server.port, options.deadlineMs, options.signal);
+            response = await probe();
+        }
         if (!response.ok) throw new OmlxError(response.status === 401 || response.status === 403
             ? "omlx_auth_failed" : `omlx_models_http_${response.status}`);
         const data = await response.json() as { data?: { id?: unknown }[] };

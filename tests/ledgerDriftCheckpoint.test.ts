@@ -1,10 +1,11 @@
 /**
- * A refused session_save_ledger must not count as a GATE 5 drift checkpoint.
+ * A refused session_save_ledger records no ledger checkpoint (a written one is a checkpoint only; only a completed
+ * session_detect_drift clears the GATE 5 reminder).
  *
  * The server used to reset the drift timer after EVERY returned ledger result,
  * so a save refused with context_not_loaded silenced the hourly "save and
- * check drift" reminder while nothing was saved. The handler now resets the
- * timer itself, on its write path only (unit-tested in
+ * check drift" reminder while nothing was saved. The handler now records a
+ * checkpoint itself, on its write path only (a checkpoint no longer clears the drift reminder) (unit-tested in
  * src/tools/__tests__/ledgerHandlers.test.ts). This test drives the real
  * server dispatch over an in-memory MCP transport.
  */
@@ -14,10 +15,10 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/session/sessionContext.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/session/sessionContext.js")>();
-  return { ...actual, noteDriftCheck: vi.fn(actual.noteDriftCheck) };
+  return { ...actual, noteLedgerCheckpoint: vi.fn(actual.noteLedgerCheckpoint) };
 });
 
-import { noteDriftCheck } from "../src/session/sessionContext.js";
+import { noteLedgerCheckpoint } from "../src/session/sessionContext.js";
 import { createServer } from "../src/server.js";
 
 describe("session_save_ledger through the server", () => {
@@ -28,7 +29,7 @@ describe("session_save_ledger through the server", () => {
     try {
       await server.connect(serverTransport);
       await client.connect(clientTransport);
-      vi.mocked(noteDriftCheck).mockClear();
+      vi.mocked(noteLedgerCheckpoint).mockClear();
 
       const result = await client.callTool({
         name: "session_save_ledger",
@@ -43,7 +44,7 @@ describe("session_save_ledger through the server", () => {
         .map((c) => c.text ?? "").join("\n");
       expect(result.isError).toBe(true);
       expect(text).toContain("context_not_loaded");
-      expect(noteDriftCheck).not.toHaveBeenCalled();
+      expect(noteLedgerCheckpoint).not.toHaveBeenCalled();
     } finally {
       await client.close();
     }

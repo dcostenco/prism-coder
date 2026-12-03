@@ -859,6 +859,7 @@ function compactWithOmissionCount(value: unknown, maxChars: number): string {
 import { computeEffectiveImportance, recordMemoryAccess } from "../utils/cognitiveMemory.js";
 import { formatInferenceMetrics, resetInferenceMetrics, getInferenceSnapshot } from "../utils/inferenceMetrics.js";
 import { filterPrismMemoryContext, isGreetingOnlyMemoryEntry } from "../utils/memoryQuality.js";
+import { getDriftGeneration as getSessionGeneration, requireContextLoadedForProjectAt } from "../session/sessionContext.js";
 export async function sessionSaveLedgerHandler(args: unknown) {
   if (!isSessionSaveLedgerArgs(args)) {
     throw new Error("Invalid arguments for session_save_ledger");
@@ -868,13 +869,17 @@ export async function sessionSaveLedgerHandler(args: unknown) {
   // loading context (on any host type) gets a structured error instead of a
   // silently wrong write. Does NOT gate safety — prism_infer handles that.
   let _saveLedgerGateWarning: string | undefined;
+  // The session this save is bound to: the one live at entry (captured synchronously, before any await), or, when
+  // there was none, the one its gate created by receipt recovery. The checkpoint after the write applies to it only.
+  let _saveLedgerGeneration: number | undefined =
+    typeof args.conversation_id === "string" ? getSessionGeneration(args.conversation_id) : undefined;
   {
-    const { requireContextLoadedForProject } = await import("../session/sessionContext.js");
-    const gate = await requireContextLoadedForProject(args.conversation_id, args.project);
+    const { gate, createdGeneration } = await requireContextLoadedForProjectAt(args.conversation_id, args.project);
     if (gate !== null && gate.blocked) {
       return { content: [{ type: "text", text: gate.error }], isError: true };
     }
     if (gate !== null && !gate.blocked) _saveLedgerGateWarning = gate.warning;
+    _saveLedgerGeneration ??= createdGeneration;
   }
 
   // SECURITY: Sanitize all text fields to prevent stored prompt injection
@@ -1070,13 +1075,12 @@ export async function sessionSaveLedgerHandler(args: unknown) {
 
   const metricsBlock = formatInferenceMetrics();
 
-  // GATE 5: a ledger entry that was WRITTEN is a drift checkpoint. Reset the
-  // timer here, on the write path only. It used to be reset by the server
-  // after every returned result, so a context_not_loaded refusal or the
-  // greeting-only skip silenced the hourly reminder without saving anything.
+  // GATE 5: a ledger entry that was WRITTEN is a checkpoint, recorded here on the write path only. It does not
+  // satisfy the hourly drift reminder: only a completed session_detect_drift does (the protocol saves first,
+  // so counting the save would silence the reminder even when the drift call after it fails).
   {
-    const { noteDriftCheck } = await import("../session/sessionContext.js");
-    noteDriftCheck(conversation_id);
+    const { noteLedgerCheckpoint } = await import("../session/sessionContext.js");
+    noteLedgerCheckpoint(conversation_id, args.project, _saveLedgerGeneration);
   }
 
   return {

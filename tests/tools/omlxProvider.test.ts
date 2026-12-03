@@ -48,6 +48,43 @@ describe("authenticated oMLX discovery", () => {
         expect(inspect(target, { showHidden: true })).not.toContain("apiKey");
         expect(fetchImpl).toHaveBeenCalledWith(TARGET.url + "/models", expect.objectContaining({ headers: { Authorization: `Bearer ${FAKE_KEY}` }, redirect: "error", signal: expect.any(AbortSignal) }));
     });
+    it("starts a selected managed oMLX server once on connection refusal and rechecks its exact model", async () => {
+        const home = await config();
+        const basePath = join(home, ".prism-mcp", "omlx", "server");
+        await mkdir(basePath, { recursive: true });
+        await writeFile(join(basePath, "settings.json"), JSON.stringify({
+            server: { host: "127.0.0.1", port: 8001 },
+            auth: { api_key: FAKE_KEY, skip_api_key_verification: false },
+            sampling: { max_context_window: 65536 },
+        }));
+        const refused = new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+        const rejected = vi.fn<typeof fetch>().mockRejectedValueOnce(refused)
+            .mockResolvedValueOnce(Response.json({ data: [{ id: MODEL }] }));
+        const startManaged = vi.fn(async () => {});
+        const deadlineMs = Date.now() + 10_000;
+        const options = { home, basePath, env: {}, deadlineMs, startManaged, fetchImpl: rejected };
+        await expect(detectOmlx(MODEL, options)).resolves.toMatchObject({ url: "http://127.0.0.1:8001/v1", model: MODEL });
+        expect(startManaged).toHaveBeenCalledExactlyOnceWith(8001, deadlineMs, undefined);
+        expect(rejected).toHaveBeenCalledTimes(2);
+        const successfulProbe = { redirect: "error", headers: { Authorization: `Bearer ${FAKE_KEY}` } };
+        expect(rejected).toHaveBeenLastCalledWith("http://127.0.0.1:8001/v1/models", expect.objectContaining(successfulProbe));
+
+        startManaged.mockClear();
+        const refusedAgain = vi.fn<typeof fetch>().mockRejectedValue(refused);
+        await expect(detectOmlx(MODEL, { ...options, fetchImpl: refusedAgain })).rejects.toThrow("omlx_detection_unavailable");
+        expect(startManaged).toHaveBeenCalledTimes(1);
+        expect(refusedAgain).toHaveBeenCalledTimes(2);
+
+        startManaged.mockClear();
+        const denied = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}, { status: 401 }));
+        await expect(detectOmlx(MODEL, { ...options, fetchImpl: denied })).rejects.toThrow("omlx_auth_failed");
+        const cancelled = new AbortController();
+        cancelled.abort();
+        await expect(detectOmlx(MODEL, { ...options, signal: cancelled.signal })).rejects.toThrow("omlx_inspection_timeout");
+        await expect(detectOmlx(MODEL, { ...options, basePath: join(home, ".omlx"), fetchImpl: refusedAgain }))
+            .rejects.toThrow("omlx_detection_unavailable");
+        expect(startManaged).not.toHaveBeenCalled();
+    });
     it("accepts an environment key without exposing it in failures", async () => {
         const home = await config();
         const fetchImpl = vi.fn(async () => { throw new Error(FAKE_KEY); }) as unknown as typeof fetch;
@@ -175,7 +212,7 @@ describe("oMLX transport and resource protection", () => {
 });
 
 describe("cross-process device exclusion", () => {
-    it("refuses a second process while the lease is held and recovers on process exit without lock-file cleanup", async () => {
+    it("waits for another process to exit within the deadline and preserves exclusive ownership", async () => {
         const { createServer } = await import("node:net");
         const { spawn } = await import("node:child_process");
         const { once } = await import("node:events");
@@ -190,6 +227,8 @@ describe("cross-process device exclusion", () => {
         const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: ["pipe", "pipe", "pipe"] });
         let stderr = ""; child.stderr.on("data", chunk => { stderr += chunk; });
         const exited = once(child, "exit");
+        const controller = new AbortController();
+        let waiter: Promise<() => Promise<void>> | undefined;
         try {
             await new Promise<void>((resolve, reject) => {
                 child.stdout.once("data", chunk => String(chunk).includes("held") ? resolve() : reject(new Error("unexpected lease handshake")));
@@ -200,7 +239,34 @@ describe("cross-process device exclusion", () => {
             const ordinary = vi.fn(async () => "ordinary inference");
             await expect(withOllamaResourceLease(ordinary, port, stateDirectory)).rejects.toThrow("omlx_resource_busy");
             expect(ordinary).not.toHaveBeenCalled();
-        } finally { child.stdin.end("exit\n"); await exited; }
+            await expect(acquireOmlxLease(port, { stateDirectory, deadlineMs: Date.now() + 150 }))
+                .rejects.toThrow("omlx_task_deadline_exceeded");
+            const cancelled = acquireOmlxLease(port, {
+                stateDirectory, deadlineMs: Date.now() + 3_000, signal: controller.signal,
+            });
+            const rejected = expect(cancelled).rejects.toThrow("omlx_task_cancelled");
+            setTimeout(() => controller.abort(), 30);
+            await rejected;
+
+            waiter = acquireOmlxLease(port, { stateDirectory, deadlineMs: Date.now() + 3_000 });
+            const outcome = await Promise.race([
+                waiter.then(() => "acquired", () => "refused"),
+                new Promise(resolve => setTimeout(() => resolve("waiting"), 150)),
+            ]);
+            expect(outcome).toBe("waiting");
+        } finally {
+            child.stdin.end("exit\n");
+            await exited;
+            const releaseWaiter = await waiter?.catch(() => undefined);
+            if (releaseWaiter) {
+                try {
+                    await expect(acquireOmlxLease(port, { stateDirectory })).rejects.toThrow("omlx_resource_busy");
+                } finally {
+                    await releaseWaiter();
+                }
+            }
+        }
+        expect(await waiter).toBeTypeOf("function");
         const release = await acquireOmlxLease(port, { stateDirectory }); await release(); await release();
         let active = 0, maximum = 0;
         const ordinary = () => withOllamaResourceLease(async () => {

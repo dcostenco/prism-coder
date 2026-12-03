@@ -144,17 +144,26 @@ vi.mock("../../../src/utils/cognitiveMemory.js", () => ({
 
 // Session context gate — default to "pass" (null) so existing tests are unaffected.
 // Gate-blocking behaviour is tested explicitly in the "context gate" sections below.
-vi.mock("../../../src/session/sessionContext.js", () => ({
+vi.mock("../../../src/session/sessionContext.js", () => {
+  const gateMock = vi.fn(() => Promise.resolve(null));
+  return {
   markContextLoaded: vi.fn(),
   requireContextLoaded: vi.fn(() => null),
   registerContextLoaded: vi.fn(() => Promise.resolve()),
-  requireContextLoadedForProject: vi.fn(() => Promise.resolve(null)),
+  requireContextLoadedForProject: gateMock,
+  // The save path asks for the generation too; it delegates, so per-test gate results still apply.
+  requireContextLoadedForProjectAt: vi.fn(async (c: unknown, pr: unknown) => {
+    const gate = await (gateMock as unknown as (c: unknown, p: unknown) => Promise<{ blocked?: boolean } | null>)(c, pr);
+    return { gate, createdGeneration: undefined };
+  }),
   noteInferenceForSession: vi.fn(),
   getSessionState: vi.fn(() => null),
   noteDriftSessionStart: vi.fn(),
-  noteDriftCheck: vi.fn(),
+  noteLedgerCheckpoint: vi.fn(),
+  getDriftGeneration: vi.fn(() => 7),
   getDriftReminder: vi.fn(() => ""),
-}));
+  };
+});
 
 // Boundaries — return minimal stubs so load-context tests don't depend on exact text.
 vi.mock("../../../src/boundaries/boundaries.js", () => ({
@@ -181,7 +190,7 @@ import { getEmbeddingProvider } from "../../../src/utils/llm/factory.js";
 import {
   registerContextLoaded,
   requireContextLoadedForProject,
-  noteDriftCheck,
+  noteLedgerCheckpoint,
 } from "../../../src/session/sessionContext.js";
 import { isGreetingOnlyMemoryEntry } from "../../../src/utils/memoryQuality.js";
 import {
@@ -533,55 +542,56 @@ describe("ledgerHandlers", () => {
 
     const HANDOFF_NUDGE = "also save the handoff with session_save_handoff";
 
-    it("a written entry resets the drift timer for its conversation and asks for the handoff", async () => {
-      vi.mocked(noteDriftCheck).mockClear();
+    it("a written entry records a ledger checkpoint for its conversation and asks for the handoff", async () => {
+      vi.mocked(noteLedgerCheckpoint).mockClear();
       const result = await sessionSaveLedgerHandler(validArgs);
       expect(result.isError).toBe(false);
-      expect(noteDriftCheck).toHaveBeenCalledWith("conv-001");
+      // Bound to the session live at the save's entry (getDriftGeneration → 7), for the project it wrote.
+      expect(noteLedgerCheckpoint).toHaveBeenCalledWith("conv-001", validArgs.project, 7);
       expect(result.content[0].text).toContain(HANDOFF_NUDGE);
     });
 
     it("a refused save neither resets the drift timer nor asks for the handoff", async () => {
-      vi.mocked(noteDriftCheck).mockClear();
+      vi.mocked(noteLedgerCheckpoint).mockClear();
       vi.mocked(requireContextLoadedForProject).mockResolvedValueOnce({
         blocked: true,
         error: "context_not_loaded: call session_load_context first.",
       });
       const result = await sessionSaveLedgerHandler(validArgs);
       expect(result.isError).toBe(true);
-      expect(noteDriftCheck).not.toHaveBeenCalled();
+      expect(noteLedgerCheckpoint).not.toHaveBeenCalled();
       expect(result.content[0].text).not.toContain(HANDOFF_NUDGE);
     });
 
     it("the greeting-only skip neither resets the drift timer nor asks for the handoff", async () => {
       const greeting = { ...validArgs, summary: "Hi! How can I help you today?" };
       expect(isGreetingOnlyMemoryEntry({ summary: greeting.summary })).toBe(true);
-      vi.mocked(noteDriftCheck).mockClear();
+      vi.mocked(noteLedgerCheckpoint).mockClear();
       const result = await sessionSaveLedgerHandler(greeting);
       expect(result.isError).toBe(false);
       expect(result.content[0].text).toContain("no ledger entry was written");
-      expect(noteDriftCheck).not.toHaveBeenCalled();
+      expect(noteLedgerCheckpoint).not.toHaveBeenCalled();
       expect(result.content[0].text).not.toContain(HANDOFF_NUDGE);
     });
 
     it("a failed storage write does not reset the drift timer", async () => {
-      vi.mocked(noteDriftCheck).mockClear();
+      vi.mocked(noteLedgerCheckpoint).mockClear();
       storage.saveLedger.mockRejectedValueOnce(new Error("DB write failed"));
       await expect(sessionSaveLedgerHandler(validArgs)).rejects.toThrow("DB write failed");
-      expect(noteDriftCheck).not.toHaveBeenCalled();
+      expect(noteLedgerCheckpoint).not.toHaveBeenCalled();
     });
 
     it("a deduplicated save is not reported as saved and is not a checkpoint", async () => {
       // SQLite returns { id, deduplicated: true } for an identical entry saved
       // in the last 5 minutes, without inserting a row.
-      vi.mocked(noteDriftCheck).mockClear();
+      vi.mocked(noteLedgerCheckpoint).mockClear();
       storage.saveLedger.mockResolvedValueOnce({ id: "existing-entry", deduplicated: true });
       const result = await sessionSaveLedgerHandler(validArgs);
       expect(result.isError).toBe(false);
       expect(result.content[0].text).toContain("nothing new was written");
       expect(result.content[0].text).not.toContain("Session ledger saved");
       expect(result.content[0].text).not.toContain(HANDOFF_NUDGE);
-      expect(noteDriftCheck).not.toHaveBeenCalled();
+      expect(noteLedgerCheckpoint).not.toHaveBeenCalled();
     });
   });
 

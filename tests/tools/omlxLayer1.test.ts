@@ -43,15 +43,29 @@ describe("standalone oMLX boundary ownership", () => {
         expect(f.release).toHaveBeenCalledTimes(1);
     });
     it("does not release ownership while timed-out classifier work remains unsettled", async () => {
-        const f = runtime(); let settle!: (result: LocalGeneration) => void;
-        vi.mocked(f.provider.generate).mockImplementation(() => new Promise(resolve => { settle = resolve; }));
-        const pending = classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3, Date.now() + 30);
-        await new Promise(resolve => setTimeout(resolve, 80));
-        try { expect(f.release).not.toHaveBeenCalled(); }
-        finally { settle({ ok: false, reason: "timeout" }); }
+        vi.useFakeTimers();
+        const f = runtime();
+        const budget = 1_000;
+        let settle!: (result: LocalGeneration) => void;
+        const generation = new Promise<LocalGeneration>(resolve => { settle = resolve; });
+        const generate = vi.mocked(f.provider.generate).mockReturnValue(generation);
+        const pending = classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3, Date.now() + budget);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(generate).toHaveBeenCalledTimes(1);
+            const signal = generate.mock.calls[0]?.[2];
+            expect(signal?.aborted).toBe(false);
+            await vi.advanceTimersByTimeAsync(budget);
+            expect(signal?.aborted).toBe(true);
+            expect(f.release).not.toHaveBeenCalled();
+        } finally {
+            settle({ ok: false, reason: "timeout" });
+            try { await vi.advanceTimersByTimeAsync(budget); }
+            finally { vi.useRealTimers(); }
+        }
         expect(await pending).toBe("ERROR");
         expect(f.release).toHaveBeenCalledTimes(1);
-        expect(f.provider.generate).toHaveBeenCalledTimes(1);
+        expect(generate).toHaveBeenCalledTimes(1);
     });
 });
 
