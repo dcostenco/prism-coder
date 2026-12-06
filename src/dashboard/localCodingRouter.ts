@@ -11,7 +11,8 @@ import { readLocalImageSettings } from "../utils/localImageSettings.js";
 import { activateLocalAiSource, inspectLocalAiSource, localAiAssignments, localAiSnapshot, saveLocalAiModels, saveLocalAiImages, saveExecutionRoles,
     saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, LocalAiConflict, LocalAiInputError, LocalAiLocked, type LocalAiSaveRevision } from "./localAiActions.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierCatalogueIds, omlxClassifierChange, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
-import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
+import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
+import { OMLX_CLASSIFIER_NEXT_STEPS, isOmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { configuredHostProfiles } from "../utils/executionRoles.js";
 import { getEntitlements } from "../utils/entitlements.js";
 
@@ -254,7 +255,10 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                     json(res, 200, { status: "blocked", reason: "classifier_missing", message: "The required coding/review safety model is not installed. Image tasks do not require the coding pack." }); return true;
                 }
             }
-            const args = { mode: "code", max_tokens: 48, think: false, timeout_ms: 60_000, cloud_fallback: false, verify: false,
+            // A cold safety model needs its load allowance on top of the diagnostic's own 60 seconds (never past the call limit).
+            const loadAllowanceMs = purpose !== "image" && backend === "omlx"
+                ? (await deps.snapshot().then(snapshot => snapshot.tuning?.classifierLoadTimeoutMs, () => undefined)) ?? LOCAL_CODING_TUNING_DEFAULTS.classifierLoadTimeoutMs : 0;
+            const args = { mode: "code", max_tokens: 48, think: false, timeout_ms: Math.min(60_000 + loadAllowanceMs, OMLX_MAX_CALL_MS), cloud_fallback: false, verify: false,
                 strict_entitlements: true, model_ceiling: "27b", route_guard: "local", escalation: "report",
                 ...(purpose === "image" ? { prompt: "Describe the shape and color shown.", images: [LOCAL_AI_TEST_PNG], image_backend: backend, image_model: model }
                     : { prompt: "Reply exactly LOCAL_READY for this local connection diagnostic.", local_backend: backend, local_role: purpose, local_model: model }) };
@@ -271,9 +275,13 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
             const passed = !result.isError && backendMatches && data?.model_picked === model && data.used_cloud === false
                 && typeof data.output === "string" && data.output.length > 0
                 && (data.gate_outcome as { status?: string } | undefined)?.status === "success";
+            const refusedReason = passed ? undefined : (data?.gate_outcome as { reason?: string } | undefined)?.reason ?? "local_test_refused";
+            // A safety-model failure says what to do about that failure instead of the general advice.
             json(res, 200, { status: passed ? "passed" : "blocked", purpose, backend, model,
-                reason: passed ? undefined : (data?.gate_outcome as { reason?: string } | undefined)?.reason ?? "local_test_refused",
-                message: passed ? "Local request completed. This verifies execution, not model accuracy or future RAM fit." : "Local test was refused. Check capability, safety dependencies, account entitlement and current resources.",
+                reason: refusedReason,
+                message: passed ? "Local request completed. This verifies execution, not model accuracy or future RAM fit."
+                    : isOmlxClassifierReason(refusedReason) ? OMLX_CLASSIFIER_NEXT_STEPS[refusedReason]
+                    : "Local test was refused. Check capability, safety dependencies, account entitlement and current resources.",
                 output: passed ? data?.output : undefined,
                 reference: passed && purpose === "image" ? LOCAL_AI_TEST_REFERENCE : undefined }); return true;
         }

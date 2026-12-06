@@ -378,6 +378,7 @@ list and never refits attached project memory for a fallback.
 | Retries of the saved model | 1 | 0-3 |
 | Least time left to try a fallback | 30000 ms | 0-600000 ms |
 | Safety model read timeout (oMLX only) | 90000 ms | 1000-300000 ms |
+| Safety model load allowance (oMLX only) | 120000 ms | 0-600000 ms |
 | Memory reserve | 2 GiB | 2-64 GiB |
 
 A tuning save names the values it changes and merges them onto the stored record,
@@ -386,7 +387,10 @@ them is ignored as a whole and the defaults apply. The reserve can be raised but
 never lowered below 2 GiB: it applies to the pre-generation check, to idle-model
 reclamation, to the watcher during generation and to the request's memory gate.
 The safety-model read timeout bounds only the oMLX classifier read (an error
-refuses); it does not change any Ollama classifier budget.
+refuses); it does not change any Ollama classifier budget. The load allowance is
+extra time added to that bound while the safety model is not known to be in
+memory (0 adds none). The allowance and the read timeout together may not exceed
+the 15 minute call limit; that is checked when saving and again when reading.
 
 ### The safety model
 
@@ -721,11 +725,73 @@ Layer 1's rules only refuse here; the classifier reads everything else, and a
 prompt over 4,000 characters is read whole in 3,600-character windows (the most
 severe verdict stands), never as an excerpt. A classifier failure, an unreadable
 answer, or a missing classifier refuses the call; there is no keyword or Ollama
-fallback. Each classifier read is bounded by 90 seconds and by the call's
-remaining `timeout_ms`, so a classifier that macOS paged out during a long idle
-is waited for rather than refused, and an oversize prompt read in windows
-cannot outlast the call budget; the first unrecoverable read ends the
-classification.
+fallback. A call that fails its classifier read is not read a second time: the
+first failure ends classification, every later read of the same call (another
+window of an oversize prompt, a history turn, a context window) is answered with
+that failure, and at most one oMLX job is spent on a failing classifier. The
+refusal says why (see the table below); `omlx_classifier_error` remains only as
+the residual for a failure that has no row of its own.
+
+*Time.* Until one read of the call has succeeded, Prism asks oMLX's inventory before each read whether the safety model is
+in memory, being loaded, or not loaded; a model it cannot match by its exact ID
+(an alias) counts as not loaded, and so does a failed read. A read needs the call's
+remaining `timeout_ms` to cover a minimum of 10 seconds, plus the load allowance
+when the model is not resident; with less, nothing is registered and the call is
+refused as `omlx_classifier_budget_exhausted`. A read is then bounded by the
+remaining time and by the read timeout, plus the load allowance when the model is
+not resident. The execute admission wait of a safety read is the larger of 120
+seconds and the load allowance, so raising the allowance raises it; with the
+default allowance it stays 120 seconds. A bridge call with the 180 second default
+and a cold safety model will often be refused as `budget_exhausted`: pass a larger
+`timeout_ms`. The natural-language memory query has no deadline of its own and
+can wait up to about 210 seconds for a cold safety model.
+
+*Settling.* When a read fails after its job started, Prism waits (up to about 45
+seconds) for that job to settle before answering, because the settled job names the
+cause (an unproved stop is a quarantine, not a timeout). The call does not end later
+than it did, since the device lease already waited for the job, but the refusal can
+arrive up to about 45 seconds after the read's deadline.
+
+*Execute authentication.* A 401 or 403 from the registration is
+`omlx_classifier_auth`. If a good registration is followed by a refused execute, the
+cleanup requests are refused too, so the stop cannot be proved and the read is
+reported as `omlx_classifier_quarantined`, which takes precedence.
+
+**Why a safety read failed.** The refusal's `gate_outcome.reason` is one of these,
+`refusal` stays `{layer: "classifier", category: null}`, and `next_step` carries the
+action. The audit rows (`attempts`) carry the public reason (tier `omlx`) and the
+raw provider reason behind it (tier `layer1`).
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `omlx_classifier_budget_exhausted` | Too little of the call's time was left to start a read (or the task deadline passed); no job was started | Retry with a larger `timeout_ms`, or after the model is loaded |
+| `omlx_classifier_cold_load_timeout` | The model was not resident and gave no first token in time | Retry; raise the load allowance if it recurs |
+| `omlx_classifier_read_timeout` | The model was resident, or had begun answering, and did not finish | Retry; raise the read timeout |
+| `omlx_classifier_admission_timeout` | The time ran out while memory was being made available, before any job started | Retry when no other local model is busy |
+| `omlx_classifier_loading` | The model is still loading in oMLX (a second load is not stacked on it) | Wait, then retry |
+| `omlx_classifier_not_admitted` | Memory below the reserve, another Ollama or oMLX model or job in use, or the job was refused | Free memory or wait |
+| `omlx_classifier_not_advertised` | oMLX does not list the selected safety model | Install it or choose another |
+| `omlx_classifier_auth` | The credential is missing or refused by the control routes | Check the oMLX API key |
+| `omlx_classifier_quarantined` | An earlier job's stop was never proved | Check that oMLX is idle; restart it |
+| `omlx_classifier_transport` | oMLX could not be reached, or answered with an error | Check that oMLX is running |
+| `omlx_classifier_invalid_answer` | The answer was empty, thinking only, cut off, or not a verdict | Retry; check the model and any policy |
+| `omlx_classifier_policy_invalid` | The operator safety policy is invalid | Correct the policy |
+| `omlx_classifier_engine_failed` | The oMLX engine failed (for example out of memory) | Check the oMLX log |
+| `omlx_classifier_cancelled` | The caller cancelled the call | None |
+| `omlx_classifier_error` | Residual: a classifier that was not read through this path, or a reason with no row | Retry |
+
+A rule or keyword refusal still wins over a classifier failure: its own reason is
+reported and the classifier's reason stays in `attempts`. A multi-turn call whose
+reads all failed (its breaker tripped) is refused with the classifier's reason, not
+as reserved content.
+
+**Without a verdict.** A call that ends with no classifier verdict is read by the
+deterministic rules and the keyword net before any cloud call or local generation,
+whatever its shape (files, a conversation read role by role, a single prompt): a
+match goes to the cloud only as reserved and never to a weak backend, otherwise it
+is refused. This also covers a call whose Ollama is unreachable and a caller that
+must confirm local exhaustion and has no classifier installed (it now gets a refusal
+for reserved text instead of falling back). Clean text is handled as before.
 
 Configured oMLX sampling and reasoning are preserved unless `temperature` or
 `think` is explicit, including through repairs. Generic thinking-disable retries

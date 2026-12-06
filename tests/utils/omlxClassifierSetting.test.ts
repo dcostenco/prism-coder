@@ -236,7 +236,7 @@ describe("refusal at every entry point, with zero generation requests", () => {
 describe("the classifier read timeout", () => {
     it("ends the oMLX read earlier with a refusal and zero worker generations", async () => {
         await m.storage.setSetting(m.keys.OMLX_CLASSIFIER_MODEL_KEY, catalogue());
-        await m.storage.setSetting(m.keys.LOCAL_CODING_TUNING_KEY, JSON.stringify({ classifierReadTimeoutMs: 1_000 }));
+        await m.storage.setSetting(m.keys.LOCAL_CODING_TUNING_KEY, JSON.stringify({ classifierReadTimeoutMs: 1_000, classifierLoadTimeoutMs: 0 }));
         const requests: Array<{ model: string; timeoutMs: number }> = [];
         const target = (model: string) => m.provider.createOmlxTarget("http://127.0.0.1:8000/v1", model, 65_536, "synthetic-key");
         const omlx = { detect: vi.fn(async (model?: string) => target(model ?? WORKER)), acquire: vi.fn(async () => async () => {}), recover: vi.fn(async () => {}),

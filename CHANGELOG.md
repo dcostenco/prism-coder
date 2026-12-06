@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
+- Explicit oMLX now says why its safety classifier could not answer. A refusal that
+  used to read `omlx_classifier_error` carries one of these reasons instead (the
+  outcome is the same refusal; only its reason is specific, and the raw provider
+  reason stays in `attempts`): `omlx_classifier_budget_exhausted`,
+  `omlx_classifier_cold_load_timeout`, `omlx_classifier_read_timeout`,
+  `omlx_classifier_admission_timeout`, `omlx_classifier_loading`,
+  `omlx_classifier_not_admitted`, `omlx_classifier_not_advertised`,
+  `omlx_classifier_auth`, `omlx_classifier_quarantined`,
+  `omlx_classifier_transport`, `omlx_classifier_invalid_answer`,
+  `omlx_classifier_policy_invalid`, `omlx_classifier_engine_failed` and
+  `omlx_classifier_cancelled`. `omlx_classifier_error` remains only for a failure
+  with no row of its own. The refusal's `next_step` says what to do. See
+  `docs/omlx.md`.
+- A failed oMLX safety read is no longer read a second time: the first failure ends
+  classification, so a failing classifier costs one oMLX job instead of two (or, on a
+  multi-turn call, several). A multi-turn call whose reads all failed is refused with
+  the classifier's reason, not as reserved content. Hosts that match
+  `omlx_classifier_error` should match the new reasons (or the `omlx_classifier_`
+  prefix).
+- A new tuning setting, "Safety model load allowance (oMLX only)" (default 120
+  seconds, 0 to 600 seconds), gives a safety model that is not in memory extra time
+  to load; a resident model keeps the read timeout alone. A read is refused up front
+  as `omlx_classifier_budget_exhausted` when the call's time cannot cover a minimum
+  read (10 seconds) plus the allowance. The dashboard's local test allows 60 seconds
+  plus the allowance.
+- A call that ends without a classifier verdict is read by the deterministic rules
+  and the keyword net before any cloud call, whatever its shape. This closes two
+  gaps: with Ollama unreachable and a target that is not oMLX, reserved text is no
+  longer sent to the cloud unflagged and is refused when it cannot go as reserved;
+  a caller that must confirm local exhaustion and has no classifier installed now
+  gets a refusal for rule-reserved text instead of a fallback to its own provider.
+  Keyword-flagged text on the classifier-error path, and on a role assignment that
+  uses the cloud only, now reaches the cloud only as reserved.
+
 - Add `context_files` to `prism_infer`: send the task in `prompt` and the code it
   is about as 1 to 8 `{ path, kind: "source" | "test", content }` entries (64 KiB
   each, 128 KiB joined). Prism joins them once, in a documented template, so a

@@ -134,6 +134,11 @@ describe("tuning", () => {
         expect(input("reserveBytes").min).toBe("2");
         expect(input("classifierReadTimeoutMs").min).toBe("1000");
         expect(input("classifierReadTimeoutMs").max).toBe("300000");
+        expect(input("classifierLoadTimeoutMs").min).toBe("0");
+        expect(input("classifierLoadTimeoutMs").max).toBe("600000");
+        expect(input("classifierLoadTimeoutMs").value).toBe("120000");
+        expect(f.el("local-tuning-classifierLoadTimeoutMs-help").textContent).toContain("not yet in memory");
+        expect(f.dom.window.document.querySelector('label[for="local-tuning-classifierLoadTimeoutMs"]')!.textContent).toBe("Safety model load allowance (oMLX only) (ms)");
         input("reserveBytes").value = "6"; input("primaryRetryCount").value = "0";
         await f.w.saveLocalTuning({ preventDefault() {} });
         expect(f.posts[0]).toMatchObject({ path: "/tuning-preferences", body: { revision: "a".repeat(64), tuning: { reserveBytes: 6 * GIB, primaryRetryCount: 0, maxFallbacks: 2 } } });

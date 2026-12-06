@@ -156,14 +156,21 @@ describe("real text entrypoints use the operator-owned policy", () => {
         expect(f.answers).toHaveLength(1);
     });
     it("retains ownership until timed-out configured-policy generation has settled", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
         const f = fixture();
+        // The classifier is in memory, so only the minimum read time (10 s) has to remain.
+        f.runtime.residency = vi.fn(async () => "resident" as const);
         let settle!: (value: { ok: false; reason: "timeout" }) => void;
         vi.mocked(f.runtime.generate).mockImplementation(() => new Promise(resolve => { settle = resolve; }));
-        const pending = classifier.classifyOmlxBoundary("Generic request to classify.", f.runtime, () => 30 * 1024 ** 3, Date.now() + 30);
-        await vi.waitFor(() => expect(f.runtime.generate).toHaveBeenCalledOnce());
-        await new Promise(resolve => setTimeout(resolve, 80));
-        try { expect(f.release).not.toHaveBeenCalled(); }
-        finally { settle({ ok: false, reason: "timeout" }); }
+        let pending!: Promise<string>;
+        try {
+            pending = classifier.classifyOmlxBoundary("Generic request to classify.", f.runtime, () => 30 * 1024 ** 3, Date.now() + 12_000);
+            await vi.advanceTimersByTimeAsync(0);
+            await vi.waitFor(() => expect(f.runtime.generate).toHaveBeenCalledOnce());
+            await vi.advanceTimersByTimeAsync(13_000);
+            expect(f.release).not.toHaveBeenCalled();
+        } finally { settle({ ok: false, reason: "timeout" }); }
+        try { await vi.advanceTimersByTimeAsync(1_000); } finally { vi.useRealTimers(); }
         expect(await pending).toBe("ERROR");
         expect(f.release).toHaveBeenCalledOnce(); expect(f.runtime.generate).toHaveBeenCalledOnce();
     });

@@ -55,6 +55,20 @@ describe("explicit oMLX image request transport", () => {
         expect(captured).toHaveLength(0);
         expect(result.attempts.some(a => a.reason === "layer1_reserved")).toBe(false);
     });
+    it("keeps callLayer1's second attempt for an image request's classifier read, and the image refusal reasons", async () => {
+        const captured: OmlxRequest[] = []; const d = deps(captured); const real = d.omlx!.generate; let failures = 0;
+        d.omlx!.generate = vi.fn(async (target, request, signal) => {
+            const classifierRead = request.cacheStore === false && !request.messages.some(m => m.content === IMAGE_CONTENT_SCREEN);
+            if (classifierRead && failures++ === 0) return { ok: false as const, reason: "omlx_control_error" };
+            return real(target, request, signal);
+        });
+        expect(await runInfer(args(), d)).toMatchObject({ backend: "omlx", output: "image answer" });
+        expect(failures).toBe(2);
+        // A classifier that keeps failing is the image path's own reason, never one of the text path's.
+        const failing = await runInfer(args(), deps([], { classifier: "error" }));
+        expect(failing).toMatchObject({ backend: "refused", gate_outcome: { reason: "layer1_error" } });
+        expect(failing.attempts.some(a => /^omlx_classifier_/.test(a.reason))).toBe(false);
+    });
     it("preserves the plan ceiling for an image model without a trusted tier binding", async () => {
         const captured: OmlxRequest[] = []; const d = deps(captured);
         expect(await runInfer(args({ model_ceiling: "4b" }), d)).toMatchObject({ gate_outcome: { reason: "omlx_model_ceiling" } });

@@ -14,7 +14,7 @@ export const OMLX_CLASSIFIER_MODEL_KEY = "omlx_classifier_model_v1";
 export const OMLX_RESERVE_FLOOR_BYTES = 2 * GIB;
 
 export const LOCAL_CODING_TUNING_FIELDS = ["maxFallbacks", "primaryRetryWaitMs", "primaryRetryCount",
-    "minRemainingBudgetMs", "classifierReadTimeoutMs", "reserveBytes"] as const;
+    "minRemainingBudgetMs", "classifierReadTimeoutMs", "classifierLoadTimeoutMs", "reserveBytes"] as const;
 export type LocalCodingTuningField = typeof LOCAL_CODING_TUNING_FIELDS[number];
 export type LocalCodingTuning = Readonly<Record<LocalCodingTuningField, number>>;
 
@@ -28,6 +28,8 @@ export const LOCAL_CODING_TUNING_DEFAULTS: LocalCodingTuning = Object.freeze({
     minRemainingBudgetMs: 30_000,
     /** Upper bound of one oMLX safety-classifier read. */
     classifierReadTimeoutMs: 90_000,
+    /** Extra time one safety-model read may take while the model is not yet resident (oMLX only). 0 means none. */
+    classifierLoadTimeoutMs: 120_000,
     /** Free memory required before generation (never below the floor). */
     reserveBytes: OMLX_RESERVE_FLOOR_BYTES,
 });
@@ -37,8 +39,14 @@ export const LOCAL_CODING_TUNING_BOUNDS: Readonly<Record<LocalCodingTuningField,
     primaryRetryCount: { min: 0, max: 3 },
     minRemainingBudgetMs: { min: 0, max: 600_000 },
     classifierReadTimeoutMs: { min: 1_000, max: 300_000 },
+    classifierLoadTimeoutMs: { min: 0, max: 600_000 },
     reserveBytes: { min: OMLX_RESERVE_FLOOR_BYTES, max: 64 * GIB },
 });
+/** The longest time one oMLX call may be given (the limit of a request's `timeout_ms`). */
+export const OMLX_MAX_CALL_MS = 900_000;
+/** One read may take the load allowance plus the read timeout, and that sum must fit the call limit. */
+export const classifierBudgetFits = (tuning: Pick<LocalCodingTuning, "classifierLoadTimeoutMs" | "classifierReadTimeoutMs">): boolean =>
+    tuning.classifierLoadTimeoutMs + tuning.classifierReadTimeoutMs <= OMLX_MAX_CALL_MS;
 /** Hard cap on a stored list, independent of the tuning value in force. */
 export const LOCAL_CODING_FALLBACKS_STORED_MAX = LOCAL_CODING_TUNING_BOUNDS.maxFallbacks.max;
 
@@ -63,7 +71,9 @@ export function parseLocalCodingTuning(value: unknown): Partial<Record<LocalCodi
     return result;
 }
 export function resolveLocalCodingTuning(record: Partial<Record<LocalCodingTuningField, number>> = {}): LocalCodingTuning {
-    return Object.freeze({ ...LOCAL_CODING_TUNING_DEFAULTS, ...record });
+    const tuning = Object.freeze({ ...LOCAL_CODING_TUNING_DEFAULTS, ...record });
+    if (!classifierBudgetFits(tuning)) throw new LocalCodingTuningError();
+    return tuning;
 }
 /** The effective reserve: a setting can raise it, never lower it past the floor. */
 export const effectiveReserveBytes = (reserveBytes: number | undefined): number =>

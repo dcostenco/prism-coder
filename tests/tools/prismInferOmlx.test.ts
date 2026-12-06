@@ -1697,7 +1697,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         const f = owned(() => ({ ok: true, text: "OBVIOUS_NOT_RESERVED\nOBVIOUS_RESERVED", doneReason: "stop" }));
         f.deps.requireConfirmedLocalExhaustion = true;
         await expect(runInfer(ask({ mode: "chat", escalation: undefined, prompt: "Summarize this maintenance ledger." }),
-            f.deps, { signal: new AbortController().signal })).rejects.toThrow(/omlx_classifier_error/);
+            f.deps, { signal: new AbortController().signal })).rejects.toThrow(/omlx_classifier_invalid_answer/);
         expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([CLASSIFIER]);
         expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
@@ -1712,7 +1712,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             return { ok: true as const, text: classifier ? "OBVIOUS_NOT_RESERVED" : OUTPUT, doneReason: limited ? "length" : "stop" };
         });
 
-        const refusal = phase === "classifier" ? /omlx_classifier_error/ : /local generation did not complete/;
+        const refusal = phase === "classifier" ? /omlx_classifier_invalid_answer/ : /local generation did not complete/;
         await expect(runInfer(ask({ mode: "chat", escalation: undefined, prompt: "Summarize this maintenance ledger." }),
             f.deps, { signal: new AbortController().signal })).rejects.toThrow(refusal);
         expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model))
@@ -1737,9 +1737,9 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             const f = owned(() => ({ ok: false, reason: "omlx_control_error" }));
             const run = runInfer(ask({ escalation }), f.deps);
             if (escalation === "report") {
-                expect(await run).toMatchObject({ backend: "refused", gate_outcome: { status: "refused", reason: "omlx_classifier_error" } });
-            } else await expect(run).rejects.toThrow("omlx_classifier_error");
-            expect(f.classifierRequests).toHaveLength(2); // callLayer1's one retry
+                expect(await run).toMatchObject({ backend: "refused", gate_outcome: { status: "refused", reason: "omlx_classifier_transport" } });
+            } else await expect(run).rejects.toThrow("omlx_classifier_transport");
+            expect(f.classifierRequests).toHaveLength(1); // one failed read ends classification: no second read
             expect(f.events).not.toContain("generate");
         }
     });
@@ -1754,7 +1754,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         });
         f.deps.freemem = () => free;
         f.omlx.acquire = vi.fn(async () => async () => { f.events.push("release"); });
-        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_error" } });
+        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_admitted" } });
         expect(f.events.indexOf("classifier-settled")).toBeGreaterThan(-1);
         expect(f.events.indexOf("classifier-settled")).toBeLessThan(f.events.indexOf("release"));
     }, 10_000);
@@ -1769,7 +1769,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             status: ids => ({ status: 200, body: record(ids, { state: "claimed", claim_state: "claimed" }) }) });
         f.omlx.generate = vi.fn((target: OmlxTarget, request: OmlxRequest, signal: AbortSignal) =>
             ownedOmlxGenerate(target, request, signal, { fetchImpl: control.fetchImpl, stateDirectory, drainBudgetMs: 50, cancelReadMs: 50 }));
-        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_error" } });
+        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_quarantined" } });
         expect(control.calls.filter(call => call.method === "PUT")).toHaveLength(1);
         expect(vi.mocked(f.omlx.generate).mock.calls.every(([target]) => target.model === CLASSIFIER)).toBe(true);
     });

@@ -7,8 +7,11 @@ const MAX_EVENT_BYTES = 256 * 1024;
 const MAX_BODY_BYTES = 256 * 1024;
 const EVENTS = new Set(["claimed", "delta", "finished", "terminal", "unresolved"]);
 
+/** The message of the error an execute raises when the server refuses the credential. */
+export const CONTROL_AUTH_REFUSED = "omlx_control_auth";
+
 export interface ControlEndpoint { readonly base: string; readonly apiKey: string; readonly fetchImpl: typeof fetch }
-export interface ControlReply { status: number; body: unknown; errorCode?: "settings_changed" }
+export interface ControlReply { status: number; body: unknown; errorCode?: "settings_changed" | "auth" }
 export interface ControlEvent { event: string; data: unknown }
 
 function operationUrl(endpoint: ControlEndpoint, jobId: string, operationId: string, suffix = ""): string {
@@ -37,7 +40,7 @@ async function call(endpoint: ControlEndpoint, method: string, url: string, body
     try { parsed = text ? JSON.parse(text) : undefined; } catch { parsed = undefined; }
     return { status: response.status, body: parsed,
         ...(response.status === 409 && response.headers.get("X-Prism-Control-Error") === "settings_changed"
-            ? { errorCode: "settings_changed" as const } : {}) };
+            ? { errorCode: "settings_changed" as const } : response.status === 401 || response.status === 403 ? { errorCode: "auth" as const } : {}) };
 }
 
 export function registerOperation(endpoint: ControlEndpoint, jobId: string, operationId: string, request: unknown, settingsSha256?: string): Promise<ControlReply> {
@@ -73,6 +76,7 @@ export async function* executeOperation(endpoint: ControlEndpoint, jobId: string
     if (!response.ok || !response.body) {
         if (response.status === 409 && response.headers.get("X-Prism-Control-Error") === "settings_changed")
             throw new Error("omlx_settings_changed");
+        if (response.status === 401 || response.status === 403) throw new Error(CONTROL_AUTH_REFUSED);
         throw new Error(`omlx_control_http_${response.status}`);
     }
     const decoder = new TextDecoder();

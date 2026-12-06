@@ -106,7 +106,9 @@ export async function saveLocalAiTuning(value: unknown, revision: unknown) {
     const snapshot = await localAiSnapshot();
     let stored: Partial<Record<keyof LocalCodingTuning, number>> = {};
     try { const text = snapshot.expected[LOCAL_CODING_TUNING_KEY]; if (text) stored = parseLocalCodingTuning(JSON.parse(text)); } catch { stored = {}; }
-    await saveFamilyRecord(LOCAL_CODING_TUNING_KEY, JSON.stringify({ ...stored, ...parsed }), revision, snapshot);
+    const merged = { ...stored, ...parsed };
+    try { resolveLocalCodingTuning(merged); } catch { throw inputError("The safety model load allowance and read timeout together exceed the 15 minute call limit."); }
+    await saveFamilyRecord(LOCAL_CODING_TUNING_KEY, JSON.stringify(merged), revision, snapshot);
 }
 /** The safety classifier: a catalogue model, unless the operator fixed it. */
 export async function saveLocalAiClassifier(value: unknown, revision: unknown) {

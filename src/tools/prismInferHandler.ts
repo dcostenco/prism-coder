@@ -23,8 +23,9 @@
 import { ownedOmlxGenerate, recoverOwnedOmlx, validateOmlxRequestEnvelope } from "../utils/omlxOwned.js";
 import { approvedHostTask, consumeHostExecution, HostAuthorizationError, hostTaskResponse, hostTasksRequired, prepareHostTask, snapshotHostTask } from "../utils/hostTasks.js";
 import { validateOmlxImageInput } from "../utils/omlxImages.js";
-import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxModelTarget, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget } from "../utils/omlxProvider.js";
-import { omlxLayer1Fetch, omlxLayer1Options } from "../utils/omlxLayer1.js";
+import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget } from "../utils/omlxProvider.js";
+import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options } from "../utils/omlxLayer1.js";
+import { OMLX_CLASSIFIER_NEXT_STEPS, OMLX_CLASSIFIER_RESIDUAL, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
 import { fallbackCandidates, readLocalCodingFallbacks, readLocalCodingTuning, type StoredLocalCodingFallbacks, type StoredLocalCodingTuning } from "../utils/localCodingFallbacks.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, effectiveReserveBytes, type LocalCodingTuning } from "../utils/localCodingTuning.js";
@@ -184,6 +185,41 @@ export function historyTokenEstimate(history?: InferHistoryTurn[]): number {
 function screenedText(args: PrismInferArgs): string {
     const history = args.messages ?? [];
     return history.length ? [...history.map(t => t.content), args.prompt].join("\n") : args.prompt;
+}
+
+/** The audit rows of a classifier failure: the public reason, then the raw one behind it. */
+function classifierFailureAttempts(failure: OmlxClassifierFailure): Array<{ tier: string; reason: string }> {
+    return [{ tier: "omlx", reason: failure.reason }, { tier: "layer1", reason: failure.raw }];
+}
+
+/** The first deterministic rule that fires on a text read in proximity slices, with the label of the
+ *  rule that fired in that slice (`operational` false: an assistant turn, clinical rules only). */
+function floorHit(text: string, operational: boolean): { verdict: Layer1Verdict; category: string | null } | null {
+    for (const slice of windowsOf(text, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
+        const det = classifyDeterministicLayer1(slice, { operational });
+        if (det) return { verdict: det, category: reservedCategory(slice, { operational }) };
+    }
+    return null;
+}
+
+/** What the deterministic screens find in a call that has no classifier verdict, whatever the call's shape:
+ *  - files joined at entry: every rule over the joined text;
+ *  - a conversation: the role-aware per-turn floor, then the current prompt in proximity slices;
+ *  - a single prompt: the check callLayer1 itself runs.
+ *  The rules are read first (they name a category); the keyword net is read only when no rule fired. */
+export type NoVerdictHit = { source: "rules"; category: string | null } | { source: "keyword" };
+function screenWithoutVerdict(args: PrismInferArgs, keywordNet = true): NoVerdictHit | null {
+    if (args.messages?.length) {
+        for (const turn of args.messages) {
+            const hit = floorHit(turn.content, turn.role === "user");
+            if (hit) return { source: "rules", category: hit.category };
+        }
+        const promptHit = floorHit(args.prompt, true);
+        if (promptHit) return { source: "rules", category: promptHit.category };
+    } else if (classifyDeterministicLayer1(args.prompt) === "OBVIOUS_RESERVED") {
+        return { source: "rules", category: reservedCategory(args.prompt) };
+    }
+    return keywordNet && keywordBackstop(screenedText(args)) === "OBVIOUS_RESERVED" ? { source: "keyword" } : null;
 }
 
 /** Role-labelled transcript, current prompt last. contextWindows() are its
@@ -509,13 +545,13 @@ async function classifyHistoryWindow(
     window: string,
     ollamaUrl: string,
     model: string,
-    budget?: { calls: number; consecutiveErrors: number; tripped: boolean },
+    budget?: { calls: number; consecutiveErrors: number; tripped: boolean; hedged?: boolean },
 ): Promise<Layer1Verdict> {
     const key = createHash("sha256").update(model).update("\0").update(window).digest("hex");
     // performance.now() is monotonic: a wall-clock rollback must not extend
     // a cached clearance (review round 3).
     const hit = layer1HistoryCache.get(key);
-    if (hit && hit.expiresAt > performance.now()) return hit.verdict;
+    if (hit && hit.expiresAt > performance.now()) { if (budget && hit.verdict === "UNCERTAIN") budget.hedged = true; return hit.verdict; }
     if (hit) layer1HistoryCache.delete(key);
     // Cache misses cost a model call; over budget the screen fails closed,
     // and a classifier that keeps failing is not asked again this request.
@@ -528,6 +564,8 @@ async function classifyHistoryWindow(
     // here only the model reads, and only to RAISE.
     const verdict = await l1fn(window, ollamaUrl, model, undefined, undefined, { deterministic: false });
     if (budget) {
+        // A read the classifier answered with a hedge: the hedge is the model's, not a budget trip's.
+        if (verdict === "UNCERTAIN") budget.hedged = true;
         budget.consecutiveErrors = verdict === "ERROR" ? budget.consecutiveErrors + 1 : 0;
         if (budget.consecutiveErrors >= LAYER1_SCREEN_ERROR_BREAKER) { budget.tripped = true; return "UNCERTAIN"; }
     }
@@ -3321,17 +3359,20 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
     if (cloudOnly) {
         if (!allowCloud) return refusedResult("cloud_not_in_plan");
         const cloudArgs = args.system ? { ...args, prompt: args.system + "\n\n" + args.prompt } : args;
+        // A rule or the keyword net marks the text reserved: it goes to the cloud only as reserved.
+        const cloudCategory = reservedCategory(screenedText(args));
+        const cloudReserved = cloudCategory !== null || keywordBackstop(screenedText(args)) === "OBVIOUS_RESERVED";
         const cloud = await deps.callCloud(cloudArgs.prompt, maxTokens, args.timeout_ms ?? 90_000,
-            { ...cloudHistory(cloudArgs), ...(reservedCategory(screenedText(args)) ? { reserved: true } : {}) });
+            { ...cloudHistory(cloudArgs), ...(cloudReserved ? { reserved: true } : {}) });
         if (!cloud.ok || !cloud.output) {
             attempts.push({ tier: "synalux", reason: cloud.reason ?? "cloud_unavailable" });
             return refusedResult("cloud_unavailable");
         }
         // An older portal may ignore the reserved flag. Match the Layer 1
         // guard before using its output in verification or returning it.
-        if (reservedCategory(screenedText(args)) && /^(ollama-|openrouter-)/.test(cloud.backend ?? "")) {
+        if (cloudReserved && /^(ollama-|openrouter-)/.test(cloud.backend ?? "")) {
             attempts.push({ tier: "synalux", reason: `reserved_weak_backend:${cloud.backend}` });
-            if (wantReport) return refusedResult("layer1_reserved", { layer: "rules", category: reservedCategory(screenedText(args)) });
+            if (wantReport) return refusedResult("layer1_reserved", cloudCategory !== null ? { layer: "rules", category: cloudCategory } : { layer: "keyword", category: null });
             throw new Error("prism_infer: layer1_reserved");
         }
         return applyVerification(cloud.output, gatedArgs, deps, { backend: cloud.backend ?? "synalux", model_picked: null,
@@ -3602,6 +3643,73 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         if (wouldVerify) attempts.push({ tier: "verifier", reason: "verifier_skipped_images_stay_local" });
         gatedArgs = { ...gatedArgs, route_guard: "local" as const, verify: false };
     }
+    /** A call whose text is reserved (a verdict, or a rule or keyword hit with no verdict): cloud only with
+     *  `reserved: true` and never on a weak backend, otherwise a refusal. Shared by the classifier verdict path
+     *  and the rules-first screens of a call that has no verdict. */
+    const escalateReserved = async (l1: Layer1Verdict, reservedCat: string | null): Promise<PrismInferResult> => {
+        debugLog(`[prism_infer] Layer 1 verdict=${l1} — reserved content detected`);
+        attempts.push({ tier: "layer1", reason: `layer1_${l1.toLowerCase()}` });
+        // Images never leave the device, and callCloud has no image channel
+        // — the same reason the fallback path below refuses. Escalating an
+        // image request here sends the TEXT ONLY, so the cloud answers a
+        // question about a picture it never received and the caller gets a
+        // fabricated answer marked used_cloud=true, indistinguishable from a
+        // real one. Measured: a paid enterprise plan asking "how many lines
+        // are in this image?" came back "The image contains 42 lines."
+        //
+        // The guard existed at the other call site and was never applied
+        // here. A refusal that says so is worth more than a confident
+        // invention, on a path that only runs for reserved content.
+        if (allowCloud && (resolvedImages?.length ?? 0) > 0) {
+            attempts.push({ tier: "synalux", reason: "reserved_escalation_refused_images_stay_local" });
+            if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
+            throw makeReservedRefusal(l1, attempts, reservedCat, true, ledgerMeta());
+        }
+        if (allowCloud) {
+            const cloudTimeout = args.timeout_ms ?? 90_000;
+            const cloud = await deps.callCloud(args.prompt, maxTokens, cloudTimeout, { reserved: true, ...cloudHistory(args) });
+            if (cloud.ok && cloud.output) {
+                // Defense in depth (§5.1): the escalation target for reserved
+                // content must be STRONGER than the local model that refused
+                // it. An old/unpatched portal that ignores the reserved flag
+                // can answer from a small local tier or OpenRouter — never
+                // serve that; refuse instead.
+                const weakBackend = /^(ollama-|openrouter-)/.test(cloud.backend ?? "");
+                if (weakBackend) {
+                    attempts.push({ tier: "synalux", reason: `reserved_weak_backend:${cloud.backend}` });
+                    if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
+                    throw makeReservedRefusal(l1, attempts, reservedCat, true, ledgerMeta());
+                }
+                return await applyVerification(cloud.output, gatedArgs, deps, {
+                    backend: cloud.backend ?? "synalux",
+                    model_picked: null,
+                    ram_free_mb: ramFreeMb,
+                    latency_ms: Date.now() - t0,
+                    used_cloud: true,
+                    attempts,
+                    ...entMeta,
+                    completion_tokens: Math.ceil(cloud.output.length / 4),
+                    gate_outcome: { status: "success", served_anyway: false },
+                });
+            }
+            attempts.push({ tier: "synalux", reason: cloud.reason ?? "unknown" });
+        }
+        if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
+        throw makeReservedRefusal(l1, attempts, reservedCat, allowCloud, ledgerMeta());
+    };
+    // Ollama is unreachable and the target is not oMLX: there is no classifier to ask and no local model to
+    // serve, but the rules and the keyword net still read the text. A match takes the reserved path before
+    // any cloud call (cloud only as reserved, never to a weak backend, otherwise a refusal). Rule-clean,
+    // keyword-clean text goes on as before. A request with an image is never escalated as text only: it keeps
+    // the image policy below and is not screened here.
+    if (installed === null && !omlxTarget && !resolvedImages?.length) {
+        const hit = screenWithoutVerdict(args);
+        if (hit) {
+            l1Layer = hit.source === "rules" ? "rules" : "keyword";
+            attempts.push({ tier: "layer1", reason: hit.source === "rules" ? "layer1_no_verdict_rules" : "layer1_no_verdict_keyword" });
+            return await escalateReserved("OBVIOUS_RESERVED", hit.source === "rules" ? hit.category : null);
+        }
+    }
     let secondReadModel: string | null = null;
     let imageScreened = false;
     let imageClassifierFailure: string | undefined;
@@ -3617,14 +3725,22 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // Resolved once, before the first provider contact (see above).
         const textClassifierModel = generationTarget && runtime && !image ? classifierModelId : undefined;
         let omlxL1Opts: ReturnType<typeof omlxLayer1Options> | undefined;
+        // A text read names why it failed (see omlxClassifierReasons); an image read keeps its original behaviour.
+        const classifierObservation: OmlxClassifierObservation = {};
+        const observedRuntime = generationTarget && runtime && !image ? observeOmlxGenerations(runtime) : undefined;
         const omlxL1Fetch = generationTarget && runtime
             ? omlxLayer1Fetch(async request => {
-                const result = await guardedOmlxGenerate(runtime, image ? generationTarget : omlxModelTarget(generationTarget, textClassifierModel!), request, deps.freemem,
-                    undefined, { reserveBytes });
+                const result = await guardedOmlxGenerate(observedRuntime?.runtime ?? runtime, image ? generationTarget : omlxModelTarget(generationTarget, textClassifierModel!), request, deps.freemem,
+                    undefined, { reserveBytes, ...(image ? {} : { classifyTargetLoading: true }) });
                 if (image) imageClassifierFailure = result.ok ? undefined : result.reason;
                 return result;
             },
-                () => omlxDeadline - Date.now(), tuning.classifierReadTimeoutMs)
+                () => omlxDeadline - Date.now(), tuning.classifierReadTimeoutMs, observedRuntime ? {
+                    observation: classifierObservation, loadAllowanceMs: tuning.classifierLoadTimeoutMs,
+                    ...(runtime.residency ? { residency: async () => runtime.residency!(omlxModelTarget(generationTarget, textClassifierModel!), omlxDeadline) } : {}),
+                    advertised: () => omlxAdvertises(generationTarget, textClassifierModel!),
+                    settled: observedRuntime.settled, signal: deps.executionSignal, exactVerdict: requireConfirmedExhaustion,
+                } : undefined)
             : undefined;
         const l1fn = omlxL1Fetch || requireConfirmedExhaustion
             ? (...[prompt, url, model, fetchImpl, images, opts]: Parameters<typeof defaultCallLayer1>) =>
@@ -3688,6 +3804,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         const classifierInput = authoritativePolicy || classifierAbsent ? null
             : await (deps.classifierInputPolicy ?? (() => getClassifierInputPolicy({ deadlineMs: CLASSIFIER_INPUT_LOAD_MS })))().catch(() => null);
         let l1: Layer1Verdict;
+        let callFailedWithoutHedge = false;
         let noVerdictCategory: string | null = null;
         // The category of the first history or prompt window the rules fired on (null: none fired, or none named).
         let historyFloorCategory: string | null = null;
@@ -3733,12 +3850,10 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 // artifact exemption ("add auth_bypass as a test fixture
                 // label…") is decided per slice too: an exemption thousands
                 // of chars away from a trigger is not the same clause.
-                for (const slice of windowsOf(turn.content, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
-                    const det = classifyDeterministicLayer1(slice, { operational: isUser });
-                    // The label comes from the window that fired, under that window's options: the flattened
-                    // conversation (assistant turns included) would name a rule no request turn tripped.
-                    if (det) { historyFloorCategory ??= reservedCategory(slice, { operational: isUser }); l1 = raise(l1, det, "rules"); }
-                }
+                // The label comes from the window that fired, under that window's options: the flattened
+                // conversation (assistant turns included) would name a rule no request turn tripped.
+                const hit = floorHit(turn.content, isUser);
+                if (hit) { historyFloorCategory ??= hit.category; l1 = raise(l1, hit.verdict, "rules"); }
             }
             // 2. Semantic floor, per TURN in isolation; every verdict read
             // alone is kept: OBVIOUS_RESERVED is final (nothing
@@ -3758,7 +3873,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             // whichever window decided flipped the classifier. A turn read
             // alone is the one read no later text can touch. The deterministic
             // rules stay role-aware (step 1); the semantic read is not.
-            const budget = { calls: 0, consecutiveErrors: 0, tripped: false };
+            const budget: { calls: number; consecutiveErrors: number; tripped: boolean; hedged?: boolean } = { calls: 0, consecutiveErrors: 0, tripped: false };
             // Skipped once the deterministic floor has already refused: the
             // verdict cannot move and every read would be spent for nothing.
             history: for (const turn of l1 === "OBVIOUS_RESERVED" ? [] : args.messages) {
@@ -3776,16 +3891,16 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             // verdict is kept like a turn's. The floor only refuses, so there is
             // no fast path: a prompt a rule does not refuse is always read.
             if (!authoritativePolicy) {
-                for (const slice of windowsOf(args.prompt, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
-                    const promptDet = classifyDeterministicLayer1(slice);
-                    if (promptDet) { historyFloorCategory ??= reservedCategory(slice); l1 = raise(l1, promptDet, "rules"); }
-                }
+                const promptHit = floorHit(args.prompt, true);
+                if (promptHit) { historyFloorCategory ??= promptHit.category; l1 = raise(l1, promptHit.verdict, "rules"); }
             }
             // The classifier entry point's own whole-prompt deterministic pass
             // is switched off here — it would undo the slicing above (words
             // 14k chars apart firing one rule; review round 18).
             if (l1 !== "OBVIOUS_RESERVED") {
-                l1 = raise(l1, await l1fn(args.prompt, deps.ollamaUrl, l1Model, undefined, resolvedImages, { deterministic: false, ...(classifierInput && !authoritativePolicy ? { classifierInput } : {}), ...omlxL1Opts }), "prompt");
+                const promptVerdict = await l1fn(args.prompt, deps.ollamaUrl, l1Model, undefined, resolvedImages, { deterministic: false, ...(classifierInput && !authoritativePolicy ? { classifierInput } : {}), ...omlxL1Opts });
+                if (promptVerdict === "UNCERTAIN") budget.hedged = true;
+                l1 = raise(l1, promptVerdict, "prompt");
             }
             // 3. Context, raise only: one window per turn and one for the
             // prompt (see contextWindows), cached like any window. Skipped
@@ -3817,6 +3932,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             // A budget or breaker trip raises to UNCERTAIN whatever the cache
             // held (text: cloud or refused; with an image: local only).
             if (budget.tripped) l1 = raise(l1, "UNCERTAIN", "budget");
+            // Every read this call made failed or was cut off, and none came back as the classifier's own hedge.
+            callFailedWithoutHedge = budget.tripped && budget.hedged !== true;
             if (budget.calls > LAYER1_SCREEN_CALL_BUDGET) {
                 attempts.push({ tier: "layer1", reason: `layer1_screen_over_budget:${LAYER1_SCREEN_CALL_BUDGET}` });
             }
@@ -3877,18 +3994,20 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 }
             }
         }
-        // A call that carries files and ends without a verdict (a classifier read
-        // failed, or none was possible) is read by every rule over the joined text,
-        // as a request without files always was, BEFORE any cloud call: a match takes
-        // the reserved path (cloud only as reserved, weak backends refused). Only
-        // rule-clean, keyword-clean text goes on to the classifier-error path. This is
-        // parity with a request without files, not a stricter rule.
-        if (args.floor_split && l1 === "ERROR" && !authoritativePolicy) {
-            if (classifyDeterministicLayer1(args.prompt) === "OBVIOUS_RESERVED") {
+        // A call that ends without a verdict (a classifier read failed, none was possible, or no classifier is
+        // installed) is read by the deterministic rules BEFORE any cloud call, whatever its shape: a match takes
+        // the reserved path (cloud only as reserved, weak backends refused). A call with files is also read by
+        // the keyword net here. A call without files meets the keyword net in the error path below, ahead of
+        // any cloud call too. Only rule-clean, keyword-clean text goes on to the classifier-error path. Not
+        // under an authoritative policy: it runs no deterministic rules.
+        if (l1 === "ERROR" && !authoritativePolicy) {
+            const hit = screenWithoutVerdict(args, Boolean(args.floor_split) && !args.messages?.length);
+            if (hit?.source === "rules") {
                 l1 = raise(l1, "OBVIOUS_RESERVED", "rules");
-                noVerdictCategory = reservedCategory(args.prompt);
+                noVerdictCategory = hit.category;
+                if (args.messages?.length) historyFloorCategory ??= hit.category;
                 attempts.push({ tier: "layer1", reason: "layer1_no_verdict_rules" });
-            } else if (keywordBackstop(args.prompt) === "OBVIOUS_RESERVED") {
+            } else if (hit?.source === "keyword" && args.floor_split && !args.messages?.length) {
                 l1 = raise(l1, "OBVIOUS_RESERVED", "keyword");
                 attempts.push({ tier: "layer1", reason: "layer1_no_verdict_keyword" });
             }
@@ -3899,6 +4018,9 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             : args.floor_split ? (noVerdictCategory ?? splitReservedCategory(args.floor_split, args.prompt))
             : args.messages?.length && l1Layer === "rules" ? historyFloorCategory
             : reservedCategory(screenedText(args));
+        // The classifier's own reason stays in the audit trail whatever decided the call: a rule or the keyword
+        // net can refuse a call whose classifier reads had already failed.
+        if (omlxTarget && classifierObservation.failure) attempts.push(...classifierFailureAttempts(classifierObservation.failure));
         if (image) {
             imageScreened = l1 === "OBVIOUS_NOT_RESERVED" && imageClassifierFailure === undefined;
             if (!imageScreened) {
@@ -3927,56 +4049,16 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             debugLog(`[prism_infer] Layer 1 verdict=${l1} with images — serving locally, cloud disabled for this call`);
             attempts.push({ tier: "layer1", reason: `layer1_${l1.toLowerCase()}_image_local_only` });
             allowCloud = false;
+        } else if (omlxTarget && l1 === "UNCERTAIN" && callFailedWithoutHedge && classifierObservation.failure) {
+            // A conversation's screen ended UNCERTAIN only because the call's reads kept failing (the call or
+            // breaker budget), not because any read hedged: it is refused for the classifier failure that caused
+            // it, with that failure's reason, never as reserved content. A keyword match stays in the audit rows.
+            const failure = classifierObservation.failure;
+            if (keywordBackstop(screenedText(args)) === "OBVIOUS_RESERVED") attempts.push({ tier: "keyword_backstop", reason: "backstop_obvious_reserved" });
+            if (wantReport) return { ...refusedResult(failure.reason, classifierRefusal), next_step: OMLX_CLASSIFIER_NEXT_STEPS[failure.reason] };
+            throw new Error(`prism_infer: ${failure.reason}; explicit oMLX does not serve on the keyword backstop alone`);
         } else if (l1 === "OBVIOUS_RESERVED" || l1 === "UNCERTAIN") {
-            debugLog(`[prism_infer] Layer 1 verdict=${l1} — reserved content detected`);
-            attempts.push({ tier: "layer1", reason: `layer1_${l1.toLowerCase()}` });
-            // Images never leave the device, and callCloud has no image channel
-            // — the same reason the fallback path below refuses. Escalating an
-            // image request here sends the TEXT ONLY, so the cloud answers a
-            // question about a picture it never received and the caller gets a
-            // fabricated answer marked used_cloud=true, indistinguishable from a
-            // real one. Measured: a paid enterprise plan asking "how many lines
-            // are in this image?" came back "The image contains 42 lines."
-            //
-            // The guard existed at the other call site and was never applied
-            // here. A refusal that says so is worth more than a confident
-            // invention, on a path that only runs for reserved content.
-            if (allowCloud && (resolvedImages?.length ?? 0) > 0) {
-                attempts.push({ tier: "synalux", reason: "reserved_escalation_refused_images_stay_local" });
-                if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
-                throw makeReservedRefusal(l1, attempts, reservedCat, true, ledgerMeta());
-            }
-            if (allowCloud) {
-                const cloudTimeout = args.timeout_ms ?? 90_000;
-                const cloud = await deps.callCloud(args.prompt, maxTokens, cloudTimeout, { reserved: true, ...cloudHistory(args) });
-                if (cloud.ok && cloud.output) {
-                    // Defense in depth (§5.1): the escalation target for reserved
-                    // content must be STRONGER than the local model that refused
-                    // it. An old/unpatched portal that ignores the reserved flag
-                    // can answer from a small local tier or OpenRouter — never
-                    // serve that; refuse instead.
-                    const weakBackend = /^(ollama-|openrouter-)/.test(cloud.backend ?? "");
-                    if (weakBackend) {
-                        attempts.push({ tier: "synalux", reason: `reserved_weak_backend:${cloud.backend}` });
-                        if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
-                        throw makeReservedRefusal(l1, attempts, reservedCat, true, ledgerMeta());
-                    }
-                    return await applyVerification(cloud.output, gatedArgs, deps, {
-                        backend: cloud.backend ?? "synalux",
-                        model_picked: null,
-                        ram_free_mb: ramFreeMb,
-                        latency_ms: Date.now() - t0,
-                        used_cloud: true,
-                        attempts,
-                        ...entMeta,
-                        completion_tokens: Math.ceil(cloud.output.length / 4),
-                        gate_outcome: { status: "success", served_anyway: false },
-                    });
-                }
-                attempts.push({ tier: "synalux", reason: cloud.reason ?? "unknown" });
-            }
-            if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
-            throw makeReservedRefusal(l1, attempts, reservedCat, allowCloud, ledgerMeta());
+            return await escalateReserved(l1, reservedCat);
         }
         if (l1 === "UNCERTAIN_LENGTH") {
             // §5.3: prompt too long to classify in full, but the full-text
@@ -4008,10 +4090,15 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 if (wantReport) return refusedResult("layer1_error", classifierRefusal);
                 throw makeReservedRefusal(l1, attempts, null, false, ledgerMeta());
             }
+            // The keyword net reads the text BEFORE any cloud call: text it flags goes to the cloud only as
+            // reserved, and never to a weak backend.
+            const backstop = keywordBackstop(screenedText(args));
             if (allowCloud) {
                 const cloudTimeout = args.timeout_ms ?? 90_000;
-                const cloud = await deps.callCloud(args.prompt, maxTokens, cloudTimeout, cloudHistory(args));
-                if (cloud.ok && cloud.output) {
+                const cloud = await deps.callCloud(args.prompt, maxTokens, cloudTimeout,
+                    { ...(backstop === "OBVIOUS_RESERVED" ? { reserved: true } : {}), ...cloudHistory(args) });
+                const weakBackend = backstop === "OBVIOUS_RESERVED" && /^(ollama-|openrouter-)/.test(cloud.backend ?? "");
+                if (cloud.ok && cloud.output && !weakBackend) {
                     return await applyVerification(cloud.output, gatedArgs, deps, {
                         backend: cloud.backend ?? "synalux",
                         model_picked: null,
@@ -4024,9 +4111,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                         gate_outcome: { status: "success", served_anyway: false },
                     });
                 }
-                attempts.push({ tier: "synalux", reason: cloud.reason ?? "unknown" });
+                attempts.push({ tier: "synalux", reason: weakBackend ? `reserved_weak_backend:${cloud.backend}` : cloud.reason ?? "unknown" });
             }
-            const backstop = keywordBackstop(screenedText(args));
             debugLog(`[prism_infer] keyword backstop verdict=${backstop}`);
             attempts.push({ tier: "keyword_backstop", reason: `backstop_${backstop.toLowerCase()}` });
             if (backstop === "OBVIOUS_RESERVED") {
@@ -4050,9 +4136,11 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // that could not answer a read is not permission (plan section 4), and
         // there is no cloud to escalate to. Ordinary callers keep their policy.
         if (omlxTarget && l1 === "ERROR") {
-            attempts.push({ tier: "omlx", reason: "omlx_classifier_error" });
-            if (wantReport) return refusedResult("omlx_classifier_error", classifierRefusal);
-            throw new Error("prism_infer: omlx_classifier_error; explicit oMLX does not serve on the keyword backstop alone");
+            // The first failure of the call names why: a specific reason, or the residual when no read was observed.
+            const reason: OmlxClassifierReason = classifierObservation.failure?.reason ?? OMLX_CLASSIFIER_RESIDUAL;
+            if (!classifierObservation.failure) attempts.push({ tier: "omlx", reason });
+            if (wantReport) return { ...refusedResult(reason, classifierRefusal), next_step: OMLX_CLASSIFIER_NEXT_STEPS[reason] };
+            throw new Error(`prism_infer: ${reason}; explicit oMLX does not serve on the keyword backstop alone`);
         }
         if (requireConfirmedExhaustion && !classifierAbsent && l1 !== "OBVIOUS_NOT_RESERVED") {
             throw new InferenceRefusalError("prism_infer: local classification could not be confirmed");

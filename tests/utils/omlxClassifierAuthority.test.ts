@@ -25,7 +25,7 @@ describe("trusted text classifier authority", () => {
 
     it.each([undefined, "legacy"])("keeps heuristic authority for %s even with a pinned prompt override", async authority => {
         vi.stubEnv("PRISM_OMLX_CLASSIFIER_POLICY_AUTHORITY", authority); pin();
-        expect((await adapter()).omlxLayer1Options()).toEqual({ strictErrors: true, readOversizeWhole: true });
+        expect((await adapter()).omlxLayer1Options()).toEqual({ strictErrors: true, readOversizeWhole: true, retryOnError: false });
     });
     it("requires a separately enabled, valid policy and rechecks its bytes", async () => {
         vi.stubEnv("PRISM_OMLX_CLASSIFIER_POLICY_AUTHORITY", "policy");

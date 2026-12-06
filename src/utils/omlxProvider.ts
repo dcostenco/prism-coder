@@ -16,6 +16,9 @@ import { advertisedImageCapability, type LocalImageModelObservation } from "./lo
 import { OMLX_RESERVE_FLOOR_BYTES, effectiveReserveBytes } from "./localCodingTuning.js";
 
 export const OMLX_LEASE_PORT = 19438;
+/** How long the provider may take to admit one owned execute (queue and, where it is not counted
+ * separately, load) before the read ends. A classifier read may raise it; see `OmlxRequest.admissionMs`. */
+export const OMLX_ADMISSION_WINDOW_MS = 120_000;
 const LEASE_POLL_MS = 100;
 /** The reserve floor. A setting may raise the reserve, never lower it past this. */
 export const OMLX_MIN_AVAILABLE_BYTES = OMLX_RESERVE_FLOOR_BYTES;
@@ -46,6 +49,12 @@ export class OmlxError extends Error {
 export interface OmlxTarget { readonly url: string; readonly model: string; readonly contextTokens: number;
     readonly imageLimits?: Readonly<import("./omlxImages.js").OmlxImageLimits>; readonly settingsSha256?: string }
 const credentials = new WeakMap<OmlxTarget, string>();
+/** The model IDs the server advertised when the target was detected (absent for a hand-built target). */
+const advertisedModels = new WeakMap<OmlxTarget, ReadonlySet<string>>();
+/** Whether the server advertised this model when the target was detected; undefined when that list is unknown. */
+export function omlxAdvertises(target: OmlxTarget, model: string): boolean | undefined {
+    return advertisedModels.get(target)?.has(model);
+}
 type NativeBinding = { jobId: string; operationId: string };
 const nativeIdProtocols = new WeakSet<OmlxTarget>();
 const nativeIdBindings = new WeakMap<OmlxTarget, Map<string, NativeBinding>>();
@@ -65,7 +74,10 @@ export function createOmlxTarget(url: string, model: string, contextTokens: numb
 export function omlxModelTarget(target: OmlxTarget, model: string): OmlxTarget {
     const apiKey = credentials.get(target);
     if (apiKey === undefined) throw new OmlxError("omlx_auth_unavailable");
-    return createOmlxTarget(target.url, model, target.contextTokens, apiKey);
+    const derived = createOmlxTarget(target.url, model, target.contextTokens, apiKey);
+    const advertised = advertisedModels.get(target);
+    if (advertised) advertisedModels.set(derived, advertised);
+    return derived;
 }
 export interface OmlxRequest {
     messages: readonly { role: string; content: string; images?: readonly string[] }[];
@@ -74,19 +86,31 @@ export interface OmlxRequest {
     /** false: ask the provider not to keep this request's prompt cache (a
      *  classifier request is unique and never reused). */
     cacheStore?: boolean;
+    /** Called once, when the first token of the answer arrives. Never sent to the provider. */
+    onFirstToken?: () => void;
+    /** The owned execute admission window of this read (default: OMLX_ADMISSION_WINDOW_MS). Never sent to the provider. */
+    admissionMs?: number;
 }
 export type LocalGeneration = { ok: true; text: string; thinking?: string; doneReason?: string; promptTokens?: number; completionTokens?: number }
     | { ok: false; reason: string;
         /** Set by guardedOmlxGenerate: false when it returned before the runtime's
          *  generate was invoked, or when the provider proved nothing started. */
-        generationStarted?: boolean };
+        generationStarted?: boolean;
+        /** The provider was busy because an earlier job's stop was never proved. */
+        quarantined?: boolean;
+        /** The owned job did not start: the call's time was already spent. */
+        budgetExhausted?: boolean };
 /** Optional controls of one reclaim or guarded generation. */
 export interface OmlxReclaimOptions {
     /** Free memory required before generation; never below the floor. */
     reserveBytes?: number;
     /** Report a busy victim and a missing idle-unload route as their own reasons. */
     classifyFailures?: boolean;
+    /** Report a target that is itself loading as `omlx_target_loading` (the safety classifier's reads). */
+    classifyTargetLoading?: boolean;
 }
+/** What a residency read found about one model. */
+export type OmlxModelResidency = "resident" | "loading" | "cold" | "unknown";
 export interface OmlxRuntime {
     detect: (model?: string, options?: Pick<OmlxConnectionOptions, "deadlineMs" | "signal"> & { allowManagedStartup?: boolean }) => Promise<OmlxTarget>;
     detectImage?: (model: string, deadlineMs?: number, signal?: AbortSignal) => Promise<OmlxTarget>;
@@ -95,6 +119,8 @@ export interface OmlxRuntime {
     recover?: (target: OmlxTarget) => Promise<void>;
     /** Called only before generation while the inference/device lease is held. */
     reclaim?: (target: OmlxTarget, available: () => number, signal: AbortSignal, deadlineMs: number, options?: OmlxReclaimOptions) => Promise<void>;
+    /** Whether the target's model is in memory, being loaded, or not loaded (read-only, bounded). */
+    residency?: (target: OmlxTarget, deadlineMs?: number) => Promise<OmlxModelResidency>;
     listLoaded: () => Promise<Set<string>>;
     unload: (model: string) => Promise<void>;
     generate: (target: OmlxTarget, request: OmlxRequest, signal: AbortSignal) => Promise<LocalGeneration>;
@@ -448,7 +474,9 @@ export async function detectOmlx(requestedModel?: string, options: OmlxConnectio
         if (!Array.isArray(data.data) || !data.data.some(entry => entry?.id === model)) {
             throw new OmlxError("omlx_model_not_advertised");
         }
-        return createOmlxTarget(url, model, contextTokens, apiKey);
+        const target = createOmlxTarget(url, model, contextTokens, apiKey);
+        advertisedModels.set(target, new Set(data.data.flatMap(entry => typeof entry?.id === "string" ? [entry.id] : [])));
+        return target;
     } catch (error) {
         if (error instanceof OmlxError) throw error;
         // Never relay raw server bodies, URLs, headers, or exception messages.
@@ -623,6 +651,36 @@ async function inspectionJson(url: string, apiKey: string, fetchImpl: typeof fet
     } finally { clearTimeout(timer); controller.abort(); }
 }
 
+/** The pool's model entries from /models/status, each checked for the fields a residency or reclaim
+ * decision reads. Reclaim and the residency read share this one validation. */
+function validatedPoolEntries(raw: Record<string, unknown>, key: string): any[] {
+    if (!Array.isArray(raw.models) || raw.models.length > MAX_ADVERTISED_MODELS) throw new OmlxError("omlx_inspection_models_invalid");
+    const ids = new Set<string>();
+    return raw.models.map((entry: any) => {
+        if (!entry || typeof entry.id !== "string" || !MODEL_ID_PATTERN.test(entry.id) || entry.id.includes(key)
+            || ids.has(entry.id) || typeof entry.loaded !== "boolean" || typeof entry.is_loading !== "boolean"
+            || typeof entry.pinned !== "boolean") throw new OmlxError("omlx_inspection_models_invalid");
+        ids.add(entry.id);
+        return entry;
+    });
+}
+
+/** Whether a model is in memory, being loaded, or not loaded, from the pool's own inventory. A model the
+ * inventory does not list under this exact ID (an alias), a failed or invalid read, and a read with no time
+ * left are all "unknown": callers budget unknown as not loaded. Read-only; never loads or unloads. */
+export async function inspectOmlxModelResidency(target: OmlxTarget, fetchImpl: typeof fetch = fetch,
+    deadlineMs: number = Infinity): Promise<OmlxModelResidency> {
+    const key = credentials.get(target);
+    if (!key) return "unknown";
+    const timeout = Math.min(PROBE_TIMEOUT_MS, deadlineMs - Date.now());
+    if (!(timeout > 0)) return "unknown";
+    try {
+        const entry = validatedPoolEntries(await inspectionJson(`${target.url}/models/status`, key, fetchImpl, timeout), key)
+            .find(candidate => candidate.id === target.model);
+        return !entry ? "unknown" : entry.is_loading ? "loading" : entry.loaded ? "resident" : "cold";
+    } catch { return "unknown"; }
+}
+
 /** Reclaim only idle non-target models. Metadata is a planning hint; native
  * pool admission still owns fit and activity decisions. A transport failure
  * refuses this generation; it does not prove backend teardown completed. */
@@ -646,16 +704,7 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
     };
     check();
     readAvailable();
-    const raw = await probe(`${target.url}/models/status`);
-    if (!Array.isArray(raw.models) || raw.models.length > MAX_ADVERTISED_MODELS) throw new OmlxError("omlx_inspection_models_invalid");
-    const ids = new Set<string>();
-    const models = raw.models.map((entry: any) => {
-        if (!entry || typeof entry.id !== "string" || !MODEL_ID_PATTERN.test(entry.id) || entry.id.includes(key)
-            || ids.has(entry.id) || typeof entry.loaded !== "boolean" || typeof entry.is_loading !== "boolean"
-            || typeof entry.pinned !== "boolean") throw new OmlxError("omlx_inspection_models_invalid");
-        ids.add(entry.id);
-        return entry;
-    });
+    const models = validatedPoolEntries(await probe(`${target.url}/models/status`), key);
     const requested = models.find((entry: any) => entry.id === target.model);
     // Advertised aliases may differ from canonical inventory IDs. Without an
     // exact binding, leave eviction to native pool admission and protect every
@@ -664,7 +713,7 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
         if (readAvailable() >= reserve) return;
         throw new OmlxError("omlx_memory_pressure");
     }
-    if (requested.is_loading) throw new OmlxError("omlx_memory_contention");
+    if (requested.is_loading) throw new OmlxError(options.classifyTargetLoading ? "omlx_target_loading" : "omlx_memory_contention");
     const estimate = requested.resident_estimated_size;
     // Unknown sizes remain the native pool's decision; the existing reserve
     // never shrinks and a loaded target is never selected as a victim.
@@ -985,7 +1034,7 @@ export async function hasOmlxControl(target: OmlxTarget, fetchImpl: typeof fetch
 
 export function createOmlxRuntime(resources: Pick<OmlxRuntime, "listLoaded" | "unload" | "generate"> & Pick<Partial<OmlxRuntime>, "detect" | "detectImage" | "recover">,
     ollamaUrl: string): OmlxRuntime {
-    return { ...resources, reclaim: (target, available, signal, deadlineMs, options) =>
+    return { ...resources, residency: (target, deadlineMs) => inspectOmlxModelResidency(target, fetch, deadlineMs), reclaim: (target, available, signal, deadlineMs, options) =>
         reclaimIdleOmlxMemory(target, available, signal, deadlineMs, fetch, options), detect: async (model, options) => {
         // An explicit local request also keeps its classification/resource
         // probes on loopback, even if ordinary Ollama has a remote base URL.

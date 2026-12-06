@@ -2,14 +2,13 @@
  * job whose single operation goes through the provider's control routes, so a
  * run is treated as stopped only on the provider's durable proof. */
 import { createHash } from "node:crypto";
-import { OmlxError, inferenceJobStateDirectory, omlxControlEndpoint, type LocalGeneration, type OmlxRequest, type OmlxTarget } from "./omlxProvider.js";
+import { OMLX_ADMISSION_WINDOW_MS, OmlxError, inferenceJobStateDirectory, omlxControlEndpoint, type LocalGeneration, type OmlxRequest, type OmlxTarget } from "./omlxProvider.js";
 import { recoverOwnedJob, runOwnedJob, type OwnedAction, type OwnedObservation, type OwnedProviderRequest } from "./omlxJobControl.js";
-import { assertControlRequestSize, cancelOperation, executeOperation, operationStatus, registerOperation, type ControlEndpoint } from "./omlxControl.js";
+import { CONTROL_AUTH_REFUSED, assertControlRequestSize, cancelOperation, executeOperation, operationStatus, registerOperation, type ControlEndpoint } from "./omlxControl.js";
 import { responsesInput } from "./omlxImages.js";
 
 const OWNED_DRAIN = Object.freeze({ budgetMs: 10_000, pollIntervalMs: 250 });
 const OWNED_MAX_JOB_MS = 900_000;
-const OWNED_MAX_ADMISSION_MS = 120_000;
 const OWNED_CANCEL_READ_MS = 30_000;
 const SHA256 = /^[0-9a-f]{64}$/;
 const STORE_GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -129,6 +128,7 @@ async function ownedAction(endpoint: ControlEndpoint, target: OmlxTarget, reques
     if (owned.signal.aborted || remainingMs() <= 0) throw new Error("owned_job_stopped");
     const registered = await registerOperation(endpoint, owned.jobId, owned.operationId, body, target.settingsSha256);
     if (registered.status !== 200) {
+        if (registered.errorCode === "auth") throw new OmlxError("omlx_auth_failed");
         if (registered.errorCode === "settings_changed")
             throw new OmlxError("omlx_settings_changed");
         if (request.messages.some(message => message.images?.length) && [400, 413].includes(registered.status))
@@ -152,19 +152,27 @@ async function ownedAction(endpoint: ControlEndpoint, target: OmlxTarget, reques
     };
     owned.signal.addEventListener("abort", onAbort, { once: true });
     let text = "";
+    let firstToken = false;
     let finished: Record<string, unknown> | undefined;
     let terminal: unknown;
     try {
         const remaining = Math.floor(remainingMs());
         if (owned.signal.aborted || remaining < 1) throw new Error("owned_job_stopped");
-        const admission = Math.min(OWNED_MAX_ADMISSION_MS, remaining);
+        const admission = Math.min(request.admissionMs ?? OMLX_ADMISSION_WINDOW_MS, remaining);
         for await (const { event, data } of executeOperation(endpoint, owned.jobId, owned.operationId, body, admission, stream.signal, target.settingsSha256)) {
             const d = data as Record<string, unknown> | undefined;
-            if (event === "delta" && typeof d?.text === "string") text += d.text;
+            if (event === "delta" && typeof d?.text === "string") {
+                // The first delta proves the model is loaded and the prompt is read.
+                if (!firstToken) { firstToken = true; try { request.onFirstToken?.(); } catch { /* an observer never ends a read */ } }
+                text += d.text;
+            }
             else if (event === "finished") finished = d;
             else if (event === "terminal") { terminal = data; break; }
             else if (event === "unresolved") break;
         }
+    } catch (error) {
+        if (error instanceof Error && error.message === CONTROL_AUTH_REFUSED) throw new OmlxError("omlx_auth_failed");
+        throw error;
     } finally {
         owned.signal.removeEventListener("abort", onAbort);
         clearTimeout(readLimit);
@@ -216,7 +224,7 @@ export async function ownedOmlxGenerate(target: OmlxTarget, request: OmlxRequest
     }
     const requestRemainingMs = () => (request.deadlineMs ?? Infinity) - Date.now();
     const budgetMs = Math.floor(Math.min(OWNED_MAX_JOB_MS, request.timeoutMs, requestRemainingMs()));
-    if (budgetMs <= 0) return { ok: false, reason: "timeout" };
+    if (budgetMs <= 0) return { ok: false, reason: "timeout", budgetExhausted: true };
     const cancel = coalesceOperationCancels(endpoint);
     let inputFailure: string | undefined;
     const result = await runOwnedJob({
@@ -228,7 +236,7 @@ export async function ownedOmlxGenerate(target: OmlxTarget, request: OmlxRequest
         try { return await ownedAction(endpoint, target, request, owned, () => Math.min(context.remainingMs(), requestRemainingMs()),
             options.cancelReadMs ?? OWNED_CANCEL_READ_MS, cancel); }
         catch (error) {
-            if ((error instanceof OmlxError && ["omlx_image_invalid", "omlx_image_too_large", "omlx_settings_changed"].includes(error.reason))
+            if ((error instanceof OmlxError && ["omlx_image_invalid", "omlx_image_too_large", "omlx_settings_changed", "omlx_auth_failed"].includes(error.reason))
                 || (error instanceof Error && error.message === "omlx_settings_changed"))
                 inputFailure = error instanceof OmlxError ? error.reason : "omlx_settings_changed";
             throw error;
@@ -237,7 +245,7 @@ export async function ownedOmlxGenerate(target: OmlxTarget, request: OmlxRequest
     const quarantined = await (result.settled ?? Promise.resolve(result.quarantined));
     if (requestRemainingMs() <= 0 && !quarantined) return { ok: false, reason: "timeout" };
     if (result.status === "success" && result.value) return result.value;
-    if (result.status === "provider_busy") return { ok: false, reason: "omlx_provider_busy" };
+    if (result.status === "provider_busy") return { ok: false, reason: "omlx_provider_busy", ...(result.quarantined ? { quarantined: true } : {}) };
     if (quarantined) return { ok: false, reason: "omlx_stop_unproved" };
     if (inputFailure && result.status !== "deadline" && result.status !== "cancelled") return { ok: false, reason: inputFailure };
     return { ok: false, reason: result.status === "deadline" || result.status === "cancelled" ? "timeout" : "omlx_control_error" };

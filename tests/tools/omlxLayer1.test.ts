@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { callLayer1, LAYER1_PROMPT, layer1ClassifierContent } from "../../src/utils/layer1.js";
-import { classifyOmlxBoundary, OMLX_LAYER1_TIMEOUT_MS, omlxLayer1Fetch } from "../../src/utils/omlxLayer1.js";
+import { classifyOmlxBoundary, OMLX_LAYER1_TIMEOUT_MS, omlxLayer1Fetch, omlxLayer1Options } from "../../src/utils/omlxLayer1.js";
+import type { OmlxClassifierObservation } from "../../src/utils/omlxClassifierReasons.js";
 import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
 
 // The safety classifier is the installer catalogue choice that the test setup saves.
@@ -33,6 +34,8 @@ describe("standalone oMLX boundary ownership", () => {
         const target = createOmlxTarget("http://127.0.0.1:8000/v1", OMLX_LAYER1_MODEL, 65536, randomUUID());
         const provider: OmlxRuntime = {
             detect: vi.fn(async () => target), acquire: vi.fn(async () => release), recover: vi.fn(async () => undefined),
+            // The classifier is in memory, so only the minimum read time has to remain.
+            residency: vi.fn(async () => "resident" as const),
             listLoaded: vi.fn(async () => new Set<string>()), unload: vi.fn(async () => undefined),
             generate: vi.fn(async () => ({ ok: true as const, text: "OBVIOUS_NOT_RESERVED", doneReason: "stop" })),
         };
@@ -49,7 +52,8 @@ describe("standalone oMLX boundary ownership", () => {
     it("does not release ownership while timed-out classifier work remains unsettled", async () => {
         vi.useFakeTimers();
         const f = runtime();
-        const budget = 1_000;
+        // The least time worth starting a read with (10 s) plus a little.
+        const budget = 12_000;
         let settle!: (result: LocalGeneration) => void;
         const generation = new Promise<LocalGeneration>(resolve => { settle = resolve; });
         const generate = vi.mocked(f.provider.generate).mockReturnValue(generation);
@@ -129,10 +133,21 @@ describe("Layer 1 on explicit oMLX: callLayer1 through the owned-path adapter", 
         expect(await callLayer1(PROMPT, OLLAMA, OMLX_LAYER1_MODEL, fetchImpl, undefined, { strictErrors: true })).toBe("OBVIOUS_RESERVED");
     });
 
-    it("turns a failed generation into ERROR after callLayer1's one retry", async () => {
+    it("turns a failed generation into ERROR with exactly one read, and keeps the reason", async () => {
+        const observation: OmlxClassifierObservation = {};
+        const requests: OmlxRequest[] = [];
+        const fetchImpl = omlxLayer1Fetch(async request => { requests.push(request); return { ok: false, reason: "omlx_provider_busy" }; },
+            undefined, undefined, { observation, loadAllowanceMs: 0 });
+        expect(await callLayer1(PROMPT, OLLAMA, OMLX_LAYER1_MODEL, fetchImpl, undefined, omlxLayer1Options())).toBe("ERROR");
+        expect(requests).toHaveLength(1);
+        expect(observation.failure).toEqual({ reason: "omlx_classifier_not_admitted", raw: "omlx_provider_busy" });
+    });
+    it("keeps callLayer1's one retry for a bare adapter and for image reads", async () => {
         const { requests, fetchImpl } = recording(() => ({ ok: false, reason: "omlx_provider_busy" }));
         expect(await callLayer1(PROMPT, OLLAMA, OMLX_LAYER1_MODEL, fetchImpl, undefined, { strictErrors: true })).toBe("ERROR");
         expect(requests).toHaveLength(2);
+        expect(omlxLayer1Options(false)).toMatchObject({ retryOnError: false });
+        expect(omlxLayer1Options(true)).not.toHaveProperty("retryOnError");
     });
 
     // callLayer1 gives its first attempt 1.5 s. The adapter does not forward

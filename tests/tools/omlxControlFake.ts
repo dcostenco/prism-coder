@@ -8,6 +8,16 @@ export interface FakeOptions {
     onRegister?: () => void;
     status?: (ids: Ids) => { status: number; body?: unknown };
     cancel?: (ids: Ids) => { status: number; body?: unknown };
+    /** `/v1/models`: the advertised model IDs (default none). */
+    advertised?: string[];
+    /** `/v1/models/status`: the pool entries, read at each request. */
+    pool?: () => Array<Record<string, unknown>>;
+    /** `/v1/models/{id}/unload-idle`: the answer (default: unloaded). */
+    unloadIdle?: (id: string) => { status: number; body?: unknown };
+    /** The status code answered to a registration or execute for a given operation (auth and transport scenarios). */
+    execute?: (ids: Ids) => { status: number; body?: unknown } | undefined;
+    /** Throw from `/models/status` or the control fetch (a transport failure). */
+    failFetch?: (path: string, method: string) => boolean;
 }
 
 export const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -63,6 +73,15 @@ export function fakeControl(options: FakeOptions = {}) {
         const method = init?.method ?? "GET";
         const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
         calls.push({ method, path: url.pathname, body });
+        if (options.failFetch?.(url.pathname, method)) throw new TypeError("fetch failed");
+        if (url.pathname === "/v1/models") return json(200, { data: (options.advertised ?? []).map(id => ({ id })) });
+        if (url.pathname === "/v1/models/status") return json(200, { models: options.pool?.() ?? [] });
+        const unload = url.pathname.match(/^\/v1\/models\/([^/]+)\/unload-idle$/);
+        if (unload) {
+            const id = decodeURIComponent(unload[1]);
+            const reply = options.unloadIdle?.(id) ?? { status: 200, body: { status: "ok", model_id: id } };
+            return json(reply.status, reply.body);
+        }
         const match = url.pathname.match(/^\/prism-control\/v1\/jobs\/([^/]+)\/operations\/([^/]+)(\/[a-z]+)?$/);
         if (!match) return json(404);
         const operationId = decodeURIComponent(match[2]);
@@ -83,6 +102,8 @@ export function fakeControl(options: FakeOptions = {}) {
             return json(reply.status, reply.body);
         }
         if (match[3] === "/execute") {
+            const refusal = options.execute?.(ids);
+            if (refusal) return json(refusal.status, refusal.body);
             const script = (options.script ?? completes())(ids, { cancelled });
             const encoder = new TextEncoder();
             const stream = new ReadableStream<Uint8Array>({

@@ -23,6 +23,7 @@ const TUNING_LABELS: Record<typeof LOCAL_CODING_TUNING_FIELDS[number], { label: 
     primaryRetryCount: { label: "Retries of the saved model", unit: "", help: "How many times the saved model is retried (0 turns the retry off)." },
     minRemainingBudgetMs: { label: "Least time left to try a fallback", unit: "ms", help: "A fallback is tried only if at least this much of the request time is left." },
     classifierReadTimeoutMs: { label: "Safety model read timeout", unit: "ms", help: "The longest one safety-model read may take. It never changes Ollama." },
+    classifierLoadTimeoutMs: { label: "Safety model load allowance (oMLX only)", unit: "ms", help: "Extra time added to a safety-model read while that model is not yet in memory. 0 adds none. With the read timeout it may not exceed 15 minutes." },
     reserveBytes: { label: "Memory reserve", unit: "GiB", help: "Free memory required before a model starts. It can be raised, never lowered below the floor." },
 };
 
