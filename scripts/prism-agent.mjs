@@ -150,7 +150,7 @@ if (IS_MAIN) {
     args.splice(ceilingIdx, 2);
   }
 
-  // --output <file>  (or -o <file>)
+  // --output <new-file> (or -o <new-file>)
   const outIdx = args.findIndex((a) => a === "--output" || a === "-o");
   if (outIdx !== -1) {
     outputFile = resolve(args[outIdx + 1]);
@@ -159,7 +159,7 @@ if (IS_MAIN) {
 
   prompt = args.join(" ").trim();
   if (!prompt) {
-    console.error("Usage: node scripts/prism-agent.mjs [--ceiling 9b] [-o output.py] \"your question\"");
+    console.error("Usage: node scripts/prism-agent.mjs [--ceiling 9b] [-o new-output.py] \"your question\"");
     process.exit(1);
   }
 }
@@ -694,6 +694,18 @@ async function runAgent(userPrompt, runtime) {
 }
 
 // ── main ──────────────────────────────────────────────────────────────────────
+export function writeAgentOutput(path, answer) {
+  // Model output is untrusted text. Exclusive creation preserves existing files
+  // and refuses an existing symlink at the destination.
+  try {
+    writeFileSync(path, answer, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  } catch (error) {
+    // The user can still recover the answer without rerunning inference.
+    console.log("\n" + answer);
+    throw error;
+  }
+}
+
 if (IS_MAIN) {
   try {
     if (!Number.isSafeInteger(MAX_ROUNDS) || MAX_ROUNDS <= 0) throw new Error("Invalid PRISM_MAX_ROUNDS.");
@@ -701,7 +713,7 @@ if (IS_MAIN) {
     const runtime = await resolveAgentRuntime(ceiling, process.env.PRISM_MODEL);
     const answer = await runAgent(prompt, runtime);
     if (outputFile) {
-      writeFileSync(outputFile, answer, "utf8");
+      writeAgentOutput(outputFile, answer);
       console.error(`[prism-agent] output saved → ${outputFile}`);
     } else {
       console.log("\n" + answer);

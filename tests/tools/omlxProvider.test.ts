@@ -13,10 +13,10 @@ const TARGET: OmlxTarget = createOmlxTarget("http://127.0.0.1:8000/v1", MODEL, 6
 const REQUEST: OmlxRequest = { messages: [{ role: "user", content: "Draft a helper" }], maxTokens: 256, temperature: 0, timeoutMs: 100, think: false };
 const homes: string[] = [];
 afterEach(async () => { vi.unstubAllGlobals(); await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true }))); });
-async function config() {
+async function config(apiKey = FAKE_KEY) {
     const home = await mkdtemp(join(tmpdir(), "prism-omlx-test-")); homes.push(home);
     await mkdir(join(home, ".omlx"));
-    await writeFile(join(home, ".omlx/settings.json"), JSON.stringify({ server: { host: "127.0.0.1", port: 8000 }, auth: { api_key: FAKE_KEY }, sampling: { max_context_window: 32768 } }));
+    await writeFile(join(home, ".omlx/settings.json"), JSON.stringify({ server: { host: "127.0.0.1", port: 8000 }, auth: { api_key: apiKey }, sampling: { max_context_window: 32768 } }));
     await writeFile(join(home, ".omlx/model_settings.json"), JSON.stringify({ models: { [MODEL]: { max_context_window: 65536, is_default: true } } }));
     return home;
 }
@@ -28,6 +28,20 @@ function runtime(overrides: Partial<OmlxRuntime> = {}): OmlxRuntime {
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; }
 
 describe("authenticated oMLX discovery", () => {
+    it("accepts trailing HTTP header whitespace on a configured credential", async () => {
+        const home = await config(FAKE_KEY + "\r\n");
+        const fetchImpl = fetchModels();
+        await expect(detectOmlx(MODEL, { home, env: {}, fetchImpl })).resolves.toEqual(TARGET);
+        expect(fetchImpl).toHaveBeenCalledWith(TARGET.url + "/models", expect.objectContaining({
+            headers: { Authorization: `Bearer ${FAKE_KEY}` }, redirect: "error",
+        }));
+    });
+    it("rejects a configured credential containing a control character before fetching", async () => {
+        const home = await config("fixture\nkey");
+        const fetchImpl = fetchModels();
+        await expect(detectOmlx(MODEL, { home, env: {}, fetchImpl })).rejects.toThrow("omlx_auth_unavailable");
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
     it("an event-loop-blocking resource probe cannot start generation after the absolute deadline", async () => {
         const generate = vi.fn(async () => ({ ok: true as const, text: "draft", doneReason: "stop" }));
         const blocked = runtime({ generate, listLoaded: async () => {

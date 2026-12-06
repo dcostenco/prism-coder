@@ -7,6 +7,30 @@ const text = readFileSync(new URL('../fixtures/answer-check-policy.synthetic.jso
 const policy = parseAnswerCheckPolicy(text, createHash('sha256').update(text).digest('hex'))!;
 afterEach(() => vi.unstubAllGlobals());
 describe('selected model context binding', () => {
+    it('refuses a non-loopback Ollama endpoint for local-only calls before fetching', async () => {
+        const fetcher = vi.fn(async () => new Response('{}'));
+        vi.stubGlobal('fetch', fetcher);
+        const result = await callOllamaGenerate(
+            'http://fixture.invalid', 'fixture-model', 'example', undefined, 16, 0, 1000,
+            undefined, undefined, undefined, undefined, { localOnly: true },
+        );
+        expect(result).toEqual({ ok: false, reason: 'ollama_local_endpoint_required' });
+        expect(fetcher).not.toHaveBeenCalled();
+    });
+    it('keeps local-only Ollama requests on the configured loopback endpoint without redirects', async () => {
+        const origin = 'http://127.0.0.1:11434';
+        const fetcher = vi.fn(async (url: string) => new Response(JSON.stringify(
+            url.endsWith('/api/show') ? { system: '' } : { message: { content: 'draft' }, done_reason: 'stop' },
+        )));
+        vi.stubGlobal('fetch', fetcher);
+        const result = await callOllamaGenerate(
+            origin + '/', 'fixture-model', 'example', 'system', 16, 0, 1000,
+            undefined, undefined, undefined, undefined, { localOnly: true },
+        );
+        expect(result).toMatchObject({ ok: true, text: 'draft' });
+        expect(fetcher).toHaveBeenCalledWith(origin + '/api/chat', expect.objectContaining({ redirect: 'error' }));
+        expect(fetcher.mock.calls.every(([url]) => new URL(url).origin === origin)).toBe(true);
+    });
     it('pins generation, template probes and all answer-check attempts to the admitted context', async () => {
         const requests: any[] = [];
         const fetcher = vi.fn(async (url: any, init?: RequestInit) => {
