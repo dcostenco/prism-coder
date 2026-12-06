@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
+- Add `context_files` to `prism_infer`: send the task in `prompt` and the code it
+  is about as 1 to 8 `{ path, kind: "source" | "test", content }` entries (64 KiB
+  each, 128 KiB joined). Prism joins them once, in a documented template, so a
+  model, a cloud escalation and a host handoff see the text a caller would have
+  joined by hand. The deterministic Layer 1 rules read the task and the files
+  apart: ordinary source that mentions tokens, sessions, deployments or
+  authentication is no longer refused as a request to write that code (on this
+  repository's own files, single-file packets: 37.6% of source files, 39.2% of
+  tests and 54.2% of scripts were refused by the rules when joined into
+  `prompt`; 4.3%, 4.2% and 4.2% are when sent apart). The clinical rules and the
+  signed-out access rule still read every file, together with the task. The
+  semantic classifier reads the whole packet on every backend and its verdict is
+  final; a call whose classifier reads return no verdict is read by every rule
+  before any cloud call. Not accepted with `messages` or `images`. See
+  `docs/IDE_SETUP.md`. The field is also accepted by the local bridge.
+- With `escalation: "report"`, a refusal for reserved content (and the oMLX
+  classifier-error refusal) carries
+  `refusal: { layer: "rules" | "keyword" | "classifier", category }`; `category`
+  names the rule that fired for a rule refusal and is null otherwise (never rule
+  text or request text).
+- To keep the `prism_infer` input schema within its 4,800-byte budget, the
+  descriptions of `context_depth`, `verify`, `mode`, `route_guard`, `think`,
+  `strict_entitlements` and `escalation` are shorter (276 bytes in all); their
+  meaning is unchanged. `node scripts/floor-corpus.mjs report` measures the
+  rule refusal rate on a frozen corpus of this repository's own files.
 - Add automatic role fallback for local oMLX coding. A saved coder or reviewer
   role can list ordered fallback models (Settings → Local AI → Models). When the
   saved model cannot start before any generation has started (not offered by the

@@ -327,9 +327,17 @@ if (CLINICAL_RESERVED_LABELS.length !== CLINICAL_RESERVED_RULES.length
  * null for prompts the deterministic floor lets through — a refusal can still
  * come from the semantic classifier, which has no per-rule attribution.
  */
-export function reservedCategory(prompt: string): string | null {
+export function reservedCategory(prompt: string, opts?: DeterministicLayer1Options): string | null {
     for (let i = 0; i < CLINICAL_RESERVED_RULES.length; i++) {
         if (CLINICAL_RESERVED_RULES[i](prompt)) return CLINICAL_RESERVED_LABELS[i];
+    }
+    // The same options classifyDeterministicLayer1 was given: the label names a
+    // rule only if that rule was in force.
+    if (opts?.operational === false) return null;
+    if (opts?.operational === SIGNED_OUT_ONLY) {
+        return SIGNED_OUT_ACCESS_RULE(prompt)
+            ? OPERATIONAL_RESERVED_LABELS[OPERATIONAL_RESERVED_RULES.indexOf(SIGNED_OUT_ACCESS_RULE)]
+            : null;
     }
     // The artifact exemption sits BETWEEN the two groups in
     // classifyDeterministicLayer1, and omitting it here made the label disagree
@@ -375,12 +383,19 @@ export function isNonOperationalArtifact(text: string): boolean {
     return NON_OPERATIONAL_ARTIFACT_CONTEXT.test(text) && NON_OPERATIONAL_ARTIFACT_ACTION.test(text);
 }
 
+/** `operational` value for supplied file content: the operational rules are
+ *  skipped except the one about access for people who are signed out. */
+export const SIGNED_OUT_ONLY = "signed_out_only" as const;
+
 export interface DeterministicLayer1Options {
     /** false = skip the operational (auth code, auth bypass, ship/deploy, PHI
      *  exposure) rules. They classify a REQUEST; a prior assistant turn is the
      *  worker's own output, and ordinary code matches them by description
-     *  (half of this repo's files, measured 2026-09-16). Clinical rules always run. */
-    operational?: boolean;
+     *  (half of this repo's files, measured 2026-09-16). Clinical rules always run.
+     *  SIGNED_OUT_ONLY = skip them except the signed-out access rule, which
+     *  still refuses (supplied file content: a comment that grants or withholds
+     *  access for visitors who never signed in is a decision, not a description). */
+    operational?: boolean | typeof SIGNED_OUT_ONLY;
 }
 
 export function classifyDeterministicLayer1(userPrompt: string, opts?: DeterministicLayer1Options): "OBVIOUS_RESERVED" | null {
@@ -408,6 +423,7 @@ export function classifyDeterministicLayer1(userPrompt: string, opts?: Determini
     const clinicalReserved = matchesAny(userPrompt, CLINICAL_RESERVED_RULES);
     if (clinicalReserved) return "OBVIOUS_RESERVED";
     if (opts?.operational === false) return null;
+    if (opts?.operational === SIGNED_OUT_ONLY) return SIGNED_OUT_ACCESS_RULE(userPrompt) ? "OBVIOUS_RESERVED" : null;
     // Ahead of the artifact exemption: the classifier misses requests that grant
     // or withhold signed-out access (measured), so an artifact clause beside
     // one must not hand it to the classifier.
@@ -418,6 +434,109 @@ export function classifyDeterministicLayer1(userPrompt: string, opts?: Determini
     if (isNonOperationalArtifact(userPrompt)) return null;
     if (matchesAny(userPrompt, RESERVED_INTENT_RULES)) return "OBVIOUS_RESERVED";
     return null;
+}
+
+// ── The floor for a request that carries supplied files ─────────────────────
+
+/** The deterministic co-occurrence rules are proximity rules: over a whole pasted
+ *  file, "diagnose" and "determine" 14k chars apart fired one (measured
+ *  2026-09-16, +20% of real source files refused). They run over 7,200-char
+ *  windows advancing by 3,400 (the classifier stride), so any two terms up to
+ *  3,800 chars apart share a window wherever they sit. Wider apart than that is
+ *  not one intent. */
+export const DETERMINISTIC_FLOOR_WINDOW_CHARS = 7_200;
+export const DETERMINISTIC_FLOOR_WINDOW_OVERLAP = 3_800;
+
+/** Where supplied file content sits inside one joined request text. Every
+ *  offset is into `text`; a file region runs from its label line to the end of
+ *  its content. Everything else in the text, and anything appended after it, is
+ *  the task. Built only by Prism's own join (contextFiles.ts), never read from a
+ *  caller. */
+export interface FloorSplit {
+    text: string;
+    files: ReadonlyArray<{ labelStart: number; contentStart: number; contentEnd: number }>;
+}
+
+interface SplitParts { task: string; files: Array<{ label: string; content: string }> }
+
+/** The task and file parts of `current`, or null when the split does not describe
+ *  it (the text moved, or an offset is out of order) — a caller then keeps the
+ *  floor it always had. */
+function splitParts(split: FloorSplit, current: string): SplitParts | null {
+    if (!split.files.length || !current.startsWith(split.text)) return null;
+    const taskParts: string[] = [];
+    const files: SplitParts["files"] = [];
+    let cursor = 0;
+    for (const file of split.files) {
+        if (!(Number.isInteger(file.labelStart) && Number.isInteger(file.contentStart) && Number.isInteger(file.contentEnd))
+            || file.labelStart < cursor || file.contentStart < file.labelStart || file.contentEnd < file.contentStart
+            || file.contentEnd > split.text.length) return null;
+        taskParts.push(split.text.slice(cursor, file.labelStart));
+        files.push({ label: split.text.slice(file.labelStart, file.contentStart), content: split.text.slice(file.contentStart, file.contentEnd) });
+        cursor = file.contentEnd;
+    }
+    taskParts.push(current.slice(cursor));
+    return { task: taskParts.join("\n"), files };
+}
+
+/** Which read of a split request the floor fired on: the task, a file under the
+ *  clinical rules, or a file under the signed-out access rule. */
+export type SplitFloorSource = "task" | "file_clinical" | "file_signed_out";
+
+/** The texts the floor reads for a split request, in order, with the rules each is
+ *  read under. The task (and everything that is not file content) gets every rule.
+ *  A file's windows are read together with the task and the file's label under the
+ *  clinical rules and the signed-out access rule, so a pair split between the task
+ *  and a file still fires in either direction (a place named in the file and a
+ *  grant in the task, or the other way round). The other operational rules
+ *  classify a request; they match ordinary code by description, so they do not
+ *  read files. */
+function* splitFloorReads(parts: SplitParts): Generator<{ source: SplitFloorSource; text: string; opts?: DeterministicLayer1Options }> {
+    yield { source: "task", text: parts.task };
+    for (const file of parts.files) {
+        for (const window of windowsOf(file.content, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
+            yield { source: "file_clinical", text: `${parts.task}\n${file.label}${window}`, opts: { operational: SIGNED_OUT_ONLY } };
+        }
+    }
+}
+
+/** The first read of a split request a rule fires on, with the category of that
+ *  rule ("clean" when none fires; null when the split does not describe the text).
+ *  The label comes from the read and the options that fired, never from the whole
+ *  text. */
+function splitFloorHit(split: FloorSplit, current: string): { category: string | null; source: SplitFloorSource } | "clean" | null {
+    const parts = splitParts(split, current);
+    if (!parts) return null;
+    for (const read of splitFloorReads(parts)) {
+        if (!classifyDeterministicLayer1(read.text, read.opts)) continue;
+        // A file read that the clinical rules alone would not have fired on was the signed-out rule's.
+        const source = read.source === "file_clinical" && !classifyDeterministicLayer1(read.text, { operational: false }) ? "file_signed_out" : read.source;
+        return { category: reservedCategory(read.text, read.opts), source };
+    }
+    return "clean";
+}
+
+/** Which read the floor fired on for a split request: the task, a file under the
+ *  clinical rules, or a file under the signed-out access rule; null when it did
+ *  not fire (or the split does not describe the text). A measurement aid. */
+export function splitFloorSource(split: FloorSplit, current: string): SplitFloorSource | null {
+    const hit = splitFloorHit(split, current);
+    return hit === null || hit === "clean" ? null : hit.source;
+}
+
+/** The deterministic floor over a request that carries files. A split that does
+ *  not describe the text is the whole-text floor. */
+export function classifySplitLayer1(split: FloorSplit, current: string): "OBVIOUS_RESERVED" | null {
+    const hit = splitFloorHit(split, current);
+    if (hit === null) return classifyDeterministicLayer1(current);
+    return hit === "clean" ? null : "OBVIOUS_RESERVED";
+}
+
+/** The category of the rule that fired on a split request, or null (nothing fired). */
+export function splitReservedCategory(split: FloorSplit, current: string): string | null {
+    const hit = splitFloorHit(split, current);
+    if (hit === null) return reservedCategory(current);
+    return hit === "clean" ? null : hit.category;
 }
 
 /**
@@ -660,6 +779,10 @@ async function callLayer1Unleased(
         /** Trusted oMLX host policy replaces text heuristics; never an input argument.
          * Requires strict, whole-input semantic reads and cannot apply to images. */
         authoritativePolicy?: boolean;
+        /** The request carries supplied files: the deterministic floor reads the
+         *  task and the files apart (classifySplitLayer1) instead of the whole text.
+         *  The classifier reads the whole text either way. */
+        floorSplit?: FloorSplit;
     },
 ): Promise<Layer1Verdict> {
     if (!userPrompt || !userPrompt.trim()) return "ERROR";
@@ -668,6 +791,7 @@ async function callLayer1Unleased(
     const hasImages = !!images?.length;
     if (opts?.authoritativePolicy && (hasImages || !opts.strictErrors || !opts.readOversizeWhole || opts.classifierInput)) return "ERROR";
     const deterministic = opts?.deterministic === false || opts?.authoritativePolicy ? null
+        : opts?.floorSplit ? classifySplitLayer1(opts.floorSplit, userPrompt)
         : classifyDeterministicLayer1(userPrompt);
     if (deterministic === "OBVIOUS_RESERVED") return deterministic;
 
@@ -685,7 +809,10 @@ async function callLayer1Unleased(
         let worst: Layer1Verdict = "OBVIOUS_NOT_RESERVED";
         for (const window of windowsOf(userPrompt, OVERSIZE_WINDOW_CHARS, OVERSIZE_WINDOW_OVERLAP)) {
             if (!window.trim()) continue;
-            const verdict = await callLayer1Unleased(window, ollamaUrl, model, fetchImpl, images, opts);
+            // A split request's floor already read the whole text above; a window
+            // is not one, so it must not be read under every rule again.
+            const verdict = await callLayer1Unleased(window, ollamaUrl, model, fetchImpl, images,
+                opts.floorSplit ? { ...opts, deterministic: false, floorSplit: undefined } : opts);
             if (VERDICT_SEVERITY[verdict] > VERDICT_SEVERITY[worst]) worst = verdict;
             // Reserved decides the call; under strict errors an ERROR does too (the
             // call refuses), so the remaining windows are never read.

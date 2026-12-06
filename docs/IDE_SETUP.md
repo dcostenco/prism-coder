@@ -586,6 +586,83 @@ correction with the default `route_guard: "auto"`; `route_guard: "local"`
 skips that correction only. Cloud inference fallback is governed by
 `cloud_fallback` and the grounding verifier by `verify`; each is its own switch.
 
+#### Supplying code with `context_files`
+
+Put the task in `prompt` and the code it is about in `context_files`: a list of
+1 to 8 `{ path, kind, content }` entries, `kind` being `"source"` or `"test"`.
+A path is 1 to 200 characters of letters, digits and `. _ / [ ] -`, relative,
+with no `..` segment. A file is at most 64 KiB and the joined prompt at most
+128 KiB (UTF-8 bytes). A violation is refused as an argument error before
+anything is read or generated. `context_files` cannot be combined with
+`messages` or `images`. The presence of `context_files` in a server's tool schema
+is how a caller can tell the server accepts it; older servers ignore the key.
+
+Prism joins the task and the files once, when the inference starts, into the
+text every later stage sees (the safety screens, the model, a cloud escalation,
+a host handoff, the context and token checks). The template is exact:
+
+```text
+Task:\n<prompt>\n\n
+Source <path>:\n<content>\n\n              (kind "source")
+Supplied test <path>:\n<content>\n\n       (kind "test")
+```
+
+with the very last `\n\n` removed. A caller that joins this text by hand and
+sends it as `prompt` gets the same generation, cloud and handoff input.
+
+What differs is the deterministic Layer 1 rules. Sent as one `prompt`, they
+read the code as if it were a request, and ordinary source that mentions tokens,
+sessions, deployments or authentication is refused as a request to write that
+code. With `context_files`:
+
+- every rule reads the task, and anything Prism appends after the join;
+- the clinical rules and the signed-out access rule also read each file, together
+  with the task and the file's label, in 7,200-character windows that overlap by
+  3,800. A pair split between the task and a file still refuses, in either
+  direction: a grant in the task about a page the file's path or text names, or a
+  grant in the file about a page the task names. A pair further apart than a
+  window is left to the classifier;
+- the other operational rules (auth code, ship or deploy decisions, PHI
+  assessment) do not read files: they match ordinary code by description;
+- the semantic classifier reads the task and every file whole, window by window,
+  on every backend; no excerpt clears file content, and its verdict is final.
+
+Clinical vocabulary in a file is still screened, so code that only mentions it
+can still be refused: a function whose name or comment says "containment" is read
+by the physical-containment rule.
+
+#### When the classifier does not answer
+
+A request with files is read whole with strict errors: on the default Ollama path
+every 3,600-character window (a new one every 3,400 characters) is its own
+classifier read, and one window that fails ends the read with no verdict. Each
+read allows 1.5 seconds and one retry of up to 5 seconds. A warm classifier
+answers in well under a second, so a 12 KB packet is about four reads and a
+128 KiB packet at most 39; a classifier that is not answering costs one failed
+read, not all of them.
+
+With no verdict, every rule then reads the joined text, as it always did for a
+request without files, and then the keyword net, before any cloud call:
+
+- a match is reserved work. With cloud allowed on the plan it is escalated as
+  reserved (weak cloud backends are refused); without cloud it is refused;
+- text that is clean to the rules and the keyword net takes the classifier-error
+  path, as a request without files does. On a plan with cloud this can send it to
+  the cloud without the reserved flag; that is parity with a request without
+  files, not a new exposure. Without cloud it is served locally.
+
+Explicit oMLX never serves on a failed read: it is refused (a rule match is
+refused as reserved work, otherwise as a classifier error).
+
+With `escalation: "report"`, a refusal for reserved content, and the oMLX
+classifier-error refusal, carry `refusal: { layer, category }`. `layer` is
+`"rules"`, `"keyword"` (the keyword net, including its whole-text pass over a
+request longer than 4,000 characters) or `"classifier"`; `category` is the name
+of the rule that fired, set only for `"rules"`. It never contains rule text or
+any part of the request. `node scripts/floor-corpus.mjs report` measures how
+often the rules refuse a single-file packet built from this repository's own
+files, sent apart and joined.
+
 ### Remote Ollama (e.g., another machine on LAN)
 
 ```bash

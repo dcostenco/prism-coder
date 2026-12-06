@@ -185,6 +185,7 @@ describe("the CLI", () => {
 describe("the pre-push guard runs the scan", () => {
     const GUARD_SCRIPTS = [
         "prepush-public-guard.mjs",
+        "public-guard-patterns.mjs",
         "check-no-private-content.mjs",
         "private-identifier-scan.mjs",
         "private-identifier-terms.mjs",

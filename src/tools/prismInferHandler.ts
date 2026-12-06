@@ -64,7 +64,8 @@ import {
     passesCodingQualityGate,
 } from "../utils/codingQualityPolicy.js";
 import { checkInputSafety, checkOutputSafety } from "../utils/safetyGate.js";
-import { callLayer1 as defaultCallLayer1, classifyDeterministicLayer1, keywordBackstop, windowsOf, reservedCategory, MAX_CLASSIFIER_PROMPT_LENGTH, layer1ClassifierContent, IMAGE_CONTENT_SCREEN, secondReadExclusion, type Layer1Verdict, type SecondReadExclusionPolicy, type ClassifierInputPolicy } from "../utils/layer1.js";
+import { callLayer1 as defaultCallLayer1, classifyDeterministicLayer1, keywordBackstop, windowsOf, reservedCategory, splitReservedCategory, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP, MAX_CLASSIFIER_PROMPT_LENGTH, layer1ClassifierContent, IMAGE_CONTENT_SCREEN, secondReadExclusion, type Layer1Verdict, type SecondReadExclusionPolicy, type ClassifierInputPolicy, type FloorSplit } from "../utils/layer1.js";
+import { contextFilesProblem, inferenceText, joinContextFiles, type ContextFile } from "../utils/contextFiles.js";
 import { getSecondReadPolicy, getAnswerCheckPolicy, getClassifierInputPolicy } from "../utils/inferencePolicy.js";
 import { pseudonymizeForCheck } from "../utils/pseudonymize.js";
 import { answerGroundingBytes, answerGroundingContent, parseGroundingVerdict, arithmeticSlips, arithmeticCorrection, ANSWER_GROUNDING_OUTPUT_TOKENS, ANSWER_GROUNDING_THINK, ANSWER_GROUNDING_THINK_TOKENS, ANSWER_GROUNDING_TIMEOUT_MS, ANSWER_GROUNDING_RETRY_TIMEOUT_MS, ANSWER_GROUNDING_FOLLOW_UP_TOKENS, type AnswerGroundingVerdict, type AnswerCheckPolicy } from "../utils/answerGrounding.js";
@@ -255,9 +256,7 @@ export const HISTORY_TURN_WINDOW_OVERLAP = 200;
  *  wherever they sit in the turn (a 7,000-char stride left a pair straddling
  *  the boundary in no window: round-5 review). Wider apart than that is not
  *  one intent. */
-export const DETERMINISTIC_FLOOR_WINDOW_CHARS = 7_200;
-export const DETERMINISTIC_FLOOR_WINDOW_OVERLAP = 3_800;
-export { windowsOf };
+export { windowsOf, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP };
 export function historyTurnWindows(content: string): string[] {
     return windowsOf(content, HISTORY_TURN_WINDOW_CHARS, HISTORY_TURN_WINDOW_OVERLAP);
 }
@@ -609,6 +608,13 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
             required: ["status", "served_anyway"], additionalProperties: false,
         },
         next_step: { type: "string" },
+        refusal: {
+            type: "object", properties: {
+                layer: { type: "string", enum: ["rules", "keyword", "classifier"] },
+                category: { type: ["string", "null"] },
+            },
+            required: ["layer", "category"], additionalProperties: false,
+        },
         fallback_from: {
             type: "object", properties: { model: { type: "string" }, reason: { type: "string" } },
             required: ["model", "reason"], additionalProperties: false,
@@ -770,6 +776,19 @@ export const PRISM_INFER_TOOL: Tool = {
                     required: ["role", "content"],
                 },
             },
+            context_files: {
+                type: "array",
+                description: "Code for the task: 1-8 files, 64 KiB each. Not with messages or images.",
+                items: {
+                    type: "object",
+                    properties: {
+                        path: { type: "string" },
+                        kind: { type: "string", enum: ["source", "test"] },
+                        content: { type: "string" },
+                    },
+                    required: ["path", "kind", "content"],
+                },
+            },
             system: {
                 type: "string",
                 description: "System instruction prepended to the prompt.",
@@ -816,7 +835,7 @@ export const PRISM_INFER_TOOL: Tool = {
                 type: "string",
                 enum: ["quick", "standard", "deep"],
                 description:
-                    "Project-memory depth; defaults to the dashboard setting when `project` is given.",
+                    "Project-memory depth; default: the dashboard setting.",
             },
             conversation_id: {
                 type: "string",
@@ -847,8 +866,8 @@ export const PRISM_INFER_TOOL: Tool = {
             verify: {
                 type: "boolean",
                 description:
-                    "L3 grounding; default true with evidence. A second model (default qwen3.5:4b) " +
-                    "checks the draft; NEUTRAL/CONTRADICTED claims are refused.",
+                    "L3 grounding; default true with evidence. A second model checks the draft; " +
+                    "NEUTRAL/CONTRADICTED claims are refused.",
             },
             verifier_model: {
                 type: "string",
@@ -863,9 +882,8 @@ export const PRISM_INFER_TOOL: Tool = {
                 type: "string",
                 enum: ["route", "chat", "code"],
                 description:
-                    "'route' (default): MCP tool routing, fast, no thinking. 'chat': conversation, " +
-                    "thinking on, cloud escalation on failure. 'code': code generation, thinking on, " +
-                    "larger context. chat/code prefer the 27B tier.",
+                    "'route' (default): tool routing, no thinking. 'chat' and 'code': thinking on, " +
+                    "prefer the 27B tier; chat escalates to cloud on failure, code has more context.",
                 default: "route",
             },
             allowed_tools: {
@@ -879,8 +897,8 @@ export const PRISM_INFER_TOOL: Tool = {
                 type: "string",
                 enum: ["auto", "local"],
                 description:
-                    "'auto' (default): local advertised-tool contract plus, on paid plans, the private " +
-                    "Synalux deterministic route correction. 'local': skips that correction only.",
+                    "'auto' (default): local tool contract plus, on paid plans, Synalux route " +
+                    "correction. 'local': skips only the correction.",
                 default: "auto",
             },
             allow_parallel_calls: {
@@ -891,23 +909,20 @@ export const PRISM_INFER_TOOL: Tool = {
             think: {
                 type: "boolean",
                 description:
-                    "Reasoning override. Ollama uses tier/mode defaults; oMLX preserves local configuration when omitted.",
+                    "Reasoning override; omitted: Ollama tier/mode defaults, oMLX local configuration.",
             },
             strict_entitlements: {
                 type: "boolean",
                 description:
-                    "Throw rather than apply assumed free limits when the portal was unreachable " +
-                    "(source='fallback_free'). Confirmed-free and unconfigured setups are unaffected.",
+                    "Throw instead of assuming free limits when the portal was unreachable (source='fallback_free').",
                 default: false,
             },
             escalation: {
                 type: "string",
                 enum: ["serve", "report"],
                 description:
-                    "'serve' (default): safety refusals throw, gate-failed output may be served. " +
-                    "'report': every terminal path returns a structured gate_outcome; refused results " +
-                    "come back as {status:'refused', output:''} and degraded (served gate-failed) " +
-                    "output is flagged.",
+                    "'serve' (default): refusals throw; gate-failed output may be served. 'report': a " +
+                    "gate_outcome on every terminal path; refusals return {status:'refused', output:''}; degraded output flagged.",
                 default: "serve",
             },
         },
@@ -948,6 +963,16 @@ export interface PrismInferArgs {
      *  Prism when it resolves the saved role, and pinned into a host-approved
      *  task at preparation. An explicit `local_model` never has one. */
     local_fallback_models?: string[];
+    /** Supplied code. `prompt` stays the task; Prism joins both once at the entry of
+     *  an inference (contextFiles.ts), so everything downstream sees the joined
+     *  text, and only the deterministic Layer 1 rules read the two apart. Cannot be
+     *  combined with `messages` or `images`. */
+    context_files?: ContextFile[];
+    /** Internal, never accepted from a tool caller or in an approved packet, and
+     *  absent from the public schema: where the files sit inside the joined
+     *  `prompt`. Set only by the entry join of runInfer, from `prompt` and
+     *  `context_files`, and nowhere else. */
+    floor_split?: FloorSplit;
     model_ceiling?: "27b" | "9b" | "4b" | "2b";
     /** Deterministic workload hint forwarded by session_task_route. */
     task_complexity?: number;
@@ -1053,6 +1078,8 @@ function isInferArgsShape(args: unknown): args is PrismInferArgs {
         if (a.images.some((i: unknown) => typeof i !== "string" || !i.trim())) return false;
     }
     if (a.messages !== undefined && messagesProblem(a.messages) !== null) return false;
+    // The split of a joined request is Prism's own derivation, never an argument.
+    if (Object.hasOwn(a, "floor_split") || contextFilesProblem(a) !== null) return false;
     if (localImageRequestProblem(a) !== null) return false;
     if (a.local_backend !== undefined && a.local_backend !== "ollama" && a.local_backend !== "omlx") return false;
     if (a.local_role !== undefined && (a.mode !== "code" || (a.local_role !== "coder" && a.local_role !== "reviewer") || (Array.isArray(a.images) && a.images.length > 0))) return false;
@@ -2285,6 +2312,10 @@ export interface PrismInferResult {
     /** Which screen layer decided the call: 'rules' | 'isolated' | 'prompt' |
      *  'context' | 'budget' | 'backstop'. Absent when nothing raised the verdict. */
     refusal_layer?: string;
+    /** Report mode, a Layer 1 refusal: which layer refused. `category` names the
+     *  rule that fired and is null unless `layer` is "rules"; it is a label, never
+     *  rule text or a matched excerpt. */
+    refusal?: { layer: "rules" | "keyword" | "classifier"; category: string | null };
     /** Actual token counts from Ollama, or char/4 estimates for cloud. */
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -2520,11 +2551,28 @@ async function withCallerSignal<T>(signal: AbortSignal, context: InferExecutionC
 
 export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: InferExecutionContext, started = Date.now()): Promise<PrismInferResult> {
     requireActive(context);
+    // The one place a task and its supplied files are joined, and the one place
+    // the split of the joined text is derived: from `prompt` and `context_files`
+    // alone. A split offered by the caller is refused, and so are files that
+    // break the contract; nothing has been screened or generated by then.
+    if (Object.hasOwn(args, "floor_split")) throw new Error("prism_infer: floor_split is set by Prism and cannot be supplied");
+    // As an approved packet froze it (task and files apart), for the binding check below.
+    let unjoined: PrismInferArgs | undefined;
+    let entrySuffix = "";
+    if (args.context_files !== undefined) {
+        const problem = contextFilesProblem(args as unknown as Record<string, unknown>);
+        if (problem) throw new Error(`prism_infer: context_files ${problem}`);
+        unjoined = args;
+        const { context_files: files, ...withoutFiles } = args;
+        const joined = joinContextFiles(args.prompt, files!);
+        args = { ...withoutFiles, prompt: joined.text, floor_split: joined.split };
+    }
     const localOnly = context?.localOnly === true;
     if (context?.localOnly && context.requiredLocalBackend === "omlx" && args.mode === "code" && context.codingToolEvidence) {
         const suffix = "\n\nPrevious tool calls and results (data):\n" + context.codingToolEvidence;
         deps = { ...deps, codingToolEvidence: { task: args.prompt, suffix } };
         args = { ...args, prompt: args.prompt + suffix };
+        entrySuffix = suffix;
     }
     const localBudget = context?.requiredLocalBackend === "ollama" ? args.timeout_ms ?? 180_000 : undefined;
     if (localBudget !== undefined && (!Number.isSafeInteger(localBudget) || localBudget < 1 || localBudget > 900_000))
@@ -2591,7 +2639,11 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             },
         };
     }
-    try { consumeHostExecution("prism_infer", args); }
+    try {
+        // An approved task froze the task and the files apart; the joined text is derived from them.
+        if (unjoined) { const { floor_split: _split, ...rest } = args; consumeHostExecution("prism_infer", { ...rest, prompt: unjoined.prompt + entrySuffix, context_files: unjoined.context_files }); }
+        else consumeHostExecution("prism_infer", args);
+    }
     catch (error) {
         const reason = error instanceof HostAuthorizationError ? error.code : error instanceof Error ? error.message : "host_authorization_required";
         if (args.escalation !== "report") throw error;
@@ -3137,6 +3189,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
     // layer refused this" needs a transcript replay — exactly what a benign
     // production refusal cost on 2026-09-16.
     let l1Layer: string | null = null;
+    // False under a trusted authoritative classifier policy, where callLayer1 runs no deterministic floor.
+    let floorMayRefuse = true;
     const ledgerMeta = () => ({ history_turns: args.messages?.length ?? 0, refusal_layer: l1Layer ?? undefined, layer1_second_read: entMeta.layer1_second_read });
     // Every stage that returned UNCERTAIN, not only the first to raise: the
     // 9b second read may overturn a hedge only when every hedge came from a
@@ -3152,7 +3206,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         if (next === "ERROR") erredBy.add(source);
         return merged;
     };
-    const refusedResult = (reason: string): PrismInferResult => ({
+    const refusedResult = (reason: string, refusal?: PrismInferResult["refusal"]): PrismInferResult => ({
         output: "",
         backend: "refused",
         model_picked: null,
@@ -3163,7 +3217,23 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         ...entMeta,
         gate_outcome: { status: "refused", reason, served_anyway: false },
         refusal_layer: l1Layer ?? undefined,
+        ...(refusal ? { refusal } : {}),
     });
+    /** Which layer refused a reserved request, for a report-mode result. The
+     *  category is the label of a rule that fired, so it is set only when the
+     *  rules were the layer; a classifier or keyword refusal carries none. */
+    const reservedRefusal = (category: string | null): NonNullable<PrismInferResult["refusal"]> => {
+        if (l1Layer === "keyword" || l1Layer === "backstop") return { layer: "keyword", category: null };
+        if (l1Layer === "rules") return { layer: "rules", category };
+        if (l1Layer === "prompt" && floorMayRefuse) {
+            // A read of the prompt is the classifier's unless the floor inside callLayer1 refused first. With
+            // history that read runs with the rules off (they ran per turn), but its oversize keyword net is on.
+            if (!args.messages?.length && category !== null) return { layer: "rules", category };
+            if (args.prompt.length > MAX_CLASSIFIER_PROMPT_LENGTH && keywordBackstop(args.prompt) === "OBVIOUS_RESERVED") return { layer: "keyword", category: null };
+        }
+        return { layer: "classifier", category: null };
+    };
+    const classifierRefusal: NonNullable<PrismInferResult["refusal"]> = { layer: "classifier", category: null };
     /** A local answer to a conversation that the answer check rejected
      *  (answer_ungrounded) or that was not checked (answer_unverified), with no
      *  cloud answer instead: withheld, never served as answer text. A warning in
@@ -3261,7 +3331,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // guard before using its output in verification or returning it.
         if (reservedCategory(screenedText(args)) && /^(ollama-|openrouter-)/.test(cloud.backend ?? "")) {
             attempts.push({ tier: "synalux", reason: `reserved_weak_backend:${cloud.backend}` });
-            if (wantReport) return refusedResult("layer1_reserved");
+            if (wantReport) return refusedResult("layer1_reserved", { layer: "rules", category: reservedCategory(screenedText(args)) });
             throw new Error("prism_infer: layer1_reserved");
         }
         return applyVerification(cloud.output, gatedArgs, deps, { backend: cloud.backend ?? "synalux", model_picked: null,
@@ -3606,6 +3676,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             }
         }
         const authoritativePolicy = omlxL1Opts?.authoritativePolicy === true;
+        floorMayRefuse = !authoritativePolicy;
         // 4th arg is fetchImpl (default), 5th is the images the classifier must see.
         // Single turn: one call, unchanged. With history, three layers: the
         // deterministic floor per turn, every turn read alone (every verdict
@@ -3617,10 +3688,21 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         const classifierInput = authoritativePolicy || classifierAbsent ? null
             : await (deps.classifierInputPolicy ?? (() => getClassifierInputPolicy({ deadlineMs: CLASSIFIER_INPUT_LOAD_MS })))().catch(() => null);
         let l1: Layer1Verdict;
+        let noVerdictCategory: string | null = null;
+        // The category of the first history or prompt window the rules fired on (null: none fired, or none named).
+        let historyFloorCategory: string | null = null;
         if (classifierAbsent) {
             // Verified absence takes the deterministic backstop path without a
             // request to a missing classifier.
             l1 = "ERROR";
+        } else if (args.floor_split && !args.messages?.length) {
+            // A request that carries files, joined once at entry. The classifier reads
+            // the whole text window by window on every backend (no excerpt clears file
+            // content) and its input is never thinned by the account's policy; only the
+            // deterministic rules read the task and the files apart (callLayer1).
+            l1 = await l1fn(args.prompt, deps.ollamaUrl, l1Model, undefined, resolvedImages,
+                { ...omlxL1Opts, floorSplit: args.floor_split, readOversizeWhole: true, strictErrors: true });
+            if (l1 !== "OBVIOUS_NOT_RESERVED") l1Layer = "prompt";
         } else if (!args.messages?.length) {
             // Single turn: one call; the classifier-input policy is passed when there is one.
             l1 = classifierInput && !authoritativePolicy
@@ -3653,7 +3735,9 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 // of chars away from a trigger is not the same clause.
                 for (const slice of windowsOf(turn.content, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
                     const det = classifyDeterministicLayer1(slice, { operational: isUser });
-                    if (det) l1 = raise(l1, det, "rules");
+                    // The label comes from the window that fired, under that window's options: the flattened
+                    // conversation (assistant turns included) would name a rule no request turn tripped.
+                    if (det) { historyFloorCategory ??= reservedCategory(slice, { operational: isUser }); l1 = raise(l1, det, "rules"); }
                 }
             }
             // 2. Semantic floor, per TURN in isolation; every verdict read
@@ -3694,7 +3778,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             if (!authoritativePolicy) {
                 for (const slice of windowsOf(args.prompt, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
                     const promptDet = classifyDeterministicLayer1(slice);
-                    if (promptDet) l1 = raise(l1, promptDet, "rules");
+                    if (promptDet) { historyFloorCategory ??= reservedCategory(slice); l1 = raise(l1, promptDet, "rules"); }
                 }
             }
             // The classifier entry point's own whole-prompt deterministic pass
@@ -3793,16 +3877,35 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 }
             }
         }
+        // A call that carries files and ends without a verdict (a classifier read
+        // failed, or none was possible) is read by every rule over the joined text,
+        // as a request without files always was, BEFORE any cloud call: a match takes
+        // the reserved path (cloud only as reserved, weak backends refused). Only
+        // rule-clean, keyword-clean text goes on to the classifier-error path. This is
+        // parity with a request without files, not a stricter rule.
+        if (args.floor_split && l1 === "ERROR" && !authoritativePolicy) {
+            if (classifyDeterministicLayer1(args.prompt) === "OBVIOUS_RESERVED") {
+                l1 = raise(l1, "OBVIOUS_RESERVED", "rules");
+                noVerdictCategory = reservedCategory(args.prompt);
+                attempts.push({ tier: "layer1", reason: "layer1_no_verdict_rules" });
+            } else if (keywordBackstop(args.prompt) === "OBVIOUS_RESERVED") {
+                l1 = raise(l1, "OBVIOUS_RESERVED", "keyword");
+                attempts.push({ tier: "layer1", reason: "layer1_no_verdict_keyword" });
+            }
+        }
         // Null when the deterministic floor did not fire — the verdict then came
         // from the semantic classifier, which has no per-rule attribution.
-        const reservedCat = authoritativePolicy ? null : reservedCategory(screenedText(args));
+        const reservedCat = authoritativePolicy ? null
+            : args.floor_split ? (noVerdictCategory ?? splitReservedCategory(args.floor_split, args.prompt))
+            : args.messages?.length && l1Layer === "rules" ? historyFloorCategory
+            : reservedCategory(screenedText(args));
         if (image) {
             imageScreened = l1 === "OBVIOUS_NOT_RESERVED" && imageClassifierFailure === undefined;
             if (!imageScreened) {
                 const reason = imageClassifierFailure ? ["omlx_image_invalid", "omlx_image_too_large"].includes(imageClassifierFailure)
                     ? imageClassifierFailure : "layer1_error" : l1 === "ERROR" ? "layer1_error" : "layer1_reserved";
                 attempts.push({ tier: "layer1", reason });
-                if (wantReport) return refusedResult(reason);
+                if (wantReport) return refusedResult(reason, reason === "layer1_reserved" ? reservedRefusal(reservedCat) : reason === "layer1_error" ? classifierRefusal : undefined);
                 throw makeReservedRefusal(l1, attempts, reservedCat, false, ledgerMeta());
             }
         }
@@ -3840,7 +3943,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             // invention, on a path that only runs for reserved content.
             if (allowCloud && (resolvedImages?.length ?? 0) > 0) {
                 attempts.push({ tier: "synalux", reason: "reserved_escalation_refused_images_stay_local" });
-                if (wantReport) return refusedResult("layer1_reserved");
+                if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
                 throw makeReservedRefusal(l1, attempts, reservedCat, true, ledgerMeta());
             }
             if (allowCloud) {
@@ -3855,7 +3958,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     const weakBackend = /^(ollama-|openrouter-)/.test(cloud.backend ?? "");
                     if (weakBackend) {
                         attempts.push({ tier: "synalux", reason: `reserved_weak_backend:${cloud.backend}` });
-                        if (wantReport) return refusedResult("layer1_reserved");
+                        if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
                         throw makeReservedRefusal(l1, attempts, reservedCat, true, ledgerMeta());
                     }
                     return await applyVerification(cloud.output, gatedArgs, deps, {
@@ -3872,7 +3975,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 }
                 attempts.push({ tier: "synalux", reason: cloud.reason ?? "unknown" });
             }
-            if (wantReport) return refusedResult("layer1_reserved");
+            if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
             throw makeReservedRefusal(l1, attempts, reservedCat, allowCloud, ledgerMeta());
         }
         if (l1 === "UNCERTAIN_LENGTH") {
@@ -3902,7 +4005,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             // looked at the picture.
             if ((resolvedImages?.length ?? 0) > 0) {
                 attempts.push({ tier: "synalux", reason: "error_escalation_refused_images_stay_local" });
-                if (wantReport) return refusedResult("layer1_error");
+                if (wantReport) return refusedResult("layer1_error", classifierRefusal);
                 throw makeReservedRefusal(l1, attempts, null, false, ledgerMeta());
             }
             if (allowCloud) {
@@ -3928,7 +4031,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             attempts.push({ tier: "keyword_backstop", reason: `backstop_${backstop.toLowerCase()}` });
             if (backstop === "OBVIOUS_RESERVED") {
                 l1Layer = "backstop";   // the regex net refused, whatever raised the verdict before it
-                if (wantReport) return refusedResult("keyword_backstop_reserved");
+                if (wantReport) return refusedResult("keyword_backstop_reserved", { layer: "keyword", category: null });
                 // Serve-mode backstop refusal previously wrote NO ledger row —
                 // ledger it like every other refusal (no prompt content persisted).
                 appendInferMetric({
@@ -3948,7 +4051,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // there is no cloud to escalate to. Ordinary callers keep their policy.
         if (omlxTarget && l1 === "ERROR") {
             attempts.push({ tier: "omlx", reason: "omlx_classifier_error" });
-            if (wantReport) return refusedResult("omlx_classifier_error");
+            if (wantReport) return refusedResult("omlx_classifier_error", classifierRefusal);
             throw new Error("prism_infer: omlx_classifier_error; explicit oMLX does not serve on the keyword backstop alone");
         }
         if (requireConfirmedExhaustion && !classifierAbsent && l1 !== "OBVIOUS_NOT_RESERVED") {
@@ -5142,7 +5245,7 @@ export function inferResponseHeader(
 const STRUCTURED_INFER_FIELDS = [
     "selection", "host_handoff", "fallback_from", "fallback_attempts",
     "output", "backend", "model_picked", "ram_free_mb", "latency_ms", "used_cloud",
-    "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer", "context_budget",
+    "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer", "refusal", "context_budget",
     "prompt_tokens", "completion_tokens", "quality_gate_failed", "entitlements_source", "output_origin",
 ] as const satisfies readonly (keyof PrismInferResult)[];
 
@@ -5183,11 +5286,16 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
         const raw = typeof args === "object" && args !== null ? (args as Record<string, unknown>) : {};
         const mp = raw.messages !== undefined ? messagesProblem(raw.messages) : null;
         const longPrompt = Array.isArray(raw.messages) && raw.messages.length > 0 && typeof raw.prompt === "string" && raw.prompt.length > MULTI_TURN_PROMPT_MAX_CHARS;
+        const cp = contextFilesProblem(raw);
         throw new Error(mp
             ? `Invalid arguments for prism_infer: messages ${mp}`
-            : longPrompt
-                ? `Invalid arguments for prism_infer: with messages, prompt is capped at ${MULTI_TURN_PROMPT_MAX_CHARS} chars (got ${(raw.prompt as string).length})`
-                : "Invalid arguments for prism_infer (need {prompt: string})");
+            : cp
+                ? `Invalid arguments for prism_infer: context_files ${cp}`
+                : Object.hasOwn(raw, "floor_split")
+                    ? "Invalid arguments for prism_infer: floor_split is set by Prism and cannot be supplied"
+                    : longPrompt
+                        ? `Invalid arguments for prism_infer: with messages, prompt is capped at ${MULTI_TURN_PROMPT_MAX_CHARS} chars (got ${(raw.prompt as string).length})`
+                        : "Invalid arguments for prism_infer (need {prompt: string})");
     }
     // The session this inference starts under, captured before any preparation: its telemetry at the end goes to
     // that session only, never to one that replaced it meanwhile.
@@ -5203,7 +5311,7 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
         const request = required ? snapshotHostTask(requested) : requested;
         const approved = required ? approvedHostTask("prism_infer", request) : undefined;
         const localOnly = localPolicy || approved?.metadata.localOnly === true;
-        const intercepted = [...(request.messages ?? []).filter(turn => turn.role === "user").map(turn => turn.content), request.prompt]
+        const intercepted = [...(request.messages ?? []).filter(turn => turn.role === "user").map(turn => turn.content), inferenceText(request)]
             .some(text => Boolean(checkInputSafety(text)));
         if (localOnly && !intercepted && request.images?.some(isImagePath)) {
             throw new Error("prism_infer: local_inline_image_required");
@@ -5266,7 +5374,7 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
         // mode lives on args, not the result — pass it explicitly or the
         // ledger's mode column is silently NULL forever.
         if (result.backend !== "host_handoff_required")
-            recordInference({ ...result, prompt_text: request.prompt, mode: prepared.args.mode ?? "route" });
+            recordInference({ ...result, prompt_text: inferenceText(request), mode: prepared.args.mode ?? "route" });
 
         // Best-effort session telemetry — records that inference ran for this
         // conversation. Never affects routing or safety decisions.

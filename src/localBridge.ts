@@ -10,7 +10,7 @@ const MAX_INPUT_BYTES = 256 * 1024;
 const READ_TIMEOUT_MS = 5_000;
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_TIMEOUT_MS = 900_000;
-const REQUEST_FIELDS = ["prompt", "system", "messages", "local_role", "local_model", "max_tokens", "timeout_ms", "think", "temperature"];
+const REQUEST_FIELDS = ["prompt", "system", "messages", "context_files", "local_role", "local_model", "max_tokens", "timeout_ms", "think", "temperature"];
 interface BridgeDependencies {
     snapshot: typeof localAiSnapshot;
     infer: (args: PrismInferArgs, context: InferExecutionContext) => ReturnType<typeof prismInferHandler>;
