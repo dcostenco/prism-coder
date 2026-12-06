@@ -314,6 +314,7 @@ export class SynaluxStorage extends SupabaseStorage {
       try {
         res = await fetch(url, {
           method: "POST",
+          redirect: "error",
           headers: {
             "Authorization": `Bearer ${this.refreshToken}`,
             "X-Prism-Client": "prism-mcp-thin-client",
@@ -368,6 +369,8 @@ export class SynaluxStorage extends SupabaseStorage {
       try {
         return await fetch(url, {
           method: "POST",
+          // A redirect must never forward the request body to another endpoint.
+          redirect: "error",
           headers: {
             "Content-Type": "application/json",
             "Authorization": `Bearer ${jwt}`,

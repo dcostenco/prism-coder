@@ -1777,6 +1777,10 @@ export async function callOllamaGenerate(
     contextTokens?: number,
     execution?: { deadlineMs?: number; signal?: AbortSignal; requireCompleteResponse?: boolean; localOnly?: boolean },
 ): Promise<{ ok: true; text: string; doneReason?: string; promptTokens?: number; completionTokens?: number } | { ok: false; reason: string }> {
+    if (execution?.localOnly) {
+        try { url = loopbackUrl(url, ""); }
+        catch { return { ok: false, reason: "ollama_local_endpoint_required" }; }
+    }
     try {
         const requestFetch = execution && (execution.deadlineMs !== undefined || execution.signal || execution.localOnly) ? (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
             execution.signal?.throwIfAborted();

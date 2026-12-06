@@ -116,6 +116,7 @@ describe("SynaluxStorage — JWT exchange + caching", () => {
       decisions: [],
       keywords: ["graph", "embeddings"],
     });
+    expect(fetchMock.mock.calls.map(([, options]) => options.redirect)).toEqual(["error", "error"]);
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const exchangeCall = fetchMock.mock.calls[0];
@@ -181,6 +182,7 @@ describe("SynaluxStorage — JWT exchange + caching", () => {
 
     expect(result).toBeDefined();
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls.every(([, options]) => options.redirect === "error")).toBe(true);
     const lastCall = fetchMock.mock.calls[3];
     expect((lastCall[1] as RequestInit).headers).toMatchObject({
       "Authorization": "Bearer jwt-fresh",

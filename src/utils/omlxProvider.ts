@@ -329,8 +329,12 @@ async function connection(options: OmlxConnectionOptions) {
         localJson(join(directory, "model_settings.json")),
     ]);
     const managed = directory === join(options.home ?? homedir(), ".prism-mcp", "omlx", "server");
-    const apiKey = (!managed && env.OMLX_API_KEY) || settings.auth?.api_key;
-    if (typeof apiKey !== "string" || !apiKey.trim()) throw new OmlxError("omlx_auth_unavailable");
+    const configuredKey = (!managed && env.OMLX_API_KEY) || settings.auth?.api_key;
+    // Match Fetch's trailing header whitespace normalization before validation.
+    const apiKey = typeof configuredKey === "string" ? configuredKey.replace(/[ \t\r\n]+$/, "") : "";
+    if (!apiKey.trim() || /[\x00-\x1f\x7f]/.test(apiKey)) {
+        throw new OmlxError("omlx_auth_unavailable");
+    }
     const url = loopbackUrl((!managed && env.OMLX_BASE_URL) || `http://${settings.server?.host ?? "127.0.0.1"}:${settings.server?.port ?? 8000}/v1`);
     return { settings, profiles, apiKey, url, directory, managed };
 }
