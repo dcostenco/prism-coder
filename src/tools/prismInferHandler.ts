@@ -23,8 +23,11 @@
 import { ownedOmlxGenerate, recoverOwnedOmlx, validateOmlxRequestEnvelope } from "../utils/omlxOwned.js";
 import { approvedHostTask, consumeHostExecution, HostAuthorizationError, hostTaskResponse, hostTasksRequired, prepareHostTask, snapshotHostTask } from "../utils/hostTasks.js";
 import { validateOmlxImageInput } from "../utils/omlxImages.js";
-import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxModelTarget, withInferenceResourceLease, withOllamaResourceLease, OMLX_MIN_AVAILABLE_BYTES, type OmlxRuntime, type OmlxTarget } from "../utils/omlxProvider.js";
-import { omlxLayer1Model, omlxLayer1Fetch, omlxLayer1Options } from "../utils/omlxLayer1.js";
+import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxModelTarget, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget } from "../utils/omlxProvider.js";
+import { omlxLayer1Fetch, omlxLayer1Options } from "../utils/omlxLayer1.js";
+import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
+import { fallbackCandidates, readLocalCodingFallbacks, readLocalCodingTuning, type StoredLocalCodingFallbacks, type StoredLocalCodingTuning } from "../utils/localCodingFallbacks.js";
+import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, effectiveReserveBytes, type LocalCodingTuning } from "../utils/localCodingTuning.js";
 import { createHash } from "node:crypto";
 import { type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { pickLocalModel, fmtGb, MODEL_TIERS, resolveOllamaName } from "../utils/modelPicker.js";
@@ -606,6 +609,16 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
             required: ["status", "served_anyway"], additionalProperties: false,
         },
         next_step: { type: "string" },
+        fallback_from: {
+            type: "object", properties: { model: { type: "string" }, reason: { type: "string" } },
+            required: ["model", "reason"], additionalProperties: false,
+        },
+        fallback_attempts: {
+            type: "array", items: {
+                type: "object", properties: { model: { type: "string" }, reason: { type: "string" } },
+                required: ["model", "reason"], additionalProperties: false,
+            },
+        },
     },
     required: ["output", "backend", "model_picked", "used_cloud", "ram_free_mb", "latency_ms", "attempts"],
 };
@@ -930,6 +943,11 @@ export interface PrismInferArgs {
     local_backend?: "ollama" | "omlx";
     local_model?: string;
     local_role?: LocalCodingRole;
+    /** Internal, never accepted from a tool caller and absent from the public
+     *  schema: the ordered fallback models of a saved-role oMLX request. Set by
+     *  Prism when it resolves the saved role, and pinned into a host-approved
+     *  task at preparation. An explicit `local_model` never has one. */
+    local_fallback_models?: string[];
     model_ceiling?: "27b" | "9b" | "4b" | "2b";
     /** Deterministic workload hint forwarded by session_task_route. */
     task_complexity?: number;
@@ -1010,7 +1028,21 @@ export function messagesProblem(messages: unknown): string | null {
  *  routing outcome. */
 export const MULTI_TURN_PROMPT_MAX_CHARS = ABSOLUTE_MULTI_TURN.max_chars;
 
+/** The internal fallback list is Prism's own field: a tool caller cannot supply it. */
 export function isPrismInferArgs(args: unknown): args is PrismInferArgs {
+    if (typeof args === "object" && args !== null && Object.hasOwn(args, "local_fallback_models")) return false;
+    return isInferArgsShape(args);
+}
+/** Prepared (host-approved) arguments may carry the pinned fallback list. */
+export function isPreparedInferArgs(args: unknown): args is PrismInferArgs {
+    if (typeof args !== "object" || args === null) return false;
+    const { local_fallback_models: pinned, ...rest } = args as Record<string, unknown>;
+    if (pinned !== undefined && (!Array.isArray(pinned) || pinned.length > LOCAL_CODING_FALLBACKS_STORED_MAX
+        || !pinned.every(isLocalCodingModelId) || new Set(pinned).size !== pinned.length
+        || typeof (args as Record<string, unknown>).local_model !== "string" || pinned.includes((args as { local_model: string }).local_model))) return false;
+    return isInferArgsShape(rest);
+}
+function isInferArgsShape(args: unknown): args is PrismInferArgs {
     if (typeof args !== "object" || args === null) return false;
     const a = args as Record<string, unknown>;
     if (typeof a.prompt !== "string" || !a.prompt.trim()) return false;
@@ -1075,14 +1107,28 @@ export interface PreparedInferArgs {
     fitProjectSystem?: (budgetBytes: number) => string | undefined;
 }
 
-/** An approved task names its provider/model; later settings changes cannot retarget it. */
-async function pinHostTaskSelection(args: PrismInferArgs): Promise<PrismInferArgs> {
+/** Attempt entries for a stored fallback list or tuning record that could not be used as saved. */
+const FALLBACK_NOTE_REASONS: ReadonlySet<string> = new Set(["local_coding_fallbacks_invalid", "local_coding_fallbacks_truncated", "local_coding_tuning_invalid"]);
+function fallbackWalkNotes(candidates: { invalid: boolean; truncated: boolean }, tuningInvalid: boolean): Array<{ tier: string; reason: string }> {
+    return [...(candidates.invalid ? [{ tier: "omlx", reason: "local_coding_fallbacks_invalid" }] : []),
+        ...(candidates.truncated ? [{ tier: "omlx", reason: "local_coding_fallbacks_truncated" }] : []),
+        ...(tuningInvalid ? [{ tier: "omlx", reason: "local_coding_tuning_invalid" }] : [])];
+}
+/** The notes a host-approved packet froze at preparation; anything else is ignored. */
+function approvedFallbackNotes(value: unknown): Array<{ tier: string; reason: string }> {
+    return Array.isArray(value) ? value.filter((note): note is { tier: string; reason: string } => !!note && typeof note === "object"
+        && (note as { tier?: unknown }).tier === "omlx" && FALLBACK_NOTE_REASONS.has((note as { reason?: string }).reason ?? "")) : [];
+}
+
+/** An approved task names its provider/model; later settings changes cannot retarget it.
+ *  The notes say what a stored list or tuning record looked like at preparation. */
+async function pinHostTaskSelection(args: PrismInferArgs): Promise<{ args: PrismInferArgs; notes: Array<{ tier: string; reason: string }> }> {
     if (args.images?.length) {
         const settings = await readLocalImageSettings();
         const backend = args.image_backend ?? settings.backend;
         const model = args.image_model ?? (backend ? settings.models?.[backend] : undefined);
         if (!backend || !isLocalCodingModelId(model)) throw new Error("host_task_explicit_image_selection_required");
-        return { ...args, image_backend: backend, image_model: model };
+        return { args: { ...args, image_backend: backend, image_model: model }, notes: [] };
     }
     const settings = await localCodingPreference(args.local_role ?? "coder", args.local_backend, false, args.local_model, args.mode === "code");
     if (settings.assignment?.runtime === "host" || settings.assignment?.runtime === "synalux") {
@@ -1094,7 +1140,15 @@ async function pinHostTaskSelection(args: PrismInferArgs): Promise<PrismInferArg
     const model = !args.local_model && (assigned?.runtime === "omlx" || assigned?.runtime === "ollama")
         ? assigned.model : resolveLocalCodingModel(settings, backend, args.local_role ?? "coder", args.local_model);
     if (!isLocalCodingModelId(model)) throw new Error("host_task_explicit_model_required");
-    return { ...args, local_backend: backend, local_model: model };
+    // The ordered fallback models of a saved-role oMLX task are pinned here, into
+    // the frozen packet. Any list the request carried is overwritten, never trusted.
+    const { local_fallback_models: _supplied, ...pinned } = args;
+    const savedRole = backend === "omlx" && !args.local_model;
+    const [tuning, stored] = savedRole ? await Promise.all([readLocalCodingTuning(), readLocalCodingFallbacks()]) : [];
+    const candidates = savedRole ? fallbackCandidates(stored!, args.local_role ?? "coder", model, tuning!.tuning.maxFallbacks) : undefined;
+    const fallbacks = candidates?.models ?? [];
+    return { args: { ...pinned, local_backend: backend, local_model: model, ...(fallbacks.length ? { local_fallback_models: fallbacks } : {}) },
+        notes: candidates ? fallbackWalkNotes(candidates, tuning!.invalid) : [] };
 }
 
 export type ProjectMemoryLoader = (
@@ -1776,7 +1830,7 @@ export async function callOllamaGenerate(
     history?: InferHistoryTurn[],
     contextTokens?: number,
     execution?: { deadlineMs?: number; signal?: AbortSignal; requireCompleteResponse?: boolean; localOnly?: boolean },
-): Promise<{ ok: true; text: string; doneReason?: string; promptTokens?: number; completionTokens?: number } | { ok: false; reason: string }> {
+): Promise<{ ok: true; text: string; doneReason?: string; promptTokens?: number; completionTokens?: number } | { ok: false; reason: string; generationStarted?: boolean }> {
     try {
         const requestFetch = execution && (execution.deadlineMs !== undefined || execution.signal || execution.localOnly) ? (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
             execution.signal?.throwIfAborted();
@@ -2213,6 +2267,12 @@ export interface PrismInferResult {
     multi_turn?: MultiTurnEntitlement;
     /** How many prior turns this call carried (a count, never content). */
     history_turns?: number;
+    /** A saved-role request served by a fallback model: the primary and why it
+     *  could not serve. `model_picked` is then the fallback. */
+    fallback_from?: { model: string; reason: string };
+    /** Every candidate tried for a saved-role request that had a fallback list,
+     *  in order, with the reason it was refused (before any generation started). */
+    fallback_attempts?: Array<{ model: string; reason: string }>;
     /** Numeric admission diagnostics for an oversized oMLX request. */
     context_budget?: { input_bytes: number; output_tokens: number; reserve_tokens: number; window_tokens: number };
     /** When the 4b screen hedged on a multi-turn call: what the 9b's second
@@ -2290,6 +2350,13 @@ export interface InferDeps {
     codingPreference?: typeof localCodingPreference;
     codingModel?: typeof selectUnassignedCodingModel;
     omlx?: OmlxRuntime;
+    /** Injectable reads of the fallback and tuning records, and of the safety
+     *  classifier model; each is read once per request. Production reads storage. */
+    localCodingFallbacks?: () => Promise<StoredLocalCodingFallbacks>;
+    localCodingTuning?: () => Promise<StoredLocalCodingTuning>;
+    omlxClassifierModel?: () => Promise<string>;
+    /** Internal: the tuning and notes resolved for this request's oMLX walk. */
+    omlxPlan?: { tuning: LocalCodingTuning; notes?: ReadonlyArray<{ tier: string; reason: string }> };
     freemem: () => number;
     listTags: (fetchImpl?: typeof fetch) => Promise<Set<string> | null>;
     listLoaded: (fetchImpl?: typeof fetch) => Promise<Set<string>>;
@@ -2426,6 +2493,8 @@ export interface InferExecutionContext {
     localOnly?: boolean;
     codingToolEvidence?: string;
     approvedLocalSystem?: string;
+    /** Notes frozen into an approved task's packet (set by the handler, never by a tool caller). */
+    approvedFallbackNotes?: ReadonlyArray<{ tier: string; reason: string }>;
 }
 function localInferArgs(args: PrismInferArgs): PrismInferArgs {
     return { ...args, cloud_fallback: false, route_guard: "local", verify: false };
@@ -2485,6 +2554,11 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     if (localDeadline !== undefined || context?.signal) deps = { ...deps, executionDeadlineMs: localDeadline, executionSignal: context?.signal };
     let selection: PrismInferResult["selection"];
     let imageSelection: { backend: "omlx" | "ollama"; model: string } | null = null;
+    // Tuning is read once per request, and only for an oMLX request.
+    let tuningRead: StoredLocalCodingTuning | undefined;
+    const tuningSnapshot = async () => tuningRead ??= await (deps.localCodingTuning ?? readLocalCodingTuning)();
+    // An approved task reports what its packet froze; an ordinary request reads the settings.
+    let fallbackNotes: Array<{ tier: string; reason: string }> = context?.approvedFallbackNotes ? [...context.approvedFallbackNotes] : [];
     const imageDeadline = started + (args.timeout_ms ?? 300_000);
     // The async settings read must not let callers retarget this request.
     if (args.images?.length) args = { ...args, images: [...args.images] };
@@ -2670,9 +2744,20 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                 } finally { clearTimeout(selectionTimer); }
             }
         }
+        // The saved-role test is taken here, before `local_model` is rewritten: only
+        // a model that came from the saved role (or its assignment) has fallbacks.
+        // An explicit local_model, or an Auto-chosen one, never does.
+        const savedRole = backend === "omlx" && exact && !args.local_model;
         args = { ...args, local_backend: backend,
             ...(exact ? { cloud_fallback: false } : {}),
             ...(model ? { local_model: model } : {}) };
+        if (savedRole && model && !args.images?.length) {
+            const [storedTuning, storedFallbacks] = await Promise.all([
+                tuningSnapshot(), (deps.localCodingFallbacks ?? readLocalCodingFallbacks)()]);
+            const candidates = fallbackCandidates(storedFallbacks, args.local_role ?? "coder", model, storedTuning.tuning.maxFallbacks);
+            if (candidates.models.length) args = { ...args, local_fallback_models: candidates.models };
+            fallbackNotes = fallbackWalkNotes(candidates, storedTuning.invalid);
+        }
     }
     requireActive(context);
     if (context?.requiredLocalBackend && args.local_backend !== context.requiredLocalBackend) {
@@ -2687,6 +2772,7 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     }
     usesOmlx = args.local_backend === "omlx" || imageSelection?.backend === "omlx";
     if (usesOmlx) {
+        deps = { ...deps, omlxPlan: { tuning: (await tuningSnapshot()).tuning, notes: fallbackNotes } };
         if (!validOmlxTimeout(args.timeout_ms)) throw new Error("prism_infer: invalid bounded oMLX generation parameters");
         executionDeadline = imageSelection?.backend === "omlx" ? imageDeadline : started + (args.timeout_ms ?? 300_000);
     }
@@ -2713,11 +2799,16 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             requireBudget();
             return target;
         };
+        const detectOptions = {
+            deadlineMs: executionDeadline, signal: context?.signal,
+            ...(args.mode === "code" && !context?.requiredLocalBackend ? { allowManagedStartup: true } : {}),
+        };
         const scopedDeps = runtime ? { ...deps, executionDeadlineMs: executionDeadline, omlx: { ...runtime,
-            detect: (model?: string) => acquireTarget(() => runtime.detect(model, {
-                deadlineMs: executionDeadline, signal: context?.signal,
-                ...(args.mode === "code" && !context?.requiredLocalBackend ? { allowManagedStartup: true } : {}),
-            })),
+            // One device lease and one recovery per request: once this request holds
+            // the lease, a later candidate is only detected, never acquired again.
+            detect: (model?: string) => releaseDevice
+                ? (async () => { requireBudget(); const target = await runtime.detect(model, detectOptions).catch(error => { requireBudget(); throw error; }); requireBudget(); return target; })()
+                : acquireTarget(() => runtime.detect(model, detectOptions)),
             listLoaded: async () => {
                 requireBudget();
                 const probe = runtime.listLoaded();
@@ -2729,7 +2820,7 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             ...(runtime.detectImage ? { detectImage: (model: string, deadlineMs?: number) => acquireTarget(() => runtime.detectImage!(model, deadlineMs, context?.signal)) } : {}),
             ...(runtime.reclaim ? { reclaim: (...args: Parameters<NonNullable<OmlxRuntime["reclaim"]>>) => {
                 requireBudget();
-                const reclaim = withCallerSignal(args[2], context, signal => runtime.reclaim!(args[0], args[1], signal, Math.min(args[3], executionDeadline!)));
+                const reclaim = withCallerSignal(args[2], context, signal => runtime.reclaim!(args[0], args[1], signal, Math.min(args[3], executionDeadline!), args[4]));
                 generations.add(reclaim.catch(() => undefined));
                 return reclaim;
             } } : {}), generate: async (target: OmlxTarget, request: Parameters<OmlxRuntime["generate"]>[1], signal: AbortSignal) => {
@@ -2900,7 +2991,29 @@ async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, imag
         : withOllamaResourceLease(() => runInferAfterInputSafety(args, deps, t0, temperature));
 }
 
+/** Refusals before any generation started that may move a saved-role request on
+ *  to its next fallback model. A started generation never falls back. */
+const OMLX_FALLBACK_TRIGGERS: ReadonlySet<string> = new Set(["omlx_model_not_advertised", "omlx_ctx_insufficient", "omlx_memory_pressure",
+    "omlx_not_admitted", "omlx_idle_unload_unsupported", "omlx_reclaim_victim_busy"]);
+/** The reasons the primary alone gets one bounded wait-and-retry for. */
+const OMLX_PRIMARY_RETRY_REASONS: ReadonlySet<string> = new Set(["omlx_reclaim_victim_busy", "omlx_not_admitted"]);
+const OMLX_FALLBACK_BUDGET_EXHAUSTED = "omlx_fallback_budget_exhausted";
+/** What a fallback walk reports: every candidate refused (with its reason) and
+ *  the primary it replaced. Absent unless a fallback list was in effect. */
+interface FallbackTrail { attempts: Array<{ model: string; reason: string }>; from?: { model: string; reason: string } }
+type OmlxAdmission = { target: OmlxTarget; refit: boolean; system?: string }
+    | { reason: string; detection: boolean; budget?: NonNullable<PrismInferResult["context_budget"]> };
+
 async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t0: number, temperature: number, image?: { model: string; deadline: number }, cloudOnly = false): Promise<PrismInferResult> {
+    const trail: FallbackTrail = { attempts: [] };
+    const result = await runInferCore(args, deps, t0, temperature, image, cloudOnly, trail);
+    // Untouched unless a fallback list was in effect and left a mark.
+    if (!trail.attempts.length && !trail.from) return result;
+    return { ...result, ...(trail.attempts.length ? { fallback_attempts: trail.attempts } : {}),
+        ...(trail.from ? { fallback_from: trail.from } : {}) };
+}
+
+async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, temperature: number, image: { model: string; deadline: number } | undefined, cloudOnly: boolean, trail: FallbackTrail): Promise<PrismInferResult> {
     const codingTask = deps.codingToolEvidence?.task ?? args.prompt;
     const compactionSignal = deps.requireConfirmedLocalExhaustion ? deps.executionSignal : undefined;
     compactionSignal?.throwIfAborted();
@@ -2982,7 +3095,7 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
 
     const freeBytes = deps.freemem();
     const ramFreeMb = Math.round(freeBytes / (1024 * 1024));
-    const attempts: Array<{ tier: string; reason: string }> = [];
+    const attempts: Array<{ tier: string; reason: string }> = [...(deps.omlxPlan?.notes ?? [])];
 
     // Strip paid-only capabilities when their authoritative feature flag is
     // absent. Forcing route_guard=local preserves the deterministic public
@@ -3161,6 +3274,19 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
     // memory Ollama allocated previously.
     let omlxTarget: OmlxTarget | undefined;
     const omlxRuntime = args.local_backend === "omlx" || image ? deps.omlx : undefined;
+    // Automatic role fallback: a saved-role oMLX request with a fallback list in
+    // force walks primary, then each fallback in saved order. Without a list every
+    // behaviour below is the one it always was.
+    const tuning: LocalCodingTuning = deps.omlxPlan?.tuning ?? LOCAL_CODING_TUNING_DEFAULTS;
+    const reserveBytes = effectiveReserveBytes(tuning.reserveBytes);
+    const candidateModels: string[] = !image && omlxRuntime && args.local_model && args.local_fallback_models?.length
+        ? [args.local_model, ...args.local_fallback_models.filter(id => id !== args.local_model)] : [];
+    const fallbackActive = candidateModels.length > 1;
+    let candidateIndex = 0;
+    let primaryReason: string | undefined;
+    let classifierModelId: string | undefined;
+    let admitOmlx!: (model: string | undefined) => Promise<OmlxAdmission>;
+    let applyOmlxAdmission!: (admission: Extract<OmlxAdmission, { target: OmlxTarget }>) => void;
     if (args.local_backend === "omlx" || image) {
         if (!image && args.images?.length) throw new Error("prism_infer: oMLX requires text-only input or the selected image path");
         if (!omlxRuntime) {
@@ -3183,44 +3309,93 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
             || !validOmlxTimeout(args.timeout_ms)) {
             throw new Error("prism_infer: invalid bounded oMLX generation parameters");
         }
-        try {
-            if (image && !omlxRuntime.detectImage) throw new OmlxError("omlx_image_input_unavailable");
-            omlxTarget = image ? await omlxRuntime.detectImage!(image.model, image.deadline) : await omlxRuntime.detect(args.local_model);
-        }
-        catch (error) {
-            const reason = error instanceof OmlxError && error.reason === "omlx_task_deadline_exceeded" ? "timeout"
-                : error instanceof OmlxError ? error.reason : "omlx_detection_unavailable";
-            attempts.push({ tier: "omlx", reason });
-            if (wantReport) return refusedResult(reason);
-            throw new Error(`prism_infer: ${reason}; explicit oMLX will not substitute another backend`);
+        // Resolved once per request and before any provider is contacted: an unset
+        // classifier refuses here, so no candidate can reach generation without one.
+        if (!image) {
+            try { classifierModelId = await (deps.omlxClassifierModel ?? resolveOmlxClassifierModel)(); }
+            catch (error) {
+                const reason = error instanceof Error && error.message === OMLX_CLASSIFIER_NOT_CONFIGURED
+                    ? OMLX_CLASSIFIER_NOT_CONFIGURED : OMLX_CLASSIFIER_MODEL_INVALID;
+                attempts.push({ tier: "layer1", reason });
+                if (wantReport) return refusedResult(reason);
+                throw new OmlxError(reason);
+            }
         }
         // Fit is conservative in UTF-8 bytes; refuse before changing Ollama state.
+        const originalSystem = args.system;
         const requestBytes = Buffer.byteLength(args.prompt, "utf8")
             + (image ? 0 : 8)
             + (args.messages ?? []).reduce((n, turn) => n + Buffer.byteLength(turn.content, "utf8") + 8, 0);
         const reserveTokens = 1_300;
-        const systemBudget = omlxTarget.contextTokens - localMaxTokens - reserveTokens - requestBytes;
         const systemFramingBytes = image ? 0 : 8;
         const systemSize = (system?: string) =>
             system === undefined ? 0 : Buffer.byteLength(system, "utf8") + systemFramingBytes;
         const defaultTextSystem = () => image ? undefined : clinicalPlanScaffold(args.prompt) || undefined;
-        let systemBytes = systemSize(args.system ?? defaultTextSystem());
-        if (systemBytes > systemBudget && !image && mode === "code" && deps.fitProjectSystem) {
-            const system = deps.fitProjectSystem(systemBudget - systemFramingBytes) ?? defaultTextSystem();
-            args = { ...args, system };
-            systemBytes = systemSize(system);
-        }
-        if (systemBytes > systemBudget) {
-            if (wantReport) {
-                const reason = "omlx_ctx_insufficient";
-                attempts.push({ tier: "omlx", reason });
-                return { ...refusedResult(reason), context_budget: {
-                    input_bytes: requestBytes + systemBytes, output_tokens: localMaxTokens,
-                    reserve_tokens: reserveTokens, window_tokens: omlxTarget.contextTokens,
-                } };
+        // One candidate: detect, then fit. Project memory is refitted per candidate,
+        // always from the original system text.
+        const admit = admitOmlx = async (model: string | undefined): Promise<OmlxAdmission> => {
+            let target: OmlxTarget;
+            try {
+                if (image && !omlxRuntime.detectImage) throw new OmlxError("omlx_image_input_unavailable");
+                target = image ? await omlxRuntime.detectImage!(image.model, image.deadline) : await omlxRuntime.detect(model);
+            } catch (error) {
+                const reason = error instanceof OmlxError && error.reason === "omlx_task_deadline_exceeded" ? "timeout"
+                    : error instanceof OmlxError ? error.reason : "omlx_detection_unavailable";
+                return { reason, detection: true };
             }
+            const systemBudget = target.contextTokens - localMaxTokens - reserveTokens - requestBytes;
+            let system = originalSystem, refit = false;
+            let systemBytes = systemSize(originalSystem ?? defaultTextSystem());
+            if (systemBytes > systemBudget && !image && mode === "code" && deps.fitProjectSystem) {
+                system = deps.fitProjectSystem(systemBudget - systemFramingBytes) ?? defaultTextSystem();
+                refit = true;
+                systemBytes = systemSize(system);
+            }
+            if (systemBytes > systemBudget) return { reason: "omlx_ctx_insufficient", detection: false, budget: {
+                input_bytes: requestBytes + systemBytes, output_tokens: localMaxTokens,
+                reserve_tokens: reserveTokens, window_tokens: target.contextTokens,
+            } };
+            return { target, refit, system };
+        };
+        applyOmlxAdmission = (admission: Extract<OmlxAdmission, { target: OmlxTarget }>) => {
+            omlxTarget = admission.target;
+            if (admission.refit) args = { ...args, system: admission.system };
+            else if (args.system !== originalSystem) args = { ...args, system: originalSystem };
+        };
+        const preDeadline = image?.deadline ?? deps.executionDeadlineMs ?? Date.now() + (args.timeout_ms ?? 300_000);
+        let admitted: Extract<OmlxAdmission, { target: OmlxTarget }> | undefined, firstRefusal: Exclude<OmlxAdmission, { target: OmlxTarget }> | undefined;
+        for (;;) {
+            const model = fallbackActive ? candidateModels[candidateIndex] : args.local_model;
+            const outcome = await admit(model);
+            if ("target" in outcome) { admitted = outcome; break; }
+            firstRefusal ??= outcome;
+            if (fallbackActive) {
+                trail.attempts.push({ model: model!, reason: outcome.reason });
+                if (candidateIndex === 0) primaryReason = outcome.reason;
+            }
+            // Detection failures always show; a context refusal shows in report mode, as before.
+            if (outcome.detection || wantReport || fallbackActive) attempts.push({ tier: fallbackActive ? model! : "omlx", reason: outcome.reason });
+            if (!fallbackActive || !OMLX_FALLBACK_TRIGGERS.has(outcome.reason) || candidateIndex + 1 >= candidateModels.length) break;
+            if (preDeadline - Date.now() < tuning.minRemainingBudgetMs) {
+                const skipped = candidateModels[candidateIndex + 1];
+                trail.attempts.push({ model: skipped, reason: OMLX_FALLBACK_BUDGET_EXHAUSTED });
+                attempts.push({ tier: skipped, reason: OMLX_FALLBACK_BUDGET_EXHAUSTED });
+                break;
+            }
+            candidateIndex++;
+        }
+        if (!admitted) {
+            const refusal = firstRefusal!;
+            if (refusal.detection) {
+                if (wantReport) return refusedResult(refusal.reason);
+                throw new Error(fallbackActive
+                    ? `prism_infer: ${refusal.reason}; no listed fallback model could serve this request, and explicit oMLX will not substitute another backend`
+                    : `prism_infer: ${refusal.reason}; explicit oMLX will not substitute another backend`);
+            }
+            if (wantReport) return { ...refusedResult(refusal.reason), context_budget: refusal.budget };
             throw new Error("prism_infer: omlx_ctx_insufficient");
         }
+        applyOmlxAdmission(admitted);
         attempts.push({ tier: "omlx", reason: "authenticated_model_detected" });
     }
     const installed = omlxTarget ? new Set<string>() : await deps.listTags();
@@ -3369,24 +3544,17 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
         // explicit oMLX refuses ERROR; it never falls back to Ollama.
         const baseL1 = deps.callLayer1 ?? defaultCallLayer1;
         const generationTarget = omlxTarget, runtime = omlxRuntime;
-        let textClassifierModel: string | undefined;
-        if (generationTarget && runtime && !image) {
-            try { textClassifierModel = omlxLayer1Model(); }
-            catch {
-                const reason = "omlx_classifier_model_invalid";
-                attempts.push({ tier: "layer1", reason });
-                if (wantReport) return refusedResult(reason);
-                throw new OmlxError(reason);
-            }
-        }
+        // Resolved once, before the first provider contact (see above).
+        const textClassifierModel = generationTarget && runtime && !image ? classifierModelId : undefined;
         let omlxL1Opts: ReturnType<typeof omlxLayer1Options> | undefined;
         const omlxL1Fetch = generationTarget && runtime
             ? omlxLayer1Fetch(async request => {
-                const result = await guardedOmlxGenerate(runtime, image ? generationTarget : omlxModelTarget(generationTarget, textClassifierModel!), request, deps.freemem);
+                const result = await guardedOmlxGenerate(runtime, image ? generationTarget : omlxModelTarget(generationTarget, textClassifierModel!), request, deps.freemem,
+                    undefined, { reserveBytes });
                 if (image) imageClassifierFailure = result.ok ? undefined : result.reason;
                 return result;
             },
-                () => omlxDeadline - Date.now())
+                () => omlxDeadline - Date.now(), tuning.classifierReadTimeoutMs)
             : undefined;
         const l1fn = omlxL1Fetch || requireConfirmedExhaustion
             ? (...[prompt, url, model, fetchImpl, images, opts]: Parameters<typeof defaultCallLayer1>) =>
@@ -3804,7 +3972,8 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
         ? async (_url, _model, prompt, system, maxTokens, temperature, timeoutMs, think, _images, history) => {
             const messages = [...(system === undefined ? [] : [{ role: "system", content: system }]),
                 ...(history ?? []), { role: "user", content: prompt, ...(image ? { images: resolvedImages } : {}) }];
-            return guardedOmlxGenerate(omlxRuntime, omlxTarget, { messages, maxTokens, temperature: args.temperature, timeoutMs: Math.min(timeoutMs, omlxDeadline - Date.now()), think }, deps.freemem);
+            return guardedOmlxGenerate(omlxRuntime, omlxTarget!, { messages, maxTokens, temperature: args.temperature, timeoutMs: Math.min(timeoutMs, omlxDeadline - Date.now()), think }, deps.freemem,
+                undefined, { reserveBytes, classifyFailures: fallbackActive });
         }
         : selectedOllama ? (url, model, prompt, system, maxTokens, temperature, timeoutMs, think, images, history) =>
             deps.callLocal(url, model, prompt, system, maxTokens, temperature, timeoutMs, think, images, history, selectedOllama!.ctxTokens)
@@ -3833,9 +4002,11 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
     // A local answer to a conversation the answer check rejected or did not check: never served as answer text.
     let withheldReason: "answer_ungrounded" | "answer_unverified" | null = null;
     let confirmedLocalExhaustion = false;
+    let answerGenerationStarted = false;
+    let lastFailure: { model: string; reason: string } | undefined;
 
     if (installed) {
-        const servingTiers = omlxTarget ? [{ tag: omlxTarget.model, weightsGb: 0, minFreeGb: OMLX_MIN_AVAILABLE_BYTES / 1024 ** 3, ctxTokens: omlxTarget.contextTokens }] : selectedOllama ? [selectedOllama] : MODEL_TIERS;
+        const servingTiers: Array<(typeof MODEL_TIERS)[number]> = (omlxTarget ? [{ tag: omlxTarget.model, weightsGb: 0, minFreeGb: reserveBytes / 1024 ** 3, ctxTokens: omlxTarget.contextTokens }] : selectedOllama ? [selectedOllama] : MODEL_TIERS) as Array<(typeof MODEL_TIERS)[number]>;
         // F4 fix: guard ceiling-not-found — Math.max(0,-1) silently targets tier 0 (27b).
         // Instead of defaulting to the largest tier, treat not-found as "no ceiling" (start=0).
         const ceilIdx = effectiveCeiling
@@ -3962,7 +4133,8 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
             (resolvedImages?.length ?? 0) > 0 ? VISION_SYSTEM_PROMPT : undefined,
             clinicalPlanScaffold(args.prompt),
         ].filter(Boolean).join("\n\n") || undefined;
-        const effectiveSystem = args.system === undefined ? defaultSystem : args.system;
+        // A fallback candidate refits project memory, so this can change per candidate.
+        let effectiveSystem = args.system === undefined ? defaultSystem : args.system;
 
         // Walk order for images.
         //
@@ -4004,6 +4176,62 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
         // so the tier cannot be chosen on it, and a digit that is silently
         // wrong reads exactly like a digit that is right. The saving was worth
         // less than measured; the failure is worth more.
+        // An answer-generation call that reports started ends every retry and
+        // fallback for this request; the repair call and the answer check never
+        // start a walk of their own.
+        let primaryRetriesLeft = fallbackActive ? tuning.primaryRetryCount : 0;
+        /** The current candidate was refused before generation: move on to the next
+         *  one that is admitted. Returns whether a new tier is queued. */
+        const queueNextCandidate = async (): Promise<boolean> => {
+            for (;;) {
+                if (answerGenerationStarted || candidateIndex + 1 >= candidateModels.length) return false;
+                const next = candidateModels[candidateIndex + 1];
+                if (omlxDeadline - Date.now() < tuning.minRemainingBudgetMs) {
+                    trail.attempts.push({ model: next, reason: OMLX_FALLBACK_BUDGET_EXHAUSTED });
+                    attempts.push({ tier: next, reason: OMLX_FALLBACK_BUDGET_EXHAUSTED });
+                    return false;
+                }
+                candidateIndex++;
+                const outcome = await admitOmlx(next);
+                if (!("target" in outcome)) {
+                    trail.attempts.push({ model: next, reason: outcome.reason });
+                    attempts.push({ tier: next, reason: outcome.reason });
+                    if (!OMLX_FALLBACK_TRIGGERS.has(outcome.reason)) return false;
+                    continue;
+                }
+                applyOmlxAdmission(outcome);
+                effectiveSystem = args.system === undefined ? defaultSystem : args.system;
+                servingTiers.push({ tag: next, weightsGb: 0, minFreeGb: reserveBytes / 1024 ** 3, ctxTokens: outcome.target.contextTokens } as (typeof MODEL_TIERS)[number]);
+                freeAfterEvict = deps.freemem();
+                attempts.push({ tier: next, reason: "authenticated_model_detected" });
+                return true;
+            }
+        };
+        /** The first generation call of a tier. For the primary, a victim that is
+         *  busy or a call the provider proved never started gets one bounded
+         *  wait-and-retry (holding the device lease) before any fallback. */
+        const settleFirstCall = async (first: Awaited<ReturnType<InferDeps["callLocal"]>>, again: () => ReturnType<InferDeps["callLocal"]>) => {
+            let result = first;
+            for (;;) {
+                if (result.ok || (result as { generationStarted?: boolean }).generationStarted !== false) {
+                    answerGenerationStarted = true;
+                    // A fallback that started (served or failed) names the primary it replaced.
+                    if (candidateIndex > 0) trail.from ??= { model: candidateModels[0], reason: primaryReason ?? "omlx_unavailable" };
+                    return result;
+                }
+                if (candidateIndex === 0 && !primaryReason) primaryReason = result.reason;
+                const retry = candidateIndex === 0 && primaryRetriesLeft > 0 && OMLX_PRIMARY_RETRY_REASONS.has(result.reason)
+                    && omlxDeadline - Date.now() >= tuning.primaryRetryWaitMs + tuning.minRemainingBudgetMs;
+                if (!retry) return result;
+                primaryRetriesLeft--;
+                trail.attempts.push({ model: candidateModels[0], reason: result.reason });
+                attempts.push({ tier: candidateModels[0], reason: result.reason });
+                attempts.push({ tier: candidateModels[0], reason: "omlx_primary_retry" });
+                await new Promise(resolve => setTimeout(resolve, tuning.primaryRetryWaitMs));
+                deps.executionSignal?.throwIfAborted();
+                result = await again();
+            }
+        };
         for (let i = ceilStart; i < servingTiers.length; i++) {
             const tier = servingTiers[i];
             // Accept the tier whether Ollama reports it as bare (`prism-coder:27b`)
@@ -4020,6 +4248,13 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
             const isWarm = !selectedOllama && genLoaded.has(ollamaName);
             if (!isWarm && freeAfterEvict < tier.minFreeGb * (1024 ** 3)) {
                 attempts.push({ tier: tier.tag, reason: "ram_insufficient" });
+                // The memory gate applies to every candidate equally, so it never moves on;
+                // it is still reported as the reason this candidate was stopped.
+                if (omlxTarget && fallbackActive) {
+                    trail.attempts.push({ model: tier.tag, reason: "ram_insufficient" });
+                    if (candidateIndex === 0) primaryReason ??= "ram_insufficient";
+                    lastFailure = { model: tier.tag, reason: "ram_insufficient" };
+                }
                 continue;
             }
             // Only verified catalog absence and RAM admission skips prove exhaustion.
@@ -4104,9 +4339,13 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
             const tierTokens = enableThink && tier.minLocalTokens
                 ? Math.min(Math.max(localMaxTokens, tier.minLocalTokens), 8192)
                 : localMaxTokens;
-            let result = await callLocal(
+            // A fallback walk needs the refusal itself; the confirmed-exhaustion wrapper
+            // would throw it away, so the walk reads the raw result and rethrows below.
+            const callFirst = () => (omlxTarget && fallbackActive ? runLocal : callLocal)(
                 deps.ollamaUrl, ollamaName, args.prompt, effectiveSystem, tierTokens, temperature, timeout, enableThink, resolvedImages, ...historyArgs(args),
             );
+            let result = await callFirst();
+            if (omlxTarget && fallbackActive) result = await settleFirstCall(result, callFirst);
             // Think-only retry: model burned all tokens on <think>, empty content.
             // Retry same model with think=false rather than falling to a smaller tier.
             // One-shot: think=false cannot re-trigger think_only (no thinking to burn).
@@ -4408,14 +4647,14 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
                                     answer: output, images: resolvedImages?.length ? resolvedImages : undefined, numCtx: checkCtx,
                                     ...(omlxTarget && omlxRuntime ? { fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
                                         const body = JSON.parse(String(init?.body));
-                                        const checked = await guardedOmlxGenerate(omlxRuntime, omlxTarget, {
+                                        const checked = await guardedOmlxGenerate(omlxRuntime, omlxTarget!, {
                                             // The check's own sampling, not the caller's: temperature 0 and
                                             // the thinking setting of each attempt.
                                             messages: body.messages, maxTokens: body.options.num_predict,
                                             temperature: typeof body.options?.temperature === "number" ? body.options.temperature : 0,
                                             timeoutMs: Math.min(args.timeout_ms ?? 300_000, omlxDeadline - Date.now()),
                                             think: typeof body.think === "boolean" ? body.think : false,
-                                        }, deps.freemem);
+                                        }, deps.freemem, undefined, { reserveBytes });
                                         return new Response(JSON.stringify(checked.ok ? {
                                             done: true, done_reason: checked.doneReason,
                                             message: { content: checked.text, thinking: checked.thinking }, prompt_eval_count: checked.promptTokens,
@@ -4495,6 +4734,16 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
                         : { status: "degraded", reason: gate.reason, served_anyway: true },
                 });
             }
+            if (omlxTarget && fallbackActive) {
+                // Only a refusal before any generation started, with a listed reason,
+                // may move on; the tier walk's "continue on any failure" does not apply.
+                attempts.push({ tier: tier.tag, reason: result.reason });
+                trail.attempts.push({ model: tier.tag, reason: result.reason });
+                lastFailure = { model: tier.tag, reason: result.reason };
+                if (!answerGenerationStarted && OMLX_FALLBACK_TRIGGERS.has(result.reason) && await queueNextCandidate()) continue;
+                if (requireConfirmedExhaustion) throw new InferenceRefusalError("prism_infer: local generation did not complete successfully");
+                break;
+            }
             attempts.push({ tier: tier.tag, reason: result.reason });
         }
         if (!anyViable) {
@@ -4504,6 +4753,12 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
         void pickLocalModel;
     }
 
+    // A fallback walk that ended without an answer reports structurally in report
+    // mode: the primary's reason when every candidate was refused before generation,
+    // or the failing fallback's own reason when one was admitted and started.
+    if (omlxTarget && fallbackActive && wantReport && lastFailure) {
+        return refusedResult(answerGenerationStarted ? lastFailure.reason : primaryReason ?? lastFailure.reason);
+    }
     // ── Local exhausted. Optional synalux fallback. ──
     const localFailure = attempts.at(-1)?.reason ?? "omlx_generation_failed";
     if (image || (omlxTarget && (localFailure === "timeout" || localFailure === "omlx_stop_unproved"))) {
@@ -4867,6 +5122,7 @@ export function inferResponseHeader(
         // were not. Never a pass/fail word — presence is not clinical soundness.
         (result.clinical_sections ? ` ${formatClinicalSections(result.clinical_sections)}` : "") +
         (result.quality_gate_failed ? ` quality_gate_failed=true` : "") +
+        (result.fallback_from ? ` fallback_from=${result.fallback_from.model}:${result.fallback_from.reason}` : "") +
         (result.gate_outcome && result.gate_outcome.status !== "success"
             ? ` gate=${result.gate_outcome.status}${result.gate_outcome.reason ? `:${result.gate_outcome.reason}` : ""}`
             : "") +
@@ -4884,7 +5140,7 @@ export function inferResponseHeader(
 }
 
 const STRUCTURED_INFER_FIELDS = [
-    "selection", "host_handoff",
+    "selection", "host_handoff", "fallback_from", "fallback_attempts",
     "output", "backend", "model_picked", "ram_free_mb", "latency_ms", "used_cloud",
     "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer", "context_budget",
     "prompt_tokens", "completion_tokens", "quality_gate_failed", "entitlements_source", "output_origin",
@@ -4941,6 +5197,7 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
     try {
         requireActive(context);
         const required = hostTasksRequired();
+        let fallbackNotes: Array<{ tier: string; reason: string }> = [];
         const localPolicy = context?.localOnly || PRISM_FORCE_LOCAL || PRISM_STRICT_LOCAL_MODE;
         const requested = context?.localOnly ? localInferArgs(args) : args;
         const request = required ? snapshotHostTask(requested) : requested;
@@ -4956,7 +5213,7 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
                 ...(approved.metadata.memory ? { memory: approved.metadata.memory as PreparedInferArgs["memory"] } : {}) }
             : intercepted ? { args: request }
                 : await prepareMemoryAwareInferArgs(request, localOnly ? loadLocalProjectMemory : undefined);
-        if (!isPrismInferArgs(prepared.args)) throw new Error("host_task_invalid_execution");
+        if (!isPreparedInferArgs(prepared.args)) throw new Error("host_task_invalid_execution");
         if (required && !approved && !intercepted) {
             // Return the memory binding to the host, without attaching private SQLite text to its transcript.
             const localSystem = localOnly && prepared.memory ? prepared.args.system : undefined;
@@ -4965,8 +5222,10 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
                 prepared = { ...prepared, args: { ...otherArgs, ...(request.system === undefined ? {} : { system: request.system }) } };
             }
             if (localOnly) prepared = { ...prepared, args: localInferArgs(prepared.args) };
-            prepared = { ...prepared, args: await pinHostTaskSelection(prepared.args) };
-            if (!isPrismInferArgs(prepared.args)) throw new Error("host_task_invalid_execution_selection");
+            const pinned = await pinHostTaskSelection(prepared.args);
+            fallbackNotes = pinned.notes;
+            prepared = { ...prepared, args: pinned.args };
+            if (!isPreparedInferArgs(prepared.args)) throw new Error("host_task_invalid_execution_selection");
             requireActive(context);
             if (context?.requiredLocalBackend && prepared.args.local_backend !== context.requiredLocalBackend) {
                 throw new Error(`bridge_requires_${context.requiredLocalBackend}`);
@@ -4975,6 +5234,7 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
                 prepared.args as unknown as Record<string, unknown>, {
                     ...(prepared.memory ? { memory: prepared.memory } : {}),
                     ...(localOnly ? { localOnly: true } : {}),
+                    ...(fallbackNotes.length ? { fallbackNotes } : {}),
                     ...(localSystem === undefined ? {} : { localSystemSha256: createHash("sha256").update(localSystem).digest("hex") }),
                 });
             requireActive(context);
@@ -4995,7 +5255,8 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
         // Approval digests bind exact content. Only an ordinary request can refit attached context.
         const result = await runInfer(prepared.args, prepared.fitProjectSystem && !approved
             ? { ...inferDeps, fitProjectSystem: prepared.fitProjectSystem } : inferDeps,
-            localOnly ? { ...context, localOnly: true, approvedLocalSystem } : context, started);
+            { ...(localOnly ? { ...context, localOnly: true, approvedLocalSystem } : context),
+                ...(approved ? { approvedFallbackNotes: approvedFallbackNotes(approved.metadata.fallbackNotes) } : {}) }, started);
 
         debugLog(`[prism_infer] backend=${result.backend} model=${result.model_picked} latency=${result.latency_ms}ms free=${result.ram_free_mb}MB`);
 

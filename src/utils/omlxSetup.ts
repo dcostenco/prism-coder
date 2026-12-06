@@ -11,12 +11,17 @@ import { mkdirUsable } from "./usableDirectory.js";
 import { acquireOmlxLease, inspectOmlx, OmlxError } from "./omlxProvider.js";
 import { beginLocalAiMaintenance, checkLocalAiMaintenance } from "./localAiMaintenance.js";
 import { OMLX_SETUP_WORKER_SOURCE } from "./omlxSetupWorker.js";
+import { OMLX_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
 
 export const OMLX_SETUP_COMMIT = "620ad94a0aa5f5e315fa20e66ac289ff95a531d0";
 export const OMLX_SETUP_MODELS = Object.freeze([
-    { id: "prism-coder-9b-mlx-8bit", repo: "dcostenco/prism-coder-9b-mlx-8bit", revision: "923f646aca17cfce6b96084ab1608e1c142655a1", label: "Prism 9B classifier", approximateGB: 9 },
-    { id: "Qwen3.8-27B-oQ4e-mtp", repo: "Jundot/Qwen3.8-27B-oQ4e-mtp", revision: "49c1d60367d976a730a725ea3bbed32a8e94b878", label: "Qwen3.8 27B coder", approximateGB: 16 },
+    { id: "prism-coder-9b-mlx-8bit", repo: "dcostenco/prism-coder-9b-mlx-8bit", revision: "923f646aca17cfce6b96084ab1608e1c142655a1", label: "Prism 9B classifier", approximateGB: 9, role: "classifier" },
+    { id: "Qwen3.8-27B-oQ4e-mtp", repo: "Jundot/Qwen3.8-27B-oQ4e-mtp", revision: "49c1d60367d976a730a725ea3bbed32a8e94b878", label: "Qwen3.8 27B coder", approximateGB: 16, role: "coder" },
 ]);
+/** The classifier catalogue: the only models the dashboard or a managed install
+ * may select as the oMLX safety classifier. This catalogue is the one place a
+ * default model ID lives; every other model ID comes from settings. */
+export const OMLX_CLASSIFIER_CATALOGUE = Object.freeze(OMLX_SETUP_MODELS.filter(model => model.role === "classifier"));
 const GIB = 1024 ** 3, MIN_RAM = 32 * GIB;
 export const OMLX_SETUP_SOURCE_URL = "https://github.com/dcostenco/omlx/commit/" + OMLX_SETUP_COMMIT;
 export const OMLX_UPSTREAM_RELEASES_URL = "https://github.com/jundot/omlx/releases";
@@ -348,6 +353,16 @@ export class OmlxSetupManager {
             const temporary = join(this.basePath, "model-settings-" + randomUUID() + ".tmp");
             await writeFile(temporary, JSON.stringify({ ...(previous ?? {}), version: 1, models: merged }, null, 2), { flag: "wx", mode: 0o600 });
             await rename(temporary, profilesPath);
+        }
+        // A fresh managed install with its classifier downloaded selects it, once:
+        // compare-and-set, so a choice already made is never overwritten.
+        if (withModels) {
+            const classifier = OMLX_CLASSIFIER_CATALOGUE.find(model => model.role === "classifier");
+            if (classifier && await modelFilesPresent(join(this.basePath, "models", classifier.id))) {
+                // Loaded here, not at import: the catalogue must stay importable without storage.
+                const { compareAndSetSetting } = await import("../storage/configStorage.js");
+                await compareAndSetSetting(OMLX_CLASSIFIER_MODEL_KEY, classifier.id, { [OMLX_CLASSIFIER_MODEL_KEY]: null });
+            }
         }
         await this.saveJob({ ...job, state: "complete", stage: withModels ? "Server and recommended models installed" : "Server installed; add models separately" });
     }

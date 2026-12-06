@@ -171,32 +171,32 @@ describe("oMLX transport and resource protection", () => {
             expect(result.ok).toBe(false); expect(generate).not.toHaveBeenCalled();
         }
         const generate = vi.fn(runtime().generate);
-        expect(await guardedOmlxGenerate(runtime({ generate }), TARGET, REQUEST, () => 1)).toEqual({ ok: false, reason: "omlx_memory_pressure" });
+        expect(await guardedOmlxGenerate(runtime({ generate }), TARGET, REQUEST, () => 1)).toEqual({ ok: false, reason: "omlx_memory_pressure", generationStarted: false });
         expect(generate).not.toHaveBeenCalled();
     });
     it("rejects contention during inference and aborts the pending generation", async () => {
         let probes = 0; let signal!: AbortSignal;
         const r = runtime({ listLoaded: async () => new Set(++probes > 1 ? ["contender"] : []),
             generate: async (_target, _request, s) => { signal = s; return new Promise(resolve => s.addEventListener("abort", () => resolve({ ok: false, reason: "aborted" }), { once: true })); } });
-        expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => 8 * 1024 ** 3, 2)).toEqual({ ok: false, reason: "omlx_memory_contention" });
+        expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => 8 * 1024 ** 3, 2)).toEqual({ ok: false, reason: "omlx_memory_contention", generationStarted: true });
         expect(signal.aborted).toBe(true);
     });
     it("rejects a result if memory pressure appeared during inference", async () => {
         let free = 8 * 1024 ** 3;
         const r = runtime({ generate: async () => { free = 1; return { ok: true, text: "draft" }; } });
-        expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => free)).toEqual({ ok: false, reason: "omlx_memory_pressure" });
+        expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => free)).toEqual({ ok: false, reason: "omlx_memory_pressure", generationStarted: true });
     });
     it("enforces a hard timeout even if a generation dependency never resolves", async () => {
         let signal!: AbortSignal;
         const r = runtime({ generate: async (_target, _request, s) => { signal = s; return new Promise(() => {}); } });
-        expect(await guardedOmlxGenerate(r, TARGET, { ...REQUEST, timeoutMs: 10 }, () => 8 * 1024 ** 3)).toEqual({ ok: false, reason: "timeout" });
+        expect(await guardedOmlxGenerate(r, TARGET, { ...REQUEST, timeoutMs: 10 }, () => 8 * 1024 ** 3)).toEqual({ ok: false, reason: "timeout", generationStarted: true });
         expect(signal.aborted).toBe(true);
     });
     it("bounds resource probes too and never generates after a timed-out probe finishes late", async () => {
         let finish!: (loaded: Set<string>) => void;
         const generate = vi.fn(runtime().generate);
         const r = runtime({ generate, listLoaded: () => new Promise(resolve => { finish = resolve; }) });
-        expect(await guardedOmlxGenerate(r, TARGET, { ...REQUEST, timeoutMs: 10 }, () => 8 * 1024 ** 3)).toEqual({ ok: false, reason: "timeout" });
+        expect(await guardedOmlxGenerate(r, TARGET, { ...REQUEST, timeoutMs: 10 }, () => 8 * 1024 ** 3)).toEqual({ ok: false, reason: "timeout", generationStarted: false });
         finish(new Set()); await new Promise(resolve => setTimeout(resolve, 1));
         expect(generate).not.toHaveBeenCalled();
     });

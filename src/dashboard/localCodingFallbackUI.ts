@@ -1,0 +1,204 @@
+import { LOCAL_CODING_TUNING_FIELDS } from "../utils/localCodingTuning.js";
+
+/** Dashboard texts. Kept in one object so the page and its tests read the same words. */
+export const LOCAL_FALLBACK_COPY = Object.freeze({
+    intro: "If a saved oMLX role model cannot start, Prism tries these models in order. Only a refusal before any generation has started moves on: the model is not offered by the server, its context is too small, memory is short after idle models are reclaimed, or the server did not admit the request. A task that names its own model never falls back, and nothing is replaced once generation has started.",
+    admission: "The numbers are what the server reports and the memory available now. They are the inputs to admission, not a promise that a model will fit.",
+    empty: "No fallback models saved. A saved model that cannot start is refused.",
+    limit: "The list is at its limit. Raise the limit under Tuning to add more.",
+    none: "No other model with a known size and context is available.",
+    saving: "Saving…",
+    saved: "Saved. No models were loaded.",
+    invalid: "The stored fallback list could not be read. It is ignored until you save a new one.",
+    tuningIntro: "Tuning values apply to new requests without a restart. Each has a bound that is checked when saving and again when read. The memory reserve can be raised but never below its floor.",
+    tuningInvalid: "The stored tuning values could not be read. Defaults apply until you save.",
+    classifierIntro: "The safety model reads every oMLX coding and review request before any model writes. Choose one of the models Prism installs. Without a choice, oMLX coding and review are refused.",
+    classifierNone: "Not selected",
+    classifierEnvironment: "Set by the PRISM_OMLX_CLASSIFIER_MODEL environment variable. It is read-only here and wins over any saved choice.",
+    classifierPolicy: "Fixed by an operator safety policy. It is read-only here.",
+});
+const TUNING_LABELS: Record<typeof LOCAL_CODING_TUNING_FIELDS[number], { label: string; unit: string; help: string }> = {
+    maxFallbacks: { label: "Fallback models per role", unit: "", help: "The most fallback models tried after the saved model." },
+    primaryRetryWaitMs: { label: "Wait before retrying the saved model", unit: "ms", help: "When the server was busy or did not admit the saved model, Prism waits once and tries it again before any fallback. The wait holds the device, so other local calls queue." },
+    primaryRetryCount: { label: "Retries of the saved model", unit: "", help: "How many times the saved model is retried (0 turns the retry off)." },
+    minRemainingBudgetMs: { label: "Least time left to try a fallback", unit: "ms", help: "A fallback is tried only if at least this much of the request time is left." },
+    classifierReadTimeoutMs: { label: "Safety model read timeout", unit: "ms", help: "The longest one safety-model read may take. It never changes Ollama." },
+    reserveBytes: { label: "Memory reserve", unit: "GiB", help: "Free memory required before a model starts. It can be raised, never lowered below the floor." },
+};
+
+export function localCodingFallbackPanelHTML(): string {
+    return `<section aria-labelledby="local-fallback-title" style="margin-top:24px">
+      <h3 class="setting-section" id="local-fallback-title">Fallback models</h3>
+      <p class="setting-desc">${LOCAL_FALLBACK_COPY.intro}</p>
+      <p class="setting-desc">${LOCAL_FALLBACK_COPY.admission}</p>
+      <form id="local-fallback-form" onsubmit="saveLocalFallbacks(event)" style="display:grid;gap:14px;margin-top:14px">
+        ${["coder", "reviewer"].map(role => `<fieldset style="min-width:0;border:1px solid var(--border-glass);border-radius:8px;padding:12px;display:grid;gap:10px"><legend class="setting-label">${role === "coder" ? "Coder" : "Reviewer"} fallbacks</legend>
+          <ol id="local-fallback-${role}-list" style="margin:0;padding-left:20px;display:grid;gap:8px"></ol>
+          <label class="setting-label" for="local-fallback-${role}-add">Add a model</label>
+          <div class="skill-actions" style="flex-wrap:wrap"><select class="setting-select" id="local-fallback-${role}-add" style="flex:1;min-width:0" disabled></select><button class="skill-upload-btn" id="local-fallback-${role}-add-button" type="button" onclick="addLocalFallback('${role}')" disabled>Add</button></div>
+          <p class="setting-desc" id="local-fallback-${role}-detail" style="margin:0;overflow-wrap:anywhere" role="status"></p>
+        </fieldset>`).join("")}
+        <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-fallback-save" type="submit" disabled>Save fallback models</button></div>
+        <p class="setting-desc" id="local-fallback-status" aria-live="polite"></p>
+      </form></section>
+      <section aria-labelledby="local-tuning-title" style="margin-top:24px">
+      <h3 class="setting-section" id="local-tuning-title">Tuning</h3>
+      <p class="setting-desc">${LOCAL_FALLBACK_COPY.tuningIntro}</p>
+      <form id="local-tuning-form" onsubmit="saveLocalTuning(event)" style="display:grid;gap:12px;margin-top:14px">
+        ${LOCAL_CODING_TUNING_FIELDS.map(field => `<label class="setting-label" for="local-tuning-${field}">${TUNING_LABELS[field].label}${TUNING_LABELS[field].unit ? " (" + TUNING_LABELS[field].unit + ")" : ""}</label>
+          <input class="setting-input" id="local-tuning-${field}" type="number" step="${field === "reserveBytes" ? "0.5" : "1"}" style="width:100%;max-width:100%" disabled>
+          <p class="setting-desc" id="local-tuning-${field}-help" style="margin:0">${TUNING_LABELS[field].help}</p>`).join("")}
+        <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-tuning-save" type="submit" disabled>Save tuning</button></div>
+        <p class="setting-desc" id="local-tuning-status" aria-live="polite"></p>
+      </form></section>
+      <section aria-labelledby="local-classifier-title" style="margin-top:24px">
+      <h3 class="setting-section" id="local-classifier-title">Safety model</h3>
+      <p class="setting-desc">${LOCAL_FALLBACK_COPY.classifierIntro}</p>
+      <form id="local-classifier-form" onsubmit="saveLocalClassifier(event)" style="display:grid;gap:12px;margin-top:14px">
+        <label class="setting-label" for="local-classifier-select">oMLX safety model</label>
+        <select class="setting-select" id="local-classifier-select" style="width:100%;max-width:100%" disabled></select>
+        <p class="setting-desc" id="local-classifier-detail" style="margin:0;overflow-wrap:anywhere" role="status"></p>
+        <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-classifier-save" type="submit" disabled>Save safety model</button></div>
+        <p class="setting-desc" id="local-classifier-status" aria-live="polite"></p>
+      </form></section>`;
+}
+
+/** ES5 to match the dashboard's inline-script compatibility contract. */
+export function localCodingFallbackScript(): string {
+    return `
+var localFallbackCopy = ${JSON.stringify(LOCAL_FALLBACK_COPY)};
+var localFallbackFields = ${JSON.stringify(LOCAL_CODING_TUNING_FIELDS)};
+var localFallbackState = {lists:{coder:[],reviewer:[]},primaries:{},limit:0,inventory:[],memory:null,reserve:0,canManage:false,tuning:null,classifier:null};
+function localFallbackGiB(bytes) { return Number.isSafeInteger(bytes) && bytes >= 0 ? (bytes / Math.pow(1024, 3)).toFixed(1) + ' GiB' : 'unknown'; }
+function localFallbackModel(id) {
+    return localFallbackState.inventory.filter(function(model) { return model.id === id; })[0];
+}
+function localFallbackKnown(model) {
+    return !!model && Number.isSafeInteger(model.weightBytes) && model.weightBytes > 0 && Number.isSafeInteger(model.contextTokens) && model.contextTokens > 0;
+}
+function localFallbackAdmission(id) {
+    var model = localFallbackModel(id);
+    if (!localFallbackKnown(model)) return 'Not listed by the server with a known size and context; it will be ignored when the server does not offer it.';
+    return 'Server size ' + localFallbackGiB(model.weightBytes) + ' · context ' + model.contextTokens + ' tokens · memory available now ' + localFallbackGiB(localFallbackState.memory) + ' · reserve ' + localFallbackGiB(localFallbackState.reserve);
+}
+function renderLocalFallbacks() {
+    var state = localFallbackState;
+    ['coder','reviewer'].forEach(function(role) {
+        var list = document.getElementById('local-fallback-' + role + '-list'), items = state.lists[role];
+        list.textContent = '';
+        items.forEach(function(id, index) {
+            var item = document.createElement('li'), name = document.createElement('div'), detail = document.createElement('div'), actions = document.createElement('div');
+            name.textContent = id; name.style.overflowWrap = 'anywhere';
+            detail.className = 'setting-desc'; detail.style.margin = '0'; detail.textContent = localFallbackAdmission(id);
+            actions.className = 'skill-actions';
+            [['Move up', -1], ['Move down', 1], ['Remove', 0]].forEach(function(spec) {
+                var button = document.createElement('button');
+                button.type = 'button'; button.className = 'skill-upload-btn'; button.textContent = spec[0];
+                button.setAttribute('aria-label', spec[0] + ' ' + id);
+                button.disabled = !state.canManage || (spec[1] === -1 && index === 0) || (spec[1] === 1 && index === items.length - 1);
+                button.onclick = function() { moveLocalFallback(role, index, spec[1]); };
+                actions.appendChild(button);
+            });
+            item.appendChild(name); item.appendChild(detail); item.appendChild(actions); list.appendChild(item);
+        });
+        var select = document.getElementById('local-fallback-' + role + '-add'), choices = state.inventory.filter(function(model) {
+            return localFallbackKnown(model) && model.id !== state.primaries[role] && items.indexOf(model.id) < 0;
+        });
+        select.textContent = '';
+        var blank = document.createElement('option'); blank.value = ''; blank.textContent = 'Choose a model'; select.appendChild(blank);
+        choices.forEach(function(model) { var option = document.createElement('option'); option.value = model.id; option.textContent = model.id; select.appendChild(option); });
+        var full = items.length >= state.limit;
+        select.disabled = !state.canManage || full || !choices.length;
+        document.getElementById('local-fallback-' + role + '-add-button').disabled = select.disabled;
+        document.getElementById('local-fallback-' + role + '-detail').textContent = !items.length && !state.invalid ? localFallbackCopy.empty
+            : full ? localFallbackCopy.limit : !choices.length ? localFallbackCopy.none : '';
+    });
+    document.getElementById('local-fallback-save').disabled = !state.canManage;
+    document.getElementById('local-fallback-status').textContent = state.invalid ? localFallbackCopy.invalid : '';
+}
+function addLocalFallback(role) {
+    var select = document.getElementById('local-fallback-' + role + '-add');
+    if (!select.value || localFallbackState.lists[role].length >= localFallbackState.limit) return;
+    localFallbackState.lists[role].push(select.value);
+    renderLocalFallbacks();
+}
+function moveLocalFallback(role, index, delta) {
+    var list = localFallbackState.lists[role];
+    if (delta === 0) list.splice(index, 1);
+    else { var other = index + delta; if (other < 0 || other >= list.length) return; var held = list[index]; list[index] = list[other]; list[other] = held; }
+    renderLocalFallbacks();
+}
+function saveLocalFallbacks(event) {
+    event.preventDefault();
+    var body = {fallbacks:{omlx:{coder:localFallbackState.lists.coder.slice(),reviewer:localFallbackState.lists.reviewer.slice()}},revision:localCodingRevision};
+    document.getElementById('local-fallback-save').disabled = true;
+    document.getElementById('local-fallback-status').textContent = localFallbackCopy.saving;
+    return localCodingRequest('/fallback-preferences', body).then(function() {
+        return loadLocalCoding(true);
+    }).then(function() { document.getElementById('local-fallback-status').textContent = localFallbackCopy.saved; })
+    .catch(function(error) { document.getElementById('local-fallback-status').textContent = error.message; document.getElementById('local-fallback-save').disabled = false; });
+}
+function renderLocalTuning(data) {
+    var tuning = data.tuning || {value:{},bounds:{}}, giB = Math.pow(1024, 3);
+    localFallbackFields.forEach(function(field) {
+        var input = document.getElementById('local-tuning-' + field), bounds = tuning.bounds[field] || {};
+        var shown = field === 'reserveBytes' ? tuning.value[field] / giB : tuning.value[field];
+        input.value = String(shown);
+        input.min = String(field === 'reserveBytes' ? bounds.min / giB : bounds.min);
+        input.max = String(field === 'reserveBytes' ? bounds.max / giB : bounds.max);
+        input.disabled = !data.canManage;
+        document.getElementById('local-tuning-' + field + '-help').title = 'Allowed ' + input.min + ' to ' + input.max;
+    });
+    document.getElementById('local-tuning-save').disabled = !data.canManage;
+    document.getElementById('local-tuning-status').textContent = tuning.invalid ? localFallbackCopy.tuningInvalid : '';
+}
+function saveLocalTuning(event) {
+    event.preventDefault();
+    var value = {}, giB = Math.pow(1024, 3);
+    localFallbackFields.forEach(function(field) {
+        var raw = Number(document.getElementById('local-tuning-' + field).value);
+        value[field] = field === 'reserveBytes' ? Math.round(raw * giB) : raw;
+    });
+    document.getElementById('local-tuning-save').disabled = true;
+    document.getElementById('local-tuning-status').textContent = localFallbackCopy.saving;
+    return localCodingRequest('/tuning-preferences', {tuning:value,revision:localCodingRevision}).then(function() {
+        return loadLocalCoding(true);
+    }).then(function() { document.getElementById('local-tuning-status').textContent = localFallbackCopy.saved; })
+    .catch(function(error) { document.getElementById('local-tuning-status').textContent = error.message; document.getElementById('local-tuning-save').disabled = false; });
+}
+function renderLocalClassifier(data) {
+    var classifier = data.classifier || {catalogue:[],saved:null,locked:null}, select = document.getElementById('local-classifier-select');
+    select.textContent = '';
+    var blank = document.createElement('option'); blank.value = ''; blank.textContent = localFallbackCopy.classifierNone; select.appendChild(blank);
+    classifier.catalogue.forEach(function(id) { var option = document.createElement('option'); option.value = id; option.textContent = id; select.appendChild(option); });
+    var shown = classifier.locked && classifier.effective ? classifier.effective : classifier.saved || '';
+    if (shown && classifier.catalogue.indexOf(shown) < 0) { var other = document.createElement('option'); other.value = shown; other.textContent = shown; select.appendChild(other); }
+    select.value = shown;
+    select.disabled = !data.canManage || !!classifier.locked;
+    document.getElementById('local-classifier-save').disabled = select.disabled;
+    document.getElementById('local-classifier-detail').textContent = classifier.locked === 'environment' ? localFallbackCopy.classifierEnvironment
+        : classifier.locked === 'policy' ? localFallbackCopy.classifierPolicy : '';
+    document.getElementById('local-classifier-status').textContent = '';
+}
+function saveLocalClassifier(event) {
+    event.preventDefault();
+    var model = document.getElementById('local-classifier-select').value;
+    if (!model) { document.getElementById('local-classifier-status').textContent = localFallbackCopy.classifierIntro; return Promise.resolve(); }
+    document.getElementById('local-classifier-save').disabled = true;
+    document.getElementById('local-classifier-status').textContent = localFallbackCopy.saving;
+    return localCodingRequest('/classifier-preference', {model:model,revision:localCodingRevision}).then(function() {
+        return loadLocalCoding(true);
+    }).then(function() { document.getElementById('local-classifier-status').textContent = localFallbackCopy.saved; })
+    .catch(function(error) { document.getElementById('local-classifier-status').textContent = error.message; document.getElementById('local-classifier-save').disabled = false; });
+}
+function renderLocalFallbackPanel(data) {
+    var fallbacks = data.fallbacks || {value:{},limit:0,primaries:{}}, omlxLists = fallbacks.value || {};
+    localFallbackState = {lists:{coder:(omlxLists.coder || []).slice(),reviewer:(omlxLists.reviewer || []).slice()},primaries:fallbacks.primaries || {},
+        limit:fallbacks.limit || 0,invalid:!!fallbacks.invalid,inventory:(data.discovered && data.discovered.omlx) || [],memory:data.availableMemoryBytes,
+        reserve:data.tuning && data.tuning.value ? data.tuning.value.reserveBytes : 0,canManage:!!data.canManage};
+    renderLocalFallbacks();
+    renderLocalTuning(data);
+    renderLocalClassifier(data);
+}
+`;
+}

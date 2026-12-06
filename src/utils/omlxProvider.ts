@@ -13,10 +13,12 @@ import type { OwnedAcknowledgement, OwnedAction, OwnedProviderRequest } from "./
 import type { ControlEndpoint } from "./omlxControl.js";
 import { operationStatus } from "./omlxControl.js";
 import { advertisedImageCapability, type LocalImageModelObservation } from "./localImageModels.js";
+import { OMLX_RESERVE_FLOOR_BYTES, effectiveReserveBytes } from "./localCodingTuning.js";
 
 export const OMLX_LEASE_PORT = 19438;
 const LEASE_POLL_MS = 100;
-export const OMLX_MIN_AVAILABLE_BYTES = 2 * 1024 ** 3;
+/** The reserve floor. A setting may raise the reserve, never lower it past this. */
+export const OMLX_MIN_AVAILABLE_BYTES = OMLX_RESERVE_FLOOR_BYTES;
 const PROBE_TIMEOUT_MS = 3_000;
 const WATCH_INTERVAL_MS = 1_000;
 const MAX_INSPECTION_BYTES = 256 * 1024;
@@ -74,7 +76,17 @@ export interface OmlxRequest {
     cacheStore?: boolean;
 }
 export type LocalGeneration = { ok: true; text: string; thinking?: string; doneReason?: string; promptTokens?: number; completionTokens?: number }
-    | { ok: false; reason: string };
+    | { ok: false; reason: string;
+        /** Set by guardedOmlxGenerate: false when it returned before the runtime's
+         *  generate was invoked, or when the provider proved nothing started. */
+        generationStarted?: boolean };
+/** Optional controls of one reclaim or guarded generation. */
+export interface OmlxReclaimOptions {
+    /** Free memory required before generation; never below the floor. */
+    reserveBytes?: number;
+    /** Report a busy victim and a missing idle-unload route as their own reasons. */
+    classifyFailures?: boolean;
+}
 export interface OmlxRuntime {
     detect: (model?: string, options?: Pick<OmlxConnectionOptions, "deadlineMs" | "signal"> & { allowManagedStartup?: boolean }) => Promise<OmlxTarget>;
     detectImage?: (model: string, deadlineMs?: number, signal?: AbortSignal) => Promise<OmlxTarget>;
@@ -82,7 +94,7 @@ export interface OmlxRuntime {
     /** Clear this provider's stale owned-job marker on proof, or refuse. */
     recover?: (target: OmlxTarget) => Promise<void>;
     /** Called only before generation while the inference/device lease is held. */
-    reclaim?: (target: OmlxTarget, available: () => number, signal: AbortSignal, deadlineMs: number) => Promise<void>;
+    reclaim?: (target: OmlxTarget, available: () => number, signal: AbortSignal, deadlineMs: number, options?: OmlxReclaimOptions) => Promise<void>;
     listLoaded: () => Promise<Set<string>>;
     unload: (model: string) => Promise<void>;
     generate: (target: OmlxTarget, request: OmlxRequest, signal: AbortSignal) => Promise<LocalGeneration>;
@@ -574,7 +586,8 @@ async function inspectionJson(url: string, apiKey: string, fetchImpl: typeof fet
         const response = await fetchImpl(url, { method, headers: { Authorization: `Bearer ${apiKey}` },
             redirect: "error", signal: AbortSignal.any([controller.signal, ...(parentSignal ? [parentSignal] : [])]) });
         checkTime();
-        const missingRoute = response.status === 404 && missingRouteReason;
+        // A missing route answers 404 (or 405 on a POST route that is not there).
+        const missingRoute = (response.status === 404 || (method === "POST" && response.status === 405)) && missingRouteReason;
         if (!response.ok && !missingRoute) throw new OmlxError(method === "POST" && response.status === 409 ? "omlx_idle_model_busy"
             : response.status === 401 || response.status === 403 ? "omlx_auth_failed"
             : "omlx_inspection_http_failed");
@@ -596,7 +609,7 @@ async function inspectionJson(url: string, apiKey: string, fetchImpl: typeof fet
         const data: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         checkTime();
         if (!data || typeof data !== "object" || Array.isArray(data)) throw new OmlxError("omlx_inspection_invalid");
-        if (missingRoute) throw new OmlxError((data as Record<string, unknown>).detail === "Not Found"
+        if (missingRoute) throw new OmlxError((data as Record<string, unknown>).detail === (response.status === 404 ? "Not Found" : "Method Not Allowed")
             ? missingRoute : "omlx_inspection_http_failed");
         return data as Record<string, unknown>;
     };
@@ -614,8 +627,9 @@ async function inspectionJson(url: string, apiKey: string, fetchImpl: typeof fet
  * pool admission still owns fit and activity decisions. A transport failure
  * refuses this generation; it does not prove backend teardown completed. */
 export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () => number,
-    signal: AbortSignal, deadlineMs: number, fetchImpl: typeof fetch = fetch): Promise<void> {
+    signal: AbortSignal, deadlineMs: number, fetchImpl: typeof fetch = fetch, options: OmlxReclaimOptions = {}): Promise<void> {
     if (leaseContext.getStore() !== true) throw new OmlxError("omlx_exclusive_lease_required");
+    const reserve = effectiveReserveBytes(options.reserveBytes);
     const key = credentials.get(target);
     if (!key) throw new OmlxError("omlx_auth_unavailable");
     const check = () => {
@@ -626,9 +640,9 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
         if (!Number.isSafeInteger(bytes) || bytes < 0) throw new OmlxError("omlx_memory_pressure");
         return bytes;
     };
-    const probe = (url: string, method: "GET" | "POST" = "GET") => {
+    const probe = (url: string, method: "GET" | "POST" = "GET", missingRouteReason?: string) => {
         check();
-        return inspectionJson(url, key, fetchImpl, Math.min(PROBE_TIMEOUT_MS, deadlineMs - Date.now()), method);
+        return inspectionJson(url, key, fetchImpl, Math.min(PROBE_TIMEOUT_MS, deadlineMs - Date.now()), method, undefined, missingRouteReason);
     };
     check();
     readAvailable();
@@ -647,14 +661,14 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
     // exact binding, leave eviction to native pool admission and protect every
     // resident model from speculative alias-based victim selection.
     if (!requested) {
-        if (readAvailable() >= OMLX_MIN_AVAILABLE_BYTES) return;
+        if (readAvailable() >= reserve) return;
         throw new OmlxError("omlx_memory_pressure");
     }
     if (requested.is_loading) throw new OmlxError("omlx_memory_contention");
     const estimate = requested.resident_estimated_size;
     // Unknown sizes remain the native pool's decision; the existing reserve
     // never shrinks and a loaded target is never selected as a victim.
-    const required = OMLX_MIN_AVAILABLE_BYTES + (!requested.loaded && Number.isSafeInteger(estimate) && estimate > 0 ? estimate : 0);
+    const required = reserve + (!requested.loaded && Number.isSafeInteger(estimate) && estimate > 0 ? estimate : 0);
     if (!Number.isSafeInteger(required)) throw new OmlxError("omlx_inspection_models_invalid");
     if (readAvailable() >= required) return;
     const victims = models.filter((entry: any) => entry.loaded && !entry.is_loading && !entry.pinned && entry.id !== target.model)
@@ -665,6 +679,8 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
     // Real activity/pinning remains authoritative on every attempt.
     let retryDeadline: number | undefined;
     let candidates = victims;
+    // Victims that answered busy and have not unloaded since.
+    const busyVictims = new Set<string>();
     while (candidates.length) {
         const busy: typeof victims = [];
         for (const victim of candidates) {
@@ -672,12 +688,14 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
             if (retryDeadline !== undefined && Date.now() >= retryDeadline) break;
             if (readAvailable() >= required) return;
             let ack: Record<string, unknown>;
-            try { ack = await probe(`${target.url}/models/${encodeURIComponent(victim.id)}/unload-idle`, "POST"); }
+            try { ack = await probe(`${target.url}/models/${encodeURIComponent(victim.id)}/unload-idle`, "POST",
+                options.classifyFailures ? "omlx_idle_unload_unsupported" : undefined); }
             catch (error) {
-                if (error instanceof OmlxError && error.reason === "omlx_idle_model_busy") { busy.push(victim); continue; }
+                if (error instanceof OmlxError && error.reason === "omlx_idle_model_busy") { busy.push(victim); busyVictims.add(victim.id); continue; }
                 throw error;
             }
             if (ack.status !== "ok" || ack.model_id !== victim.id) throw new OmlxError("omlx_idle_unload_unconfirmed");
+            busyVictims.delete(victim.id);
             // The shared RAM reader caches for one second. Wait for an observed
             // increase; never add advertised model bytes to an old sample.
             const drainDeadline = Math.min(deadlineMs, Date.now() + RECLAIM_DRAIN_MS);
@@ -694,7 +712,10 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
         candidates = busy;
     }
     check();
-    if (readAvailable() < required) throw new OmlxError("omlx_memory_pressure");
+    if (readAvailable() < required) {
+        // Without a fallback in effect the refusal reason stays what it always was.
+        throw new OmlxError(options.classifyFailures && busyVictims.size ? "omlx_reclaim_victim_busy" : "omlx_memory_pressure");
+    }
 }
 
 /** Read-only control-plane evidence. Advertisement and idle counters do not
@@ -964,7 +985,8 @@ export async function hasOmlxControl(target: OmlxTarget, fetchImpl: typeof fetch
 
 export function createOmlxRuntime(resources: Pick<OmlxRuntime, "listLoaded" | "unload" | "generate"> & Pick<Partial<OmlxRuntime>, "detect" | "detectImage" | "recover">,
     ollamaUrl: string): OmlxRuntime {
-    return { ...resources, reclaim: reclaimIdleOmlxMemory, detect: async (model, options) => {
+    return { ...resources, reclaim: (target, available, signal, deadlineMs, options) =>
+        reclaimIdleOmlxMemory(target, available, signal, deadlineMs, fetch, options), detect: async (model, options) => {
         // An explicit local request also keeps its classification/resource
         // probes on loopback, even if ordinary Ollama has a remote base URL.
         loopbackUrl(ollamaUrl, "");
@@ -976,10 +998,25 @@ export function createOmlxRuntime(resources: Pick<OmlxRuntime, "listLoaded" | "u
 }
 
 /** Fail closed if another Ollama user loads weights or available memory drops
- * below the reserve. The watcher never unloads a contender's model. */
+ * below the reserve. The watcher never unloads a contender's model.
+ * A failure result says whether generation started: false when this returned
+ * before the runtime's generate was invoked, and false when the provider proved
+ * that nothing started (omlx_not_admitted). Only then may a caller retry or move
+ * to another model. */
 export async function guardedOmlxGenerate(runtime: OmlxRuntime, target: OmlxTarget,
-    request: OmlxRequest, freemem: () => number, watchIntervalMs = WATCH_INTERVAL_MS): Promise<LocalGeneration> {
+    request: OmlxRequest, freemem: () => number, watchIntervalMs = WATCH_INTERVAL_MS,
+    options: OmlxReclaimOptions = {}): Promise<LocalGeneration> {
+    let invoked = false;
+    const result = await guardedOmlxGenerateCore(runtime, target, request, freemem, watchIntervalMs, options, () => { invoked = true; });
+    if (result.ok) return result;
+    return { ...result, generationStarted: invoked && result.reason !== "omlx_not_admitted" };
+}
+
+async function guardedOmlxGenerateCore(runtime: OmlxRuntime, target: OmlxTarget,
+    request: OmlxRequest, freemem: () => number, watchIntervalMs: number,
+    options: OmlxReclaimOptions, onInvoke: () => void): Promise<LocalGeneration> {
     if (request.timeoutMs <= 0) return { ok: false, reason: "timeout" };
+    const reserve = effectiveReserveBytes(options.reserveBytes);
     const deadline = Math.min(request.deadlineMs ?? Infinity, Date.now() + request.timeoutMs);
     const inputBytes = request.messages.reduce((n, message) => n + Buffer.byteLength(message.content, "utf8") + 8, 0);
     if (inputBytes + request.maxTokens + 1_300 > target.contextTokens) return { ok: false, reason: "omlx_ctx_insufficient" };
@@ -987,7 +1024,7 @@ export async function guardedOmlxGenerate(runtime: OmlxRuntime, target: OmlxTarg
         try {
             if ((await runtime.listLoaded()).size) return "omlx_memory_contention";
             const available = freemem();
-            if (!Number.isFinite(available) || available < OMLX_MIN_AVAILABLE_BYTES) return "omlx_memory_pressure";
+            if (!Number.isFinite(available) || available < reserve) return "omlx_memory_pressure";
             return null;
         } catch { return "omlx_ollama_state_unavailable"; }
     };
@@ -1004,7 +1041,7 @@ export async function guardedOmlxGenerate(runtime: OmlxRuntime, target: OmlxTarg
         // A late resource probe must never start generation after timeout.
         if (stopped || controller.signal.aborted || Date.now() >= deadline) return { ok: false, reason: "timeout" };
         if (runtime.reclaim && (initial === null || initial === "omlx_memory_pressure")) {
-            try { await runtime.reclaim(target, freemem, controller.signal, deadline); }
+            try { await runtime.reclaim(target, freemem, controller.signal, deadline, options); }
             catch (error) { return { ok: false, reason: error instanceof OmlxError ? error.reason : "omlx_idle_unload_failed" }; }
             if (stopped || controller.signal.aborted || Date.now() >= deadline) return { ok: false, reason: "timeout" };
             initial = await contention();
@@ -1019,6 +1056,7 @@ export async function guardedOmlxGenerate(runtime: OmlxRuntime, target: OmlxTarg
             void contention().then(reason => { if (reason && !stopped) fail(reason); })
                 .finally(() => { checking = false; });
         }, watchIntervalMs);
+        onInvoke();
         const result = await runtime.generate(target, { ...request, timeoutMs: deadline - Date.now(), deadlineMs: deadline }, controller.signal)
             .catch(error => ({ ok: false as const, reason: controller.signal.aborted ? "timeout"
                 : error instanceof OmlxError ? error.reason : "omlx_network" }));

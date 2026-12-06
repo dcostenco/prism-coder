@@ -28,6 +28,9 @@ import {
 
 const scriptPath = resolve('scripts/dev/browse.py');
 const python = resolvePythonCommand();
+// The test setup points HOME at an empty folder; the runtime and browser probes below look for
+// the machine's own Python packages and Playwright browser cache, so they run under the real one.
+const probeEnv: NodeJS.ProcessEnv = { ...process.env, HOME: process.env.PRISM_TEST_REAL_HOME || process.env.HOME };
 
 // These suites scrub HOME for isolation. On a machine where playwright lives
 // in the USER site-packages (~/Library/Python/.../site-packages), scrubbing
@@ -40,7 +43,7 @@ const userSitePackages: string = (() => {
   if (!python) return '';
   const r = spawnSync(python.executable,
     [...python.prefixArgs, '-c', 'import site; print(site.getusersitepackages())'],
-    { encoding: 'utf8' });
+    { encoding: 'utf8', env: probeEnv });
   return r.status === 0 ? (r.stdout || '').trim() : '';
 })();
 
@@ -98,7 +101,7 @@ function playwrightBrowserRoot(): string | null {
       'with sync_playwright() as p:',
       ' print(p.chromium.executable_path)',
     ].join('\n')],
-    { encoding: 'utf8', shell: false, timeout: 20_000 },
+    { encoding: 'utf8', shell: false, timeout: 20_000, env: probeEnv },
   );
   if (probe.status !== 0) return null;
   const executable = probe.stdout.trim();
@@ -228,6 +231,17 @@ describe.skipIf(!python)('Prism Browser Python safety helpers', () => {
 });
 
 const browserRoot = playwrightBrowserRoot();
+
+// The live suites below skip when no browser is installed, and a skip stays green. Where a
+// browser is installed on purpose (the CI leg that installs Chromium sets this), a missing
+// one is a failure instead.
+describe.runIf(process.env.PRISM_REQUIRE_BROWSER_TESTS === '1')('required live browser suites', () => {
+  it('finds Python, Playwright and its Chromium, so none of the live suites is silently skipped', () => {
+    expect(python, 'no Python interpreter').toBeTruthy();
+    expect(playwrightRuntimeAvailable, 'Python Playwright is not importable').toBe(true);
+    expect(browserRoot, 'Playwright Chromium is not installed').not.toBeNull();
+  });
+});
 
 describe.skipIf(!python || !browserRoot || !playwrightRuntimeAvailable)('Prism Browser real local acceptance', () => {
   it('reuses a named profile across separate browser launches', async () => {

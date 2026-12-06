@@ -6,6 +6,12 @@ import { LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, parseLocalCo
 import { LOCAL_IMAGE_SETTING_KEY, parseLocalImageSettings } from "../utils/localImageSettings.js";
 import { inspectOmlx, inspectOmlxControl } from "../utils/omlxProvider.js";
 import { EXECUTION_ROLES_KEY, parseExecutionAssignments, configuredHostProfiles } from "../utils/executionRoles.js";
+import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, parseLocalCodingTuning, resolveLocalCodingTuning,
+    type LocalCodingTuning } from "../utils/localCodingTuning.js";
+import { parseLocalCodingFallbacks, withoutPrimary, type LocalCodingFallbacks } from "../utils/localCodingFallbacks.js";
+import { isOmlxClassifierCatalogueId, omlxClassifierChange } from "../utils/omlxClassifierSetting.js";
+import { LOCAL_CODING_ROLES } from "../utils/localCodingSettings.js";
+import type { LocalCodingModelObservation } from "../utils/ollamaCodingModels.js";
 
 const ABSENT = "local_ai_setting_absent";
 const MODEL_SAVE_CONFLICT = "Preferences changed. Use Reload saved choices, then review and retry.";
@@ -14,15 +20,28 @@ function localAiRevision(expected: Record<string, string | null>): string {
     return createHash("sha256").update(JSON.stringify(expected)).digest("hex");
 }
 export class LocalAiConflict extends Error {}
+/** A refused value: the message is safe to show. Answered 400. */
+export class LocalAiInputError extends Error {}
+/** The classifier is fixed by the operator (environment or policy). Answered 409. */
+export class LocalAiLocked extends Error {}
 export async function localAiSnapshot() {
-    const keys = [LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, LOCAL_IMAGE_SETTING_KEY, EXECUTION_ROLES_KEY];
+    const keys = [LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, LOCAL_IMAGE_SETTING_KEY, EXECUTION_ROLES_KEY,
+        LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY];
     const raw = await Promise.all(keys.map(key => getSetting(key, ABSENT, { fresh: true })));
     const expected = Object.fromEntries(keys.map((key, index) => [key, raw[index] === ABSENT ? null : raw[index]]));
     const current = raw[0] !== ABSENT && raw[0] ? raw[0] : raw[1] !== ABSENT ? raw[1] : "";
     const settings = current ? parseLocalCodingSettings(JSON.parse(current)) : parseLocalCodingSettings({ backend: "auto", source: "existing" });
     const image = raw[2] !== ABSENT && raw[2] ? parseLocalImageSettings(JSON.parse(raw[2])) : {};
     const assignments = raw[3] !== ABSENT && raw[3] ? parseExecutionAssignments(JSON.parse(raw[3])) : {};
-    return { settings, image, assignments, expected, revision: localAiRevision(expected) };
+    // A corrupt stored value never blocks the page: the raw string stays in the
+    // revision, the value reads as unset, and the next save repairs it.
+    const stored = (index: number) => raw[index] === ABSENT ? "" : raw[index];
+    let fallbacks: LocalCodingFallbacks = {}, fallbacksInvalid = false;
+    try { if (stored(4)) fallbacks = parseLocalCodingFallbacks(JSON.parse(stored(4))); } catch { fallbacksInvalid = true; }
+    let tuning: LocalCodingTuning = resolveLocalCodingTuning(), tuningInvalid = false;
+    try { if (stored(5)) tuning = resolveLocalCodingTuning(parseLocalCodingTuning(JSON.parse(stored(5)))); } catch { tuningInvalid = true; }
+    const classifier = raw[6] === ABSENT ? null : raw[6];
+    return { settings, image, assignments, fallbacks, fallbacksInvalid, tuning, tuningInvalid, classifier, expected, revision: localAiRevision(expected) };
 }
 /** Advance a known image-only snapshot, without borrowing another form's newer state. */
 export async function saveLocalAiImages(value: unknown): Promise<LocalAiSaveRevision> {
@@ -50,6 +69,50 @@ export async function saveLocalAiModels(value: unknown, revision?: string) {
     if (!await compareAndSetSetting(LOCAL_CODING_SETTING_KEY, JSON.stringify({ ...input, source: snapshot.settings.source }), snapshot.expected)) {
         throw new LocalAiConflict(MODEL_SAVE_CONFLICT);
     }
+}
+/** Replace one record of the fallback/tuning/classifier family. The revision covers
+ *  every stored key, so a stale page can never overwrite a newer choice. */
+async function saveFamilyRecord(key: string, value: string, revision: unknown, snapshot?: Awaited<ReturnType<typeof localAiSnapshot>>) {
+    snapshot ??= await localAiSnapshot();
+    if (typeof revision !== "string" || revision !== snapshot.revision) throw new LocalAiConflict(MODEL_SAVE_CONFLICT);
+    if (!await compareAndSetSetting(key, value, snapshot.expected)) throw new LocalAiConflict(MODEL_SAVE_CONFLICT);
+}
+const inputError = (message: string) => new LocalAiInputError(message);
+/** Ordered fallback models per role. Each must be a discovered oMLX model whose
+ *  size and context the server reports (checked here, not in the page). */
+export async function saveLocalAiFallbacks(value: unknown, revision: unknown, inventory: readonly LocalCodingModelObservation[]) {
+    const snapshot = await localAiSnapshot();
+    let parsed: LocalCodingFallbacks;
+    try { parsed = parseLocalCodingFallbacks(value, { limit: snapshot.tuning.maxFallbacks }); }
+    catch { throw inputError("Fallback models must be unique valid model IDs, within the configured limit."); }
+    const known = new Map(inventory.map(model => [model.id, model]));
+    const lists: Partial<Record<(typeof LOCAL_CODING_ROLES)[number], string[]>> = {};
+    for (const role of LOCAL_CODING_ROLES) {
+        const list = withoutPrimary(parsed.omlx?.[role], resolveLocalCodingModel(snapshot.settings, "omlx", role));
+        for (const id of list) {
+            const model = known.get(id);
+            if (!model || !(model.weightBytes! > 0) || !(model.contextTokens! > 0))
+                throw inputError("Choose fallback models that the server lists with a known size and context.");
+        }
+        if (list.length) lists[role] = list;
+    }
+    await saveFamilyRecord(LOCAL_CODING_FALLBACKS_KEY, JSON.stringify(Object.keys(lists).length ? { omlx: lists } : {}), revision, snapshot);
+}
+/** A tuning save names the values it changes and merges them onto the stored record:
+ *  a partial body never resets the others. A stored record that cannot be read is replaced. */
+export async function saveLocalAiTuning(value: unknown, revision: unknown) {
+    let parsed;
+    try { parsed = parseLocalCodingTuning(value); } catch { throw inputError("A tuning value is unknown, not a whole number or outside its bounds."); }
+    const snapshot = await localAiSnapshot();
+    let stored: Partial<Record<keyof LocalCodingTuning, number>> = {};
+    try { const text = snapshot.expected[LOCAL_CODING_TUNING_KEY]; if (text) stored = parseLocalCodingTuning(JSON.parse(text)); } catch { stored = {}; }
+    await saveFamilyRecord(LOCAL_CODING_TUNING_KEY, JSON.stringify({ ...stored, ...parsed }), revision, snapshot);
+}
+/** The safety classifier: a catalogue model, unless the operator fixed it. */
+export async function saveLocalAiClassifier(value: unknown, revision: unknown) {
+    if (!omlxClassifierChange().allowed) throw new LocalAiLocked("The safety model is set by the operator's environment or policy and cannot be changed here.");
+    if (!isOmlxClassifierCatalogueId(value)) throw inputError("Choose one of the safety models Prism installs.");
+    await saveFamilyRecord(OMLX_CLASSIFIER_MODEL_KEY, value, revision);
 }
 export async function saveExecutionRoles(value: unknown, revision: unknown) {
     const input = parseExecutionAssignments(value), snapshot = await localAiSnapshot();

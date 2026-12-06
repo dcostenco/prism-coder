@@ -10,6 +10,9 @@ import { PRISM_LOCAL_LLM_URL, PRISM_USER_ID } from "../config.js";
 import { getSetting } from "../storage/configStorage.js";
 import { readLocalCodingSettings } from "./localCodingSettings.js";
 import { readLocalImageSettings } from "./localImageSettings.js";
+import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
+import { migrateOmlxClassifierSetting } from "./omlxClassifierSetting.js";
+import { runInApprovedExecution } from "./approvedExecutionScope.js";
 import { configuredHostProfiles, readExecutionAssignments } from "./executionRoles.js";
 import {
     checkHostTaskCapacity, checkHostTaskPending, createHostTaskId, createHostTaskRecord,
@@ -89,8 +92,15 @@ async function environmentDigest(id: string): Promise<string> {
     // Empty launcher values resolve through the same persisted profile.
     const account = { stored, effectiveKey: process.env.PRISM_SYNALUX_API_KEY?.trim() || stored.apiKey,
         effectiveUrl: process.env.PRISM_SYNALUX_BASE_URL?.trim() || process.env.SYNALUX_BASE_URL?.trim() || stored.baseUrl || stored.legacyUrl };
+    // The fallback, tuning and classifier records, as stored (raw strings): a change
+    // of any of them between preparation and execution changes the binding.
+    const fallbackBinding = {
+        fallbacks: await getSetting(LOCAL_CODING_FALLBACKS_KEY, "", { fresh: true }),
+        tuning: await getSetting(LOCAL_CODING_TUNING_KEY, "", { fresh: true }),
+        classifier: await getSetting(OMLX_CLASSIFIER_MODEL_KEY, "", { fresh: true }),
+    };
     const environment = canonical({ codeBinding: codeDigest, configPath, directory, user: PRISM_USER_ID, ollamaUrl: PRISM_LOCAL_LLM_URL,
-        account, boot: bootBinding, coding: await readLocalCodingSettings(), images: await readLocalImageSettings(),
+        account, boot: bootBinding, coding: await readLocalCodingSettings(), fallbackBinding, images: await readLocalImageSettings(),
         executionRoles: await readExecutionAssignments(), hostProfiles: await configuredHostProfiles() });
     const key = await deriveEnvironmentDigest(environment, Buffer.from(id, "hex"), ENVIRONMENT_BINDING_ITERATIONS, 32, "sha256");
     return key.toString("hex");
@@ -107,6 +117,9 @@ export async function prepareHostTask(kind: HostTaskKind, request: Record<string
     checkHostTaskCapacity({ directory }, preparing);
     preparing++;
     try {
+        // Before the binding is computed, and never inside an approved execution:
+        // an absent classifier is filled once here, so prepare and execute agree.
+        await migrateOmlxClassifierSetting().catch(() => null);
         const id = createHostTaskId();
         const environment_sha256 = await environmentDigest(id);
         const record = createHostTaskRecord({ kind, request_sha256: hostTaskDigest(task.request),
@@ -157,5 +170,5 @@ export async function executeApprovedHostTask<T>(input: unknown,
     // The OS-owned record, not a caller flag, establishes the prepared binding.
     // Claim before invoking any callback; a refused/failed task is still spent.
     consumeHostTaskRecord(packet.record, { directory });
-    return execution.run({ packet, used: false }, () => execute(packet.record.kind, snapshotHostTask(packet.request)));
+    return runInApprovedExecution(() => execution.run({ packet, used: false }, () => execute(packet.record.kind, snapshotHostTask(packet.request))));
 }

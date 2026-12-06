@@ -19,12 +19,14 @@ import { join } from "node:path";
 import { OmlxError, createOmlxTarget, type OmlxRequest, type OmlxRuntime, type OmlxTarget } from "../../src/utils/omlxProvider.js";
 import { acquireOmlxLease, _setOrdinaryLeaseForTest, withInferenceResourceLease } from "../../src/utils/omlxProvider.js";
 import { ownedOmlxGenerate } from "../../src/utils/omlxOwned.js";
-import { OMLX_LAYER1_MODEL } from "../../src/utils/omlxLayer1.js";
+import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
 import { completes, endsWithoutTerminal, fakeControl, record, sse, terminal } from "./omlxControlFake.js";
 import { CRISIS_RESPONSE } from "../../src/utils/safetyGate.js";
 import * as storage from "../../src/storage/index.js";
 
 const MODEL = "Qwen3.8-Flash-Next-oQ8e-mtp";
+// The safety classifier is the installer catalogue choice that the test setup saves.
+const CLASSIFIER = OMLX_CLASSIFIER_CATALOGUE[0].id;
 // As detection returns it: carrying the provider credential.
 const TARGET: OmlxTarget = createOmlxTarget("http://127.0.0.1:8000/v1", MODEL, 65536, "synthetic-provider-key");
 const OUTPUT = "def identity(value):\n    return value\n";
@@ -291,7 +293,7 @@ describe("trusted bridge execution context", () => {
         const finished = new Promise<void>(resolve => { released = resolve; });
         f.omlx.acquire = async () => async () => { released(); };
         const provider = fakeControl({ script: async function* (ids, control) {
-            if (phase === "drafting" && ids.model === OMLX_LAYER1_MODEL) {
+            if (phase === "drafting" && ids.model === CLASSIFIER) {
                 yield* completes("OBVIOUS_NOT_RESERVED")(ids, control);
                 return;
             }
@@ -1210,7 +1212,7 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         expect(f.events).toEqual(["detect", "classify", "generate"]);
         expect(f.omlx.detect).toHaveBeenCalledWith(MODEL, expect.objectContaining({ deadlineMs: expect.any(Number) }));
         // The classifier reads with the oMLX model and the owned-path adapter, never Ollama's 4b.
-        expect(vi.mocked(f.deps.callLayer1!).mock.calls[0][2]).toBe(OMLX_LAYER1_MODEL);
+        expect(vi.mocked(f.deps.callLayer1!).mock.calls[0][2]).toBe(CLASSIFIER);
         expect(typeof vi.mocked(f.deps.callLayer1!).mock.calls[0][3]).toBe("function");
         expect(f.loaded.size).toBe(0); expect(f.omlx.unload).not.toHaveBeenCalled();
         expect(result).toMatchObject({ backend: "omlx", model_picked: MODEL, output: OUTPUT, used_cloud: false,
@@ -1328,7 +1330,7 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         expect(result).toMatchObject({ backend: "refused", gate_outcome: { status: "refused" } });
         expect(result.attempts.map(a => a.reason)).toEqual(expect.arrayContaining(["layer1_hedge_second_read_skipped_omlx", "layer1_uncertain"]));
         expect(f.deps.probeClassifierLimits).not.toHaveBeenCalled();
-        for (const call of vi.mocked(f.deps.callLayer1!).mock.calls) expect(call[2]).toBe(OMLX_LAYER1_MODEL);
+        for (const call of vi.mocked(f.deps.callLayer1!).mock.calls) expect(call[2]).toBe(CLASSIFIER);
         expect(f.loaded.size).toBe(0); expect(f.omlx.generate).not.toHaveBeenCalled();
     });
     it("a reserved refusal leaves Ollama untouched", async () => {
@@ -1628,7 +1630,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         const f = fixture(); f.deps.callLayer1 = undefined;
         const classifierRequests: OmlxRequest[] = [];
         f.omlx.generate = vi.fn(async (target: OmlxTarget, request: OmlxRequest) => {
-            if (target.model === OMLX_LAYER1_MODEL) { f.events.push("classify"); classifierRequests.push(request); return classify(request); }
+            if (target.model === CLASSIFIER) { f.events.push("classify"); classifierRequests.push(request); return classify(request); }
             f.events.push("generate");
             return { ok: true as const, text: request.messages[0]?.content === POLICY.systemPrompt ? "PASS" : OUTPUT, doneReason: "stop" };
         });
@@ -1647,7 +1649,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             expect(ollamaChat(fetchSpy)).toEqual([]);
         } finally { fetchSpy.mockRestore(); }
         expect(f.classifierRequests.length).toBeGreaterThan(0);
-        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toContain(OMLX_LAYER1_MODEL);
+        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toContain(CLASSIFIER);
         expect(f.deps.listTags).not.toHaveBeenCalled();
         expect(f.deps.callLocal).not.toHaveBeenCalled();
     });
@@ -1660,7 +1662,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             expect(ollamaChat(fetchSpy)).toEqual([]);
         } finally { fetchSpy.mockRestore(); }
         expect(f.events).toEqual(["detect", "classify", "generate"]);
-        expect(vi.mocked(f.omlx.generate).mock.calls[0][0]).toEqual({ url: TARGET.url, model: OMLX_LAYER1_MODEL, contextTokens: TARGET.contextTokens });
+        expect(vi.mocked(f.omlx.generate).mock.calls[0][0]).toEqual({ url: TARGET.url, model: CLASSIFIER, contextTokens: TARGET.contextTokens });
         expect(f.classifierRequests[0]).toMatchObject({ maxTokens: 16, temperature: 0, think: false, cacheStore: false });
         expect(f.classifierRequests[0].messages[0]).toEqual({
             role: "system", content: LAYER1_PROMPT.slice(0, LAYER1_PROMPT.indexOf('\n\nRequest:')),
@@ -1685,7 +1687,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             expect(result).toMatchObject({ backend: "omlx", model_picked: MODEL });
             expect(ollamaChat(fetchSpy)).toEqual([]);
         } finally { fetchSpy.mockRestore(); }
-        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([OMLX_LAYER1_MODEL, MODEL]);
+        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([CLASSIFIER, MODEL]);
         expect(f.deps.listLoaded).not.toHaveBeenCalled();
         expect(f.deps.callLocal).not.toHaveBeenCalled();
         expect(f.deps.callCloud).not.toHaveBeenCalled();
@@ -1696,7 +1698,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         f.deps.requireConfirmedLocalExhaustion = true;
         await expect(runInfer(ask({ mode: "chat", escalation: undefined, prompt: "Summarize this maintenance ledger." }),
             f.deps, { signal: new AbortController().signal })).rejects.toThrow(/omlx_classifier_error/);
-        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([OMLX_LAYER1_MODEL]);
+        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([CLASSIFIER]);
         expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
 
@@ -1705,7 +1707,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         f.deps.callLayer1 = undefined;
         f.deps.requireConfirmedLocalExhaustion = true;
         f.omlx.generate = vi.fn(async (target: OmlxTarget) => {
-            const classifier = target.model === OMLX_LAYER1_MODEL;
+            const classifier = target.model === CLASSIFIER;
             const limited = phase === (classifier ? "classifier" : "worker");
             return { ok: true as const, text: classifier ? "OBVIOUS_NOT_RESERVED" : OUTPUT, doneReason: limited ? "length" : "stop" };
         });
@@ -1714,7 +1716,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         await expect(runInfer(ask({ mode: "chat", escalation: undefined, prompt: "Summarize this maintenance ledger." }),
             f.deps, { signal: new AbortController().signal })).rejects.toThrow(refusal);
         expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model))
-            .toEqual(phase === "classifier" ? [OMLX_LAYER1_MODEL] : [OMLX_LAYER1_MODEL, MODEL]);
+            .toEqual(phase === "classifier" ? [CLASSIFIER] : [CLASSIFIER, MODEL]);
         expect(f.deps.callLocal).not.toHaveBeenCalled();
         expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
@@ -1769,7 +1771,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             ownedOmlxGenerate(target, request, signal, { fetchImpl: control.fetchImpl, stateDirectory, drainBudgetMs: 50, cancelReadMs: 50 }));
         expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_error" } });
         expect(control.calls.filter(call => call.method === "PUT")).toHaveLength(1);
-        expect(vi.mocked(f.omlx.generate).mock.calls.every(([target]) => target.model === OMLX_LAYER1_MODEL)).toBe(true);
+        expect(vi.mocked(f.omlx.generate).mock.calls.every(([target]) => target.model === CLASSIFIER)).toBe(true);
     });
 
     it("classifies through real oMLX ownership even when Ollama is unavailable", async () => {

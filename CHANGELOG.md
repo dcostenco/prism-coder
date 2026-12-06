@@ -2,6 +2,58 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.22.6 — unreleased
+
+- Add automatic role fallback for local oMLX coding. A saved coder or reviewer
+  role can list ordered fallback models (Settings → Local AI → Models). When the
+  saved model cannot start before any generation has started (not offered by the
+  server, context too small, memory short after idle models were reclaimed, not
+  admitted by the server, no idle-unload route, or a busy model that would have
+  to be unloaded), Prism tries the listed models in order. The saved model first
+  gets one bounded wait-and-retry for a busy victim or an unadmitted request. A
+  call that names its own `local_model`, any failure after generation started,
+  contention, safety refusals and cloud never fall back. The safety model reads
+  the request once and covers every candidate; one device lease serves the whole
+  request.
+- Report a served fallback in the structured `prism_infer` result and its
+  header: `model_picked` is the fallback, `fallback_from` names the saved model
+  and why it could not start, and `fallback_attempts` lists every candidate. A
+  new `fallback_from` column in the metrics ledger records it. With
+  `escalation: "report"` and a fallback list, a structured refusal is returned
+  (where the error text used to be thrown) when all candidates were refused, when
+  the saved model failed after starting (retried or not), when the memory gate
+  stopped a candidate, and when a fallback started and failed. Without a list
+  nothing changes.
+- Host-reviewed tasks pin their fallback list in the frozen packet; the fallback,
+  tuning and safety-model settings join the approval's environment binding.
+- Add dashboard controls for the fallback lists, tuning values (fallback limit,
+  wait and retry of the saved model, least time left for a fallback, safety-model
+  read timeout, memory reserve) and the oMLX safety model. All are bounded when
+  saved and when read; the memory reserve can be raised but never below 2 GiB and
+  applies to every use of the reserve. New dashboard routes:
+  `fallback-preferences`, `tuning-preferences` and `classifier-preference`.
+- The oMLX safety model is now a saved choice limited to the installer's catalogue
+  (or the `PRISM_OMLX_CLASSIFIER_MODEL` environment override, which wins and is
+  shown read-only). Unset or outside the catalogue, every oMLX entry point refuses
+  before any generation request (`omlx_classifier_not_configured`; a memory
+  question that needs a web lookup is refused with `boundary_unavailable`). A
+  fresh managed install selects it. Existing setups keep working: the first time
+  the classifier is needed and none is chosen, Prism chooses the installer's
+  classifier once when an oMLX server is configured on this machine (existing or
+  managed `settings.json` with an API key, or a non-empty `OMLX_API_KEY` for the
+  existing server) and has the classifier downloaded
+  (named in `model_settings.json`, or a folder in its `models` folder or a
+  `model.model_dirs` entry), decided from local files and the environment only (no server call). The write is
+  compare-and-set and never overwrites a choice or saves an environment override.
+  It happens on inference, host-task preparation and after a dashboard save; the
+  dashboard page itself never writes. With no configured server, or without the
+  classifier downloaded, choose it under Settings → Local AI → Models → Safety
+  model after installing it.
+- A tuning save merges the values it names onto the stored record.
+- A missing idle-unload route and a busy victim are reported as
+  `omlx_idle_unload_unsupported` and `omlx_reclaim_victim_busy` when a fallback
+  list is in effect; without one, refusal reasons are unchanged.
+
 ## 20.22.5 — 2026-11-25
 
 - Show the account's program and lane status at the very start of the results of

@@ -1428,8 +1428,16 @@ commands, server startup, a first MCP call, and troubleshooting. Its
 oMLX checkpoints from the experimental Strata GGUF runtime. The
 [coding and review results](docs/omlx.md#observed-coding-and-review-results)
 show measured trade-offs and limits; they do not establish an overall winner.
-Stock oMLX cannot serve this Prism path, and explicit oMLX has no inference
-fallback. Local reviews remain advisory.
+Stock oMLX cannot serve this Prism path. Explicit oMLX never falls back to
+another backend or to cloud. A saved coder or reviewer role can list fallback
+models on the same server: if the saved model cannot start (not offered, context
+too small, memory short, or not admitted) before any generation has started,
+Prism tries the listed models in order and reports `fallback_from`. A call that
+names its own `local_model` never falls back. Set the list, the tuning values
+(wait, retry, minimum time, classifier timeout, memory reserve) and the oMLX
+safety model in **Settings → Local AI → Models**; see
+[the oMLX guide](docs/omlx.md#fallback-models-tuning-and-the-safety-model).
+Local reviews remain advisory.
 
 ---
 

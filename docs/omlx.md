@@ -294,6 +294,152 @@ advertisement or successful setup is not a coding-quality qualification.
 The dashboard workflow is tested with controlled downloads/provider state. A
 fresh-machine full download/install has not yet been qualified.
 
+## Fallback models, tuning and the safety model
+
+All three live under **Settings → Local AI → Models** and change nothing until you
+save. They apply to new requests without restarting Prism.
+
+### Automatic fallback for a saved role
+
+For each role (coder, reviewer) you can list up to a few fallback models, in
+order, chosen from the models your oMLX server reports with a known size and
+context window. The page shows, for each listed model, the numbers admission
+uses (the server's size, the context window, the memory available now and the
+reserve). They are inputs, not a promise that a model will fit.
+
+When a request uses the **saved** role model (no `local_model` on the call), and
+that model cannot start, Prism tries the listed models in order on the same
+server. Only a refusal **before any generation has started** moves on:
+
+- the model is not offered by the server (`omlx_model_not_advertised`);
+- the request does not fit its context window (`omlx_ctx_insufficient`);
+- memory is short after idle models were reclaimed (`omlx_memory_pressure`), or
+  the server did not admit the request (`omlx_not_admitted`);
+- the server has no idle-unload route, so a model that needs eviction cannot be
+  served (`omlx_idle_unload_unsupported`);
+- the model that would have to be unloaded is busy (`omlx_reclaim_victim_busy`).
+
+A busy victim, or a request the server did not admit, first gets one bounded
+wait-and-retry of the saved model (the wait holds the device lease, so other
+local calls queue behind it); each fallback is skipped at once instead. A
+candidate is tried only with at least the configured minimum of the request's
+time left (the saved model's first try is exempt).
+
+Nothing falls back for: another process or Ollama holding memory
+(`omlx_memory_contention`), the free-memory check that applies equally to every
+model, a safety refusal or a classifier error, a quarantined provider, a timeout,
+`think_only` or a quality-gate failure, or any failure after generation started.
+The repair call and the answer check never fall back. A task that names its own
+model (`local_model`) never falls back. Cloud is never a fallback.
+
+The safety model reads the request once, before any candidate generates, and its
+verdict covers every candidate. One device lease and one recovery serve the whole
+request.
+
+A result that was served by a fallback reports it:
+
+- `model_picked` is the fallback; `fallback_from` is `{ model, reason }` for the
+  saved model it replaced;
+- `fallback_attempts` lists every candidate tried and why it was refused;
+- the one-line header shows `fallback_from=<model>:<reason>`, the metrics
+  ledger has a `fallback_from` column, and `selection.requested_model` /
+  `actual_model` show the two models.
+
+With a fallback list in effect, `escalation: "report"` returns a structured
+refusal (`backend: "refused"`, a `gate_outcome` reason and `fallback_attempts`)
+in each of these cases, where it used to throw the error text:
+
+- every candidate was refused before generation started (the reason is the saved
+  model's);
+- the saved model failed after generation started, whether or not it was retried
+  first (the reason is that failure, with no stale refusal);
+- the memory gate stopped a candidate (`ram_insufficient`, also listed in
+  `fallback_attempts`);
+- a fallback was admitted and then failed (its own failure, with `fallback_from`,
+  and no later candidate runs).
+
+With no list, nothing changes. The default `serve` mode keeps the existing error text.
+A stored list that cannot be read adds `local_coding_fallbacks_invalid` to the
+attempts and the call proceeds without fallback; a list longer than the limit now
+in force is cut to its first entries (`local_coding_fallbacks_truncated`).
+
+With **host-reviewed tasks** the ordered list is part of the frozen packet, and
+the fallback, tuning and safety-model settings are part of the approval's
+environment binding: changing any of them after preparation makes the task refuse
+with `host_task_binding_changed`. An approved task falls back only inside its
+list and never refits attached project memory for a fallback.
+
+### Tuning
+
+| Setting | Default | Bounds |
+| --- | --- | --- |
+| Fallback models per role | 3 | 0-8 |
+| Wait before retrying the saved model | 2000 ms | 0-30000 ms |
+| Retries of the saved model | 1 | 0-3 |
+| Least time left to try a fallback | 30000 ms | 0-600000 ms |
+| Safety model read timeout (oMLX only) | 90000 ms | 1000-300000 ms |
+| Memory reserve | 2 GiB | 2-64 GiB |
+
+A tuning save names the values it changes and merges them onto the stored record,
+so a partial request never resets the others. Bounds are checked when saving and again when read; a stored record that fails
+them is ignored as a whole and the defaults apply. The reserve can be raised but
+never lowered below 2 GiB: it applies to the pre-generation check, to idle-model
+reclamation, to the watcher during generation and to the request's memory gate.
+The safety-model read timeout bounds only the oMLX classifier read (an error
+refuses); it does not change any Ollama classifier budget.
+
+### The safety model
+
+oMLX coding and review need a safety classifier. Choose it under **Safety model**;
+the page offers only the models Prism's installer provides. Without a choice,
+every oMLX entry point refuses before any generation request: inference and the
+dashboard test report `omlx_classifier_not_configured`, and a memory question that
+needs a web lookup is refused with `boundary_unavailable` (the classifier could
+not be used). A fresh managed install selects it for you.
+
+**Existing setups keep working.** The first time Prism needs the classifier and
+none has been chosen, it chooses the installer's classifier for you, once, when
+both of these hold, decided from local files and the environment only (no server call):
+
+- an oMLX server is configured on this machine: `~/.omlx/settings.json` or the
+  managed server's `settings.json` exists with an API key, or `OMLX_API_KEY` is set
+  and non-empty (the existing server's key, as the client reads it, for a hand
+  setup that starts the server with `--api-key "$OMLX_API_KEY"` and never writes
+  the key to its settings; it does not configure the managed server); and
+- that server has the classifier downloaded: its `model_settings.json` names it,
+  or a folder with its name is in the server's `models` folder or in a folder
+  listed under `model.model_dirs` in its settings.
+
+This covers a hand setup with no saved dashboard record, an Ollama-only saved
+record with explicit oMLX calls, Auto with a configured server, and
+`PRISM_LOCAL_CODING_BACKEND=omlx`. It happens on inference, when a host task is
+prepared (before its binding is computed), and after a dashboard save; the
+dashboard page itself never writes, so until one of those happens the page shows
+no safety model selected. The write is compare-and-set: it never overwrites a
+choice (even an empty one), never saves an environment override, and never runs
+inside an approved execution.
+
+**One manual step for anyone left out:** with no configured server, or without
+the classifier downloaded, nothing is chosen and oMLX calls refuse. Install or
+download the classifier (see [Install and configure](#install-and-configure)),
+then choose it under **Settings → Local AI → Models → Safety model**.
+
+`PRISM_OMLX_CLASSIFIER_MODEL` still wins, is fixed when the process starts, is
+shown read-only, and an invalid value refuses instead of falling back to the
+saved choice. An operator classifier policy also makes the dashboard read-only;
+a direct request to change it is refused with 409, and a model outside the
+catalogue with 400. With an operator policy and nothing saved, the dashboard
+cannot choose a classifier, so only `PRISM_OMLX_CLASSIFIER_MODEL` can set it; the
+automatic one-time choice above still applies where it holds.
+
+### Reading a result that fell back
+
+When `local_backend` is set explicitly on the call and no `local_model` is given,
+`selection.source` reads `"explicit"` even though the model came from the saved
+role. That is the source of the backend choice. The fallback itself is shown by
+`fallback_from` and `fallback_attempts`, and `selection.requested_model` /
+`actual_model` show the two models.
+
 ## Upgrade an existing oMLX server
 
 Prism and oMLX are separate packages. Updating npm or restarting an MCP host
@@ -408,7 +554,10 @@ curl --fail --silent --show-error \
   http://127.0.0.1:8000/v1/models
 ```
 
-Confirm both `prism-coder-9b-mlx-8bit` and `Qwen3.8-27B-oQ4e-mtp` appear.
+Confirm both `prism-coder-9b-mlx-8bit` and `Qwen3.8-27B-oQ4e-mtp` appear. For a
+manual setup, also select the classifier under **Settings → Local AI → Models →
+Safety model**; a managed install does this for you, and without a choice every
+oMLX call refuses with `omlx_classifier_not_configured`.
 An OpenAI-compatible model listing alone does not prove the Prism control
 routes work. From your connected host, ask it to call the **MCP tool**
 `prism_infer` with these arguments (this is not a shell command):
@@ -543,7 +692,7 @@ one process share this lease. A busy lease refuses (`omlx_resource_busy`) before
 classification, and process exit releases it without lock-file
 cleanup. In-process inference and classification wait while an oMLX call owns
 the device. Unknown Ollama state, newly loaded Ollama weights, or available
-memory below a 2 GiB reserve aborts/withholds the generation. Daemons and
+memory below the reserve (2 GiB unless you raise it) aborts/withholds the generation. Daemons and
 downloaded model files remain in place. Legacy/unmodified MCP processes do not honor the lease;
 their contention is observed and rejected by the watcher.
 
@@ -623,8 +772,9 @@ A draft is advisory and requires independent host review; it is not final sign-o
 
 Set `PRISM_OMLX_CLASSIFIER_MODEL` in the MCP host's environment to the exact
 model ID advertised by your configured oMLX server, then reload the host. The
-selection is fixed for that process. With the variable absent, the classifier
-remains `prism-coder-9b-mlx-8bit`; an empty or malformed value is refused.
+selection is fixed for that process. With the variable absent, the classifier is
+the one saved under **Safety model** (a model from the installer's catalogue; see
+[the safety model](#the-safety-model)); an empty or malformed value is refused.
 An unavailable selected model refuses classification rather than selecting
 another model or provider.
 

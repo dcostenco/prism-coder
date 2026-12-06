@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { callLayer1, LAYER1_PROMPT, layer1ClassifierContent } from "../../src/utils/layer1.js";
-import { classifyOmlxBoundary, OMLX_LAYER1_MODEL, OMLX_LAYER1_TIMEOUT_MS, omlxLayer1Fetch } from "../../src/utils/omlxLayer1.js";
+import { classifyOmlxBoundary, OMLX_LAYER1_TIMEOUT_MS, omlxLayer1Fetch } from "../../src/utils/omlxLayer1.js";
+import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
+
+// The safety classifier is the installer catalogue choice that the test setup saves.
+const OMLX_LAYER1_MODEL = OMLX_CLASSIFIER_CATALOGUE[0].id;
 import { createOmlxTarget, type LocalGeneration, type OmlxRequest, type OmlxRuntime } from "../../src/utils/omlxProvider.js";
 import { historyTurnWindows } from "../../src/tools/prismInferHandler.js";
 

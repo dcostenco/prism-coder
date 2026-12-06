@@ -1,5 +1,6 @@
 import { OMLX_SETUP_MODELS, OMLX_SETUP_SOURCE_URL, OMLX_UPSTREAM_RELEASES_URL } from "../utils/omlxSetup.js";
 import { localImagePanelHTML, localImageScript } from "./localImageUI.js";
+import { localCodingFallbackPanelHTML, localCodingFallbackScript } from "./localCodingFallbackUI.js";
 const LOCAL_AI_RESULT_COPY = {
     reference: "Reference facts", observations: "AI observations",
     note: "AI output is not verified against the reference.", unavailable: "Reference information unavailable for this response.",
@@ -31,7 +32,7 @@ export function localCodingPanelHTML(): string {
       <p class="setting-desc">Models are detected from your servers. The same model may serve coder and reviewer. Unavailable IDs stay saved; explicit task choices take precedence. Ollama uses its configured local connection.</p>
       <form onsubmit="saveExecutionRoles(event)" style="display:grid;gap:12px;margin-top:18px">
         ${["coder", "reviewer"].map(role => `<label class="setting-label" for="execution-role-${role}">${role === "coder" ? "Coder" : "Reviewer"} execution</label><select class="setting-select" id="execution-role-${role}" style="width:100%" onchange="renderExecutionRoleDetail('${role}')" disabled></select><p class="setting-desc" id="execution-role-${role}-detail" style="margin:0;overflow-wrap:anywhere" aria-live="polite"></p>`).join("")}
-        <p class="setting-desc">Auto follows the local preferences and plan fallback policy. Exact local choices never switch models or cloud. Synalux-managed cloud uses your Synalux plan. Developer subscriptions do not supply API credits.</p>
+        <p class="setting-desc">Auto follows the local preferences and plan fallback policy. Exact local choices never switch backend or cloud, and a task that names its own model never switches model. A saved oMLX role model may fall back to its listed fallback models, below, before any generation has started. Synalux-managed cloud uses your Synalux plan. Developer subscriptions do not supply API credits.</p>
         <button class="skill-save-btn" id="execution-role-save" type="submit" disabled>Save execution roles</button>
         <p class="setting-desc" id="execution-role-status" aria-live="polite"></p>
       </form>
@@ -48,6 +49,7 @@ export function localCodingPanelHTML(): string {
         <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-coding-save" type="submit" disabled>Save coding preference</button><button class="skill-upload-btn" type="button" onclick="loadLocalCoding(false)">Check saved connection</button><button class="skill-upload-btn" id="local-coding-reload" type="button" title="Replace unsaved coding and role edits with the saved choices" onclick="loadLocalCoding(true)">Reload saved choices</button></div>
       </form>
       <p id="local-coding-saved" class="setting-desc" aria-live="polite"></p>
+      ${localCodingFallbackPanelHTML()}
       ${localImagePanelHTML()}
       <details style="margin-top:16px"><summary class="setting-label">Optional coding starter pack</summary>
       <p class="setting-desc">oMLX coding and review require the text safety classifier below. Image requests use the selected vision model for screening. The full pack needs at least 32 GiB unified memory and the disk space reported above.</p>
@@ -145,7 +147,7 @@ function renderLocalCodingMemory() {
         ['coder','reviewer'].forEach(function(role) {
             var id = document.getElementById('local-coding-' + backend + '-' + role).value;
             var model = localCodingModels[backend].filter(function(item) { return item.id === id; })[0];
-            var text = !id ? 'Uses the backend default. No role-specific model is saved.' : !model ? (localCodingDiscoveryErrors[backend] ? 'Inventory unavailable; model availability and memory are unknown.' : 'Saved model is unavailable. It will be refused rather than replaced.') :
+            var text = !id ? 'Uses the backend default. No role-specific model is saved.' : !model ? (localCodingDiscoveryErrors[backend] ? 'Inventory unavailable; model availability and memory are unknown.' : 'Saved model is unavailable. Without listed fallback models it is refused rather than replaced; with them, Prism tries those in order before generation starts.') :
                 localModelMemoryText(backend, model);
             if (backend === 'omlx' && model) {
                 var classifier = localCodingModels.omlx.filter(function(item) { return item.id === localCodingClassifier; })[0];
@@ -215,6 +217,7 @@ function loadLocalCoding(reset) {
         if (reset || !localCodingLoaded) {
             localCodingRevision = data.revision || '';
             renderExecutionRoles(data);
+            renderLocalFallbackPanel(data);
         }
         localCodingLoaded = true;
         document.getElementById('local-coding-memory').textContent = 'Host RAM estimate: ' + localAvailableRamText(data.availableMemoryBytes) + '. Load and prefill peaks depend on the request and current model residency. Runtime admission checks still apply.';
@@ -346,5 +349,5 @@ function testLocalAi() {
         } else if (data.output) result.textContent += localAiTestCopy.response + data.output;
     }).catch(function(error) { if (sequence === localAiTestSequence) { clearLocalAiImageResult(); result.textContent = localAiTestCopy.failed + error.message; } }).then(function() { button.disabled = false; });
 }
-` + localImageScript();
+` + localCodingFallbackScript() + localImageScript();
 }

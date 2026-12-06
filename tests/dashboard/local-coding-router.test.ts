@@ -6,6 +6,7 @@ import { OmlxError } from "../../src/utils/omlxProvider.js";
 import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import { LocalAiConflict } from "../../src/dashboard/localAiActions.js";
+import { resolveLocalCodingTuning } from "../../src/utils/localCodingTuning.js";
 
 const servers: Server[] = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve())))); });
@@ -19,7 +20,7 @@ async function fixture(overrides = {}, handle = handleLocalCodingRoutes) {
             setup: { install, start, status: async () => ({ supported: true, installed: false, memoryGB: 48, freeDiskGB: 100,
                 requirements: { memoryGB: 32, freeDiskGB: 40 }, models: [], job: null, server: { connected: false, models: [] } }) },
             settings: async () => saved,
-            snapshot: async () => ({ settings: saved, assignments: {}, image: {}, expected: {}, revision }),
+            snapshot: async () => ({ settings: saved, assignments: {}, image: {}, fallbacks: {}, fallbacksInvalid: false, tuning: resolveLocalCodingTuning(), tuningInvalid: false, classifier: null, expected: {}, revision }),
             hostProfiles: async () => [], cloudStatus: async () => "unknown",
             saveModels: async (value, expected) => {
                 if (expected !== revision) throw new LocalAiConflict("Preferences changed");

@@ -242,7 +242,7 @@ describe("real text entrypoints use the operator-owned policy", () => {
             .mockResolvedValue({ ok: true, text: "OBVIOUS_NOT_RESERVED", doneReason: "stop" });
         const adapter = classifier.omlxLayer1Fetch(generate);
         const verdict = await callLayer1("Return exactly READY.", "http://127.0.0.1:8000/v1",
-            classifier.OMLX_LAYER1_MODEL, adapter, undefined, { deterministic: false, strictErrors: true, readOversizeWhole: true });
+            "synthetic-classifier-model", adapter, undefined, { deterministic: false, strictErrors: true, readOversizeWhole: true });
         expect(verdict).toBe("ERROR"); expect(generate).toHaveBeenCalledTimes(1);
         expect(globalThis.fetch).not.toHaveBeenCalled();
     });

@@ -16,7 +16,8 @@
  * ═══════════════════════════════════════════════════════════════════
  */
 
-import { mkdirSync } from "fs";
+import { mkdirSync, rmSync } from "fs";
+import { vi } from "vitest";
 import { join } from "path";
 import { config } from "dotenv";
 
@@ -39,6 +40,25 @@ delete process.env.PRISM_SYNALUX_BASE_URL;
 export const TEMP_DIR = join(process.cwd(), "tests", ".tmp");
 
 // ─── Environment Setup ───────────────────────────────────────────
+// No test may read the real home directory (an installed oMLX server, settings, caches):
+// everything that asks the OS for the home directory gets an empty per-process folder.
+// A test that needs files in a home sets its own HOME.
+// The real home is kept in PRISM_TEST_REAL_HOME for the few tests that probe the machine's
+// own tools (for example the Python browser runtime); only the first file of a process
+// records it, so later files never mistake the empty home for the real one.
+{
+  process.env.PRISM_TEST_REAL_HOME ??= process.env.HOME ?? "";
+  const home = join(TEMP_DIR, `home-${process.pid}`);
+  // Emptied on every use: a reused process ID must never land on a leftover.
+  rmSync(home, { recursive: true, force: true });
+  mkdirSync(home, { recursive: true });
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+}
+
+// Nor may a test inherit the oMLX server key, endpoint or model of the machine running it.
+for (const name of ["OMLX_API_KEY", "OMLX_BASE_URL", "OMLX_MODEL"]) delete process.env[name];
+
 // Force local storage mode so tests never hit Supabase
 process.env.PRISM_STORAGE = "local";
 
@@ -59,6 +79,22 @@ process.env.PRISM_SKILL_SYNC_DISABLED = "true";
 // ─── Directory Setup ─────────────────────────────────────────────
 // Ensure the temp directory exists before any test uses it
 mkdirSync(TEMP_DIR, { recursive: true });
+
+// oMLX coding needs a selected safety classifier (unset refuses). Tests start with the
+// installer's catalogue choice saved, written straight to this process's settings file. The
+// catalogue module is loaded only to read the ID and then dropped from the module registry,
+// so a test that mocks a dependency of the installer still sees its own mock. A test about
+// the unset case clears or replaces the value itself.
+{
+  const { createClient } = await import("@libsql/client");
+  const { OMLX_CLASSIFIER_CATALOGUE } = await import("../src/utils/omlxSetup.js");
+  const client = createClient({ url: `file:${process.env.PRISM_CONFIG_PATH}` });
+  await client.execute("CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+  await client.execute({ sql: "INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    args: ["omlx_classifier_model_v1", OMLX_CLASSIFIER_CATALOGUE[0].id] });
+  client.close();
+  vi.resetModules();
+}
 
 // Pure model tests inject transport; they must not compete for the host's
 // physical device lease. Explicit-port child-process tests exercise real leases.

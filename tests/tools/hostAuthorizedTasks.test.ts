@@ -41,6 +41,9 @@ const ask = (): PrismInferArgs => ({ prompt: "Draft a Python identity helper.", 
     cloud_fallback: false, escalation: "report", verify: false });
 async function fixture(verdict = "OBVIOUS_NOT_RESERVED") {
     const { createOmlxTarget } = await import("../../src/utils/omlxProvider.js");
+    // This task's settings file is a fresh one: it gets an explicit safety model, not the machine's own server.
+    const { OMLX_CLASSIFIER_CATALOGUE } = await import("../../src/utils/omlxSetup.js");
+    await (await import("../../src/storage/configStorage.js")).setSetting("omlx_classifier_model_v1", OMLX_CLASSIFIER_CATALOGUE[0].id);
     const target = createOmlxTarget("http://127.0.0.1:18000/v1", "fixture-coder", 65536, "synthetic-host-test-key");
     const generate = vi.fn(async () => ({ ok: true as const, text: "def identity(value):\n    return value\n", doneReason: "stop" as const }));
     const deps = { entitlements: { ...FREE_ENTITLEMENTS, plan: "standard", source: "portal", model_ceiling: "27b",

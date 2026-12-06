@@ -1,0 +1,197 @@
+/**
+ * The page: the Fallback models, Tuning and Safety model sections, run in JSDOM
+ * against the real dashboard script with a scripted API.
+ */
+import { afterEach, describe, expect, it } from "vitest";
+import { JSDOM } from "jsdom";
+import { localCodingPanelHTML, localCodingScript } from "../../src/dashboard/localCodingUI.js";
+import { LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS } from "../../src/utils/localCodingTuning.js";
+
+const GIB = 1024 ** 3;
+const PRIMARY = "synthetic-page-primary";
+const MODELS = ["synthetic-page-one", "synthetic-page-two", "synthetic-page-three", "synthetic-page-four"];
+const CLASSIFIER = "synthetic-page-classifier";
+const windows: JSDOM[] = [];
+afterEach(() => { windows.splice(0).forEach(dom => dom.window.close()); });
+
+interface Options { lists?: Record<string, string[]>; limit?: number; locked?: "environment" | "policy" | null; saved?: string | null; invalid?: boolean;
+    inventory?: Array<Record<string, unknown>>; tuning?: Record<string, number>; tuningInvalid?: boolean }
+function fixture(options: Options = {}) {
+    let revision = "a".repeat(64);
+    const posts: Array<{ path: string; body: any }> = [];
+    const state = { lists: { coder: [] as string[], reviewer: [] as string[], ...(options.lists ?? {}) }, tuning: { ...LOCAL_CODING_TUNING_DEFAULTS, ...(options.tuning ?? {}) }, saved: options.saved ?? null };
+    const inventory = options.inventory ?? [PRIMARY, ...MODELS, CLASSIFIER].map(id => ({ id, loaded: false, weightBytes: 6 * GIB, contextTokens: 32_768, residentEstimateBytes: 6 * GIB }));
+    const dom = new JSDOM(localCodingPanelHTML(), { url: "http://127.0.0.1", runScripts: "outside-only" }); windows.push(dom);
+    const reply = (body: unknown, ok = true) => ({ ok, json: async () => body }) as Response;
+    dom.window.fetch = async (url: any, init: any) => {
+        const path = String(url).replace("/api/local-coding", "");
+        if (init?.method === "POST") {
+            const body = JSON.parse(init.body); posts.push({ path, body });
+            if (body.revision !== revision) return reply({ error: "Preferences changed. Use Reload saved choices, then review and retry." }, false);
+            if (path === "/fallback-preferences") { state.lists = { coder: [], reviewer: [], ...body.fallbacks.omlx }; revision = "b".repeat(64); }
+            else if (path === "/tuning-preferences") { state.tuning = { ...LOCAL_CODING_TUNING_DEFAULTS, ...body.tuning }; revision = "c".repeat(64); }
+            else if (path === "/classifier-preference") { state.saved = body.model; revision = "d".repeat(64); }
+            return reply({ saved: true });
+        }
+        if (path.startsWith("/image-models")) return reply({ settings: {}, discovered: { omlx: [], ollama: [] }, discoveryErrors: {}, availableMemoryBytes: 20 * GIB, canManage: true });
+        return reply({ settings: { backend: "omlx", source: "existing", models: { omlx: { coder: PRIMARY, reviewer: PRIMARY } } }, assignments: {}, revision,
+            executionCatalog: { cloud: { status: "entitled" }, hosts: [] }, preference: { envOverride: null }, canManage: true,
+            connection: { connected: true, control: true, model: PRIMARY, models: inventory.map(model => model.id) },
+            discovered: { omlx: inventory, ollama: [] }, discoveryErrors: {}, availableMemoryBytes: 20 * GIB, requiredClassifier: CLASSIFIER,
+            managed: { supported: true, installed: true, models: [], freeDiskGB: 100, job: null, server: { connected: true } },
+            fallbacks: { value: { coder: state.lists.coder, reviewer: state.lists.reviewer }, invalid: options.invalid === true, limit: options.limit ?? 3, primaries: { coder: PRIMARY, reviewer: PRIMARY } },
+            tuning: { value: state.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: options.tuningInvalid === true },
+            classifier: { saved: state.saved, effective: options.locked ? CLASSIFIER : state.saved, catalogue: [CLASSIFIER], locked: options.locked ?? null } });
+    };
+    dom.window.eval(localCodingScript());
+    const doc = dom.window.document, w = dom.window as any;
+    const el = (id: string) => doc.getElementById(id) as HTMLElement;
+    const items = (role: string) => [...doc.querySelectorAll(`#local-fallback-${role}-list li`)].map(li => li.firstElementChild!.textContent);
+    return { dom, w, posts, el, items, load: () => w.loadLocalCoding(true), setRevision: (value: string) => { revision = value; },
+        add: (role: string, id: string) => { (el(`local-fallback-${role}-add`) as HTMLSelectElement).value = id; w.addLocalFallback(role); },
+        button: (role: string, label: string, id: string) => doc.querySelector(`#local-fallback-${role}-list button[aria-label="${label} ${id}"]`) as HTMLButtonElement,
+        save: () => w.saveLocalFallbacks({ preventDefault() {} }), state };
+}
+
+describe("fallback models", () => {
+    it("shows the saved lists in order with the admission inputs, and no promise of fit", async () => {
+        const f = fixture({ lists: { coder: [MODELS[1], MODELS[0]] } });
+        await f.load();
+        expect(f.items("coder")).toEqual([MODELS[1], MODELS[0]]);
+        const detail = f.el("local-fallback-coder-list").querySelector("li .setting-desc")!.textContent!;
+        expect(detail).toContain("Server size 6.0 GiB");
+        expect(detail).toContain("context 32768 tokens");
+        expect(detail).toContain("memory available now 20.0 GiB");
+        expect(detail).toContain("reserve 2.0 GiB");
+        const section = f.el("local-fallback-title").parentElement!.textContent!;
+        expect(section).toContain("not a promise that a model will fit");
+        expect(section).not.toMatch(/guarantee|always fits|fits for sure/i);
+    });
+    it("offers only models with a known size and context, never the primary or one already listed", async () => {
+        const f = fixture({ lists: { coder: [MODELS[0]] }, inventory: [
+            { id: PRIMARY, loaded: false, weightBytes: GIB, contextTokens: 8192 }, { id: MODELS[0], loaded: false, weightBytes: GIB, contextTokens: 8192 },
+            { id: MODELS[1], loaded: false, weightBytes: GIB, contextTokens: 8192 }, { id: "synthetic-no-context", loaded: false, weightBytes: GIB },
+            { id: "synthetic-no-size", loaded: false, contextTokens: 8192 }] });
+        await f.load();
+        const options = [...(f.el("local-fallback-coder-add") as HTMLSelectElement).options].map(option => option.value).filter(Boolean);
+        expect(options).toEqual([MODELS[1]]);
+    });
+    it("adds, removes and reorders, and saves the order shown", async () => {
+        const f = fixture();
+        await f.load();
+        f.add("coder", MODELS[2]); f.add("coder", MODELS[0]); f.add("coder", MODELS[3]);
+        expect(f.items("coder")).toEqual([MODELS[2], MODELS[0], MODELS[3]]);
+        f.button("coder", "Move up", MODELS[3]).click();
+        f.button("coder", "Remove", MODELS[2]).click();
+        expect(f.items("coder")).toEqual([MODELS[3], MODELS[0]]);
+        expect(f.button("coder", "Move up", MODELS[3]).disabled).toBe(true);
+        expect(f.button("coder", "Move down", MODELS[0]).disabled).toBe(true);
+        f.add("reviewer", MODELS[1]);
+        await f.save();
+        expect(f.posts).toEqual([{ path: "/fallback-preferences", body: { fallbacks: { omlx: { coder: [MODELS[3], MODELS[0]], reviewer: [MODELS[1]] } }, revision: "a".repeat(64) } }]);
+        expect(f.items("coder")).toEqual([MODELS[3], MODELS[0]]);
+        expect(f.el("local-fallback-status").textContent).toContain("Saved");
+    });
+    it("stops adding at the limit and says why", async () => {
+        const f = fixture({ limit: 2, lists: { coder: [MODELS[0], MODELS[1]] } });
+        await f.load();
+        expect((f.el("local-fallback-coder-add") as HTMLSelectElement).disabled).toBe(true);
+        expect(f.el("local-fallback-coder-detail").textContent).toContain("at its limit");
+        f.add("coder", MODELS[2]);
+        expect(f.items("coder")).toEqual([MODELS[0], MODELS[1]]);
+    });
+    it("reports a revision conflict and keeps the edit for another try", async () => {
+        const f = fixture();
+        await f.load();
+        f.add("coder", MODELS[0]);
+        f.setRevision("e".repeat(64));
+        await f.save();
+        expect(f.el("local-fallback-status").textContent).toContain("Preferences changed");
+        expect(f.items("coder")).toEqual([MODELS[0]]);
+        expect((f.el("local-fallback-save") as HTMLButtonElement).disabled).toBe(false);
+        await f.load();
+        expect(f.items("coder")).toEqual([]);
+    });
+    it("says when the stored list could not be read", async () => {
+        const f = fixture({ invalid: true });
+        await f.load();
+        expect(f.el("local-fallback-status").textContent).toContain("could not be read");
+        expect(f.items("coder")).toEqual([]);
+    });
+    it("explains that a task naming its own model never falls back", async () => {
+        const f = fixture();
+        expect(f.el("local-fallback-form").parentElement!.textContent).toContain("A task that names its own model never falls back");
+    });
+});
+
+describe("tuning", () => {
+    it("shows each value with its bounds, the reserve in GiB, and saves bounded numbers", async () => {
+        const f = fixture({ tuning: { maxFallbacks: 2, reserveBytes: 4 * GIB } });
+        await f.load();
+        const input = (name: string) => f.el("local-tuning-" + name) as HTMLInputElement;
+        expect(input("maxFallbacks").value).toBe("2");
+        expect(input("reserveBytes").value).toBe("4");
+        expect(input("reserveBytes").min).toBe("2");
+        expect(input("classifierReadTimeoutMs").min).toBe("1000");
+        expect(input("classifierReadTimeoutMs").max).toBe("300000");
+        input("reserveBytes").value = "6"; input("primaryRetryCount").value = "0";
+        await f.w.saveLocalTuning({ preventDefault() {} });
+        expect(f.posts[0]).toMatchObject({ path: "/tuning-preferences", body: { revision: "a".repeat(64), tuning: { reserveBytes: 6 * GIB, primaryRetryCount: 0, maxFallbacks: 2 } } });
+        expect(Object.keys(f.posts[0].body.tuning).sort()).toEqual(Object.keys(LOCAL_CODING_TUNING_DEFAULTS).sort());
+    });
+    it("shows a server refusal and keeps the form for another try", async () => {
+        const f = fixture();
+        await f.load();
+        f.setRevision("e".repeat(64));
+        await f.w.saveLocalTuning({ preventDefault() {} });
+        expect(f.el("local-tuning-status").textContent).toContain("Preferences changed");
+        expect((f.el("local-tuning-save") as HTMLButtonElement).disabled).toBe(false);
+    });
+    it("says when stored values could not be read", async () => {
+        const f = fixture({ tuningInvalid: true });
+        await f.load();
+        expect(f.el("local-tuning-status").textContent).toContain("could not be read");
+    });
+});
+
+describe("safety model", () => {
+    it("lets the choice be saved when nothing fixes it", async () => {
+        const f = fixture({ saved: null });
+        await f.load();
+        const select = f.el("local-classifier-select") as HTMLSelectElement;
+        expect(select.disabled).toBe(false);
+        expect([...select.options].map(option => option.value)).toEqual(["", CLASSIFIER]);
+        select.value = CLASSIFIER;
+        await f.w.saveLocalClassifier({ preventDefault() {} });
+        expect(f.posts).toEqual([{ path: "/classifier-preference", body: { model: CLASSIFIER, revision: "a".repeat(64) } }]);
+        expect(f.state.saved).toBe(CLASSIFIER);
+    });
+    it("does not post an empty choice", async () => {
+        const f = fixture({ saved: null });
+        await f.load();
+        await f.w.saveLocalClassifier({ preventDefault() {} });
+        expect(f.posts).toEqual([]);
+        expect(f.el("local-classifier-status").textContent).toContain("Without a choice");
+    });
+    it.each([["environment", "PRISM_OMLX_CLASSIFIER_MODEL"], ["policy", "operator safety policy"]] as const)("is read-only when the %s fixes it", async (locked, words) => {
+        const f = fixture({ locked });
+        await f.load();
+        expect((f.el("local-classifier-select") as HTMLSelectElement).disabled).toBe(true);
+        expect((f.el("local-classifier-save") as HTMLButtonElement).disabled).toBe(true);
+        expect((f.el("local-classifier-select") as HTMLSelectElement).value).toBe(CLASSIFIER);
+        expect(f.el("local-classifier-detail").textContent).toContain(words);
+    });
+});
+
+describe("the texts that used to promise refusal", () => {
+    it("tell the user the saved model may fall back to its listed models", async () => {
+        const f = fixture();
+        await f.load();
+        const reviewer = f.el("local-coding-omlx-reviewer") as HTMLSelectElement;
+        const option = f.dom.window.document.createElement("option"); option.value = "synthetic-gone"; option.textContent = "gone"; reviewer.appendChild(option);
+        reviewer.value = "synthetic-gone";
+        f.w.renderLocalCodingMemory();
+        expect(f.el("local-coding-omlx-reviewer-memory").textContent).toContain("Without listed fallback models it is refused rather than replaced");
+        expect(f.el("local-coding-form").parentElement!.textContent).not.toContain("never switch models or cloud");
+    });
+});
