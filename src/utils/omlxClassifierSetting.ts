@@ -5,7 +5,7 @@
  * omlx_classifier_not_advertised, the dashboard says so); it is never replaced by another one. */
 import { compareAndSetSetting, getSetting } from "../storage/configStorage.js";
 import { OMLX_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
-import { isLocalCodingModelId } from "./localCodingSettings.js";
+import { isLocalCodingModelId, readLocalCodingSettings } from "./localCodingSettings.js";
 import { inApprovedExecution } from "./approvedExecutionScope.js";
 import { omlxClassifierPolicyConfigured } from "./omlxClassifierPolicy.js";
 import { inspectOmlxCodingModels } from "./omlxProvider.js";
@@ -59,16 +59,28 @@ export function chooseRegisteredOmlxClassifier(models: readonly RegisteredOmlxMo
  * read-only; an unreachable server chooses nothing. Compare-and-set: a chosen value is never overwritten. Never
  * persists an environment override and never runs inside an approved execution. Returns the saved value. */
 export async function migrateOmlxClassifierSetting(options: { registered?: () => Promise<readonly RegisteredOmlxModel[]> } = {}): Promise<string | null> {
+    return (await chooseOmlxClassifierNow(options)).value;
+}
+/** The same, and whether the server's model list could not be read at all (so the refusal can say to start the server). */
+async function chooseOmlxClassifierNow(options: { registered?: () => Promise<readonly RegisteredOmlxModel[]> }): Promise<{ value: string | null; serverUnreachable: boolean }> {
     const saved = await readSavedOmlxClassifier();
-    if (saved !== null) return saved;
-    if (environmentOverride !== undefined || inApprovedExecution()) return null;
+    if (saved !== null) return { value: saved, serverUnreachable: false };
+    if (environmentOverride !== undefined || inApprovedExecution()) return { value: null, serverUnreachable: false };
     let models: readonly RegisteredOmlxModel[];
     try { models = await (options.registered ?? (() => inspectOmlxCodingModels()))(); }
-    catch { return null; }
+    catch { return { value: null, serverUnreachable: true }; }
     const chosen = chooseRegisteredOmlxClassifier(models);
-    if (chosen === null) return null;
+    if (chosen === null) return { value: null, serverUnreachable: false };
     await compareAndSetSetting(OMLX_CLASSIFIER_MODEL_KEY, chosen, { [OMLX_CLASSIFIER_MODEL_KEY]: null });
-    return readSavedOmlxClassifier();
+    return { value: await readSavedOmlxClassifier(), serverUnreachable: false };
+}
+/** Nothing is chosen and nothing can be: no safety model is saved, and none qualified is registered (or the server cannot be reached). */
+export class OmlxClassifierNotConfiguredError extends Error {
+    constructor(readonly serverUnreachable: boolean) { super(OMLX_CLASSIFIER_NOT_CONFIGURED); this.name = "OmlxClassifierNotConfiguredError"; }
+}
+/** Whether the oMLX server is the one Prism manages (its start is part of a request, so the choice has to wait for it). */
+export async function omlxSourceIsManaged(): Promise<boolean> {
+    try { return (await readLocalCodingSettings()).source === "managed"; } catch { return false; }
 }
 
 /** The classifier model for one request (resolve once per request). The
@@ -80,8 +92,9 @@ export async function resolveOmlxClassifierModel(options: { migrate?: boolean } 
         return environmentOverride;
     }
     let saved = await readSavedOmlxClassifier();
+    let serverUnreachable = false;
     // A read-only caller (the dashboard page) passes migrate: false and never writes.
-    if (saved === null && options.migrate !== false) saved = await migrateOmlxClassifierSetting();
-    if (saved === null || !isLocalCodingModelId(saved)) throw new Error(OMLX_CLASSIFIER_NOT_CONFIGURED);
+    if (saved === null && options.migrate !== false) ({ value: saved, serverUnreachable } = await chooseOmlxClassifierNow({}));
+    if (saved === null || !isLocalCodingModelId(saved)) throw new OmlxClassifierNotConfiguredError(serverUnreachable);
     return saved;
 }

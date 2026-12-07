@@ -47,7 +47,8 @@ export interface InferMetricRow {
     completion_tokens?: number;
     latency_ms?: number;
     ram_free_mb?: number;
-    /** Stable ID supplied by external spools. Null for native MCP rows. */
+    /** Identifies the row: supplied by external spools, or a request id for a native request (so the unloads that finish after
+     *  its answer can be recorded on it). */
     source_event_id?: string;
     /** Prior turns sent with this call. 0 for a single-turn call. Without it,
      *  "how often does a host actually pass history" needs a transcript scan

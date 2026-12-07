@@ -138,7 +138,9 @@ All notable changes to this project will be documented in this file.
   classifier in the installer's data (never by size or name; the lower ID on a tie).
   With none qualified nothing is chosen and every oMLX request is refused with
   `omlx_classifier_not_configured` and a step that says where to choose one; the rules
-  floor never stands in. A fresh managed install selects the classifier it has just
+  floor never stands in. With the managed server stopped, the automatic choice waits
+  until the request has started the server, and a refusal with the server down says to
+  start it. A fresh managed install selects the classifier it has just
   downloaded. The write is compare-and-set and never overwrites a choice or saves an
   environment override.
   It happens on inference, host-task preparation and after a dashboard save; the

@@ -167,6 +167,59 @@ describe("choosing the classifier from the registered models", () => {
     });
 });
 
+describe("the managed server, stopped, with nothing chosen", () => {
+    const answer = "def f():\n    return 1\n";
+    const setUp = async (start: () => void) => {
+        await m.storage.setSetting(m.settings.LOCAL_CODING_SETTING_KEY, JSON.stringify({ backend: "omlx", source: "managed" }));
+        const order: string[] = [];
+        const target = (model: string) => m.provider.createOmlxTarget("http://127.0.0.1:8000/v1", model, 65_536, "synthetic-key");
+        const omlx = {
+            // Detection is where the managed server is started.
+            detect: vi.fn(async (model?: string) => { order.push("detect"); start(); return target(model ?? WORKER); }),
+            acquire: vi.fn(async () => async () => {}), recover: vi.fn(async () => {}), listLoaded: vi.fn(async () => new Set<string>()), unload: vi.fn(async () => {}),
+            generate: vi.fn(async (t: { model: string }) => { order.push("generate:" + t.model);
+                return { ok: true as const, text: m.setup.OMLX_CLASSIFIER_CATALOGUE.some(entry => entry.id === t.model) ? "OBVIOUS_NOT_RESERVED" : answer, doneReason: "stop" }; }) };
+        const deps = { omlx, entitlements, freemem: () => 30 * 1024 ** 3, listTags: vi.fn(), listLoaded: vi.fn(), ollamaUrl: "http://127.0.0.1:11434",
+            callLocal: vi.fn(), callCloud: vi.fn(), classifierInputPolicy: async () => null, secondReadPolicy: async () => null } as unknown as InferDeps;
+        const ask = { prompt: "Draft a Python identity helper.", mode: "code" as const, local_backend: "omlx" as const, local_model: WORKER, cloud_fallback: false, escalation: "report" as const, verify: false };
+        return { omlx, deps, order, ask };
+    };
+    beforeEach(() => { server.models = new Error("the managed server is stopped"); });
+    it("starts the server first, then chooses the qualified classifier from what it lists, and the request goes on", async () => {
+        const qualified = m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id;
+        const f = await setUp(() => { server.models = [...REGISTERED, { id: qualified }]; });
+        const result = await m.handler.runInfer(f.ask, f.deps);
+        expect(result).toMatchObject({ backend: "omlx", output: answer, gate_outcome: { status: "success" } });
+        expect(Object.keys(result)).not.toContain("classifier_qualified");
+        expect(await saved()).toBe(qualified);
+        expect(f.order[0]).toBe("detect");
+        expect(f.order.indexOf("generate:" + qualified)).toBeGreaterThan(0);
+        expect(f.order.indexOf("generate:" + WORKER)).toBeGreaterThan(f.order.indexOf("generate:" + qualified));
+    });
+    it("fails closed when the started server lists no qualified model: refused before anything generates, with nothing chosen", async () => {
+        const f = await setUp(() => { server.models = REGISTERED; });
+        const result = await m.handler.runInfer(f.ask, f.deps);
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_configured" }, next_step: expect.stringContaining("Choose a safety model in Settings") });
+        expect(f.omlx.detect).toHaveBeenCalled();
+        expect(f.omlx.generate).not.toHaveBeenCalled();
+        expect(await saved()).toBe("<absent>");
+    });
+    it("says to start the server when it still cannot be reached after the attempt", async () => {
+        const f = await setUp(() => {});
+        const result = await m.handler.runInfer(f.ask, f.deps);
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_configured" }, next_step: expect.stringContaining("Start it (prism local start)") });
+        expect(f.omlx.generate).not.toHaveBeenCalled();
+    });
+    it("a server that is not the managed one still refuses before any provider is contacted", async () => {
+        await m.storage.setSetting(m.settings.LOCAL_CODING_SETTING_KEY, JSON.stringify({ backend: "omlx", source: "existing" }));
+        const f = await setUp(() => { server.models = [...REGISTERED, { id: m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id }]; });
+        await m.storage.setSetting(m.settings.LOCAL_CODING_SETTING_KEY, JSON.stringify({ backend: "omlx", source: "existing" }));
+        const result = await m.handler.runInfer(f.ask, f.deps);
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_configured" } });
+        expect(f.omlx.detect).not.toHaveBeenCalled();
+    });
+});
+
 describe("a saved model the server no longer lists", () => {
     const UNLISTED = "synthetic-saved-but-unregistered";
     it("is reported unavailable by the dashboard and never replaced by another model", async () => {
@@ -255,9 +308,9 @@ describe("refusal at every entry point, with zero generation requests", () => {
         const deps = { omlx, entitlements, freemem: () => 30 * 1024 ** 3, listTags: vi.fn(), listLoaded: vi.fn(), ollamaUrl: "http://127.0.0.1:11434",
             callLocal: vi.fn(), callCloud: vi.fn(), callLayer1: vi.fn(async () => "OBVIOUS_NOT_RESERVED") } as unknown as InferDeps;
         const result = await m.handler.runInfer(ask(), deps);
-        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_configured" }, next_step: expect.stringContaining("Choose a safety model in Settings") });
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_configured" }, next_step: expect.stringContaining(value === undefined ? "Start it (prism local start)" : "Choose a safety model in Settings") });
         await expect(m.handler.runInfer({ ...ask(), escalation: undefined }, deps)).rejects.toThrow("omlx_classifier_not_configured");
-        await expect(m.handler.runInfer({ ...ask(), escalation: undefined }, deps)).rejects.toThrow(/Choose a safety model in Settings/);
+        await expect(m.handler.runInfer({ ...ask(), escalation: undefined }, deps)).rejects.toThrow(value === undefined ? /Start it \(prism local start\), then choose a safety model in Settings/ : /Choose a safety model in Settings/);
         for (const call of [omlx.detect, omlx.acquire, omlx.generate, deps.callLayer1, deps.callLocal, deps.callCloud]) expect(call).not.toHaveBeenCalled();
     });
     it.each([["absent", undefined], ["malformed", MALFORMED]])("the natural-language memory boundary with a classifier that is %s", async (_name, value) => {

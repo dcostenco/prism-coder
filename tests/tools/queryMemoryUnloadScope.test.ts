@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { queryMemoryNaturalHandler, type QueryMemoryNaturalDeps } from "../../src/tools/queryMemoryNaturalHandler.js";
 import { classifyOmlxBoundary, withDeferredOmlxUnloads } from "../../src/utils/omlxLayer1.js";
 import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
-import { createOmlxTarget, type OmlxRuntime } from "../../src/utils/omlxProvider.js";
+import { OMLX_UNLOAD_WINDOW_MS, OmlxError, createOmlxTarget, type OmlxRuntime } from "../../src/utils/omlxProvider.js";
 import type { PrismEntitlements } from "../../src/utils/entitlements.js";
 
 const CLASSIFIER = OMLX_CLASSIFIER_CATALOGUE[0].id;
@@ -40,6 +40,29 @@ describe("a composite request unloads the safety model once, at its end", () => 
         expect(f.provider.unloadIdle).toHaveBeenCalledTimes(1);
         expect(f.provider.unloadIdle).toHaveBeenCalledWith(f.target, expect.any(Number));
         expect(f.events.slice(-3)).toEqual(["acquire", "unload", "release"]);
+    });
+    it("waiting for the device at the end is bounded by the unload window, and a busy device is logged, never thrown", async () => {
+        const f = runtime();
+        const first = vi.mocked(f.provider.acquire).getMockImplementation()!;
+        vi.mocked(f.provider.acquire).mockImplementationOnce(first).mockRejectedValue(new OmlxError("omlx_resource_busy"));
+        await withDeferredOmlxUnloads(async () => { await classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3); }, { wait: true });
+        expect(f.provider.unloadIdle).not.toHaveBeenCalled();
+        const options = vi.mocked(f.provider.acquire).mock.calls.at(-1)![1] as { deadlineMs: number };
+        expect(options.deadlineMs).toBeGreaterThan(Date.now() - 1_000);
+        expect(options.deadlineMs - Date.now()).toBeLessThanOrEqual(OMLX_UNLOAD_WINDOW_MS);
+    });
+    it("is a registered background task, so shutdown waits for it within the registry's bound", async () => {
+        const { BackgroundTaskRegistry } = await import("../../src/utils/backgroundTasks.js");
+        const f = runtime();
+        let open!: () => void;
+        const gate = new Promise<void>(resolve => { open = resolve; });
+        f.provider.unloadIdle.mockImplementation(async () => { await gate; return { unloaded: true }; });
+        const before = BackgroundTaskRegistry.tasks.size;
+        await withDeferredOmlxUnloads(async () => { await classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3); });
+        await vi.waitFor(() => expect(BackgroundTaskRegistry.tasks.size).toBe(before + 1));
+        open();
+        await BackgroundTaskRegistry.awaitAll(5_000);
+        expect(f.provider.unloadIdle).toHaveBeenCalledTimes(1);
     });
     it("outside a scope the read unloads at once, as a standalone read", async () => {
         const f = runtime();

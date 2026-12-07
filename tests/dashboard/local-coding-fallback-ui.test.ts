@@ -206,6 +206,14 @@ describe("safety model", () => {
         await f.load();
         expect(f.el("local-classifier-detail").textContent).toContain("not qualified as a safety classifier");
     });
+    it("says to start the server when it did not answer and nothing can be listed", async () => {
+        const f = fixture({ saved: null });
+        await f.load();
+        f.w.renderLocalClassifier({ canManage: true, discoveryErrors: { omlx: "unavailable" }, classifier: { registered: [], qualified: [], saved: null, unavailable: false, locked: null } });
+        expect(f.el("local-classifier-detail").textContent).toContain("Start it (prism local start)");
+        f.w.renderLocalClassifier({ canManage: true, discoveryErrors: { omlx: null }, classifier: { registered: [], qualified: [], saved: null, unavailable: false, locked: null } });
+        expect(f.el("local-classifier-detail").textContent).toBe("");
+    });
     it("does not post an empty choice", async () => {
         const f = fixture({ saved: null });
         await f.load();
@@ -290,6 +298,24 @@ describe("keep loaded", () => {
         const boxes = () => [...doc.querySelectorAll<HTMLInputElement>("#local-keep-loaded-list input[type=checkbox]")];
         return { w, doc, posts, boxes, load: () => w.loadLocalCoding(true), save: () => w.saveLocalKeepLoaded({ preventDefault() {} }) };
     }
+    it("a model the server does not list is shown disabled with its reason, unless it is already kept, which can still be released", async () => {
+        const p = page({ "synthetic-page-gone": { keepLoaded: true } });
+        await p.load();
+        const box = (id: string) => p.boxes().find(entry => entry.getAttribute("data-model") === id)!;
+        // The safety model is not in the server's list here; the kept one is not either.
+        expect(box(CLASSIFIER).disabled).toBe(true);
+        expect(box(CLASSIFIER).parentElement!.textContent).toContain("cannot be kept loaded");
+        expect(box("synthetic-page-gone").disabled).toBe(false);
+        expect(box("synthetic-page-gone").parentElement!.textContent).toContain("untick to release");
+        expect(box(PRIMARY).disabled).toBe(false);
+        box("synthetic-page-gone").checked = false;
+        await p.save();
+        const post = p.posts.find(entry => entry.path === "/keep-loaded-preferences")!;
+        expect(post.body.keepLoaded.omlx).toEqual({ [PRIMARY]: { keepLoaded: false }, [KEPT]: { keepLoaded: false }, "synthetic-page-gone": { keepLoaded: false } });
+    });
+    it("says plainly that an unreadable record unloads every model", () => {
+        expect(localCodingScript()).toContain("every model is unloaded after each request");
+    });
     it("lists each model once, including the saved models and the safety model, all unticked by default", async () => {
         const p = page();
         await p.load();
@@ -305,7 +331,7 @@ describe("keep loaded", () => {
         p.boxes().find(box => box.getAttribute("data-model") === KEPT)!.checked = false;
         await p.save();
         const post = p.posts.find(entry => entry.path === "/keep-loaded-preferences")!;
-        expect(post.body).toEqual({ keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: true }, [KEPT]: { keepLoaded: false }, [CLASSIFIER]: { keepLoaded: false } } }, revision: "a".repeat(64) });
+        expect(post.body).toEqual({ keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: true }, [KEPT]: { keepLoaded: false } } }, revision: "a".repeat(64) });
         expect(p.boxes().filter(box => box.checked).map(box => box.getAttribute("data-model"))).toEqual([PRIMARY]);
         expect(p.doc.getElementById("local-keep-loaded-status")!.textContent).toBe("Saved. No models were loaded.");
     });

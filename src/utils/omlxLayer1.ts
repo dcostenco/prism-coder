@@ -1,5 +1,5 @@
 /** Adapt classifier requests to the owned local oMLX provider. */
-import { OMLX_ADMISSION_WINDOW_MS, OmlxError, guardedOmlxGenerate, omlxGenerationStarted, unloadAfterUse, withInferenceResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "./omlxProvider.js";
+import { OMLX_ADMISSION_WINDOW_MS, OMLX_UNLOAD_WINDOW_MS, OmlxError, guardedOmlxGenerate, omlxGenerationStarted, unloadAfterUse, withInferenceResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "./omlxProvider.js";
 import { validateOmlxMessages, type OmlxImageMessage } from "./omlxImages.js";
 import { callLayer1, classifyDeterministicLayer1, LAYER1_PROMPT, parseLayer1, type Layer1Verdict } from "./layer1.js";
 import { classifyOmlxClassifierFailure, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxResidency } from "./omlxClassifierReasons.js";
@@ -9,6 +9,8 @@ import { resolveOmlxClassifierModel } from "./omlxClassifierSetting.js";
 import { LOCAL_CODING_TUNING_DEFAULTS } from "./localCodingTuning.js";
 import { keepsLoaded, readLocalCodingKeepLoaded, readLocalCodingTuning, type StoredLocalCodingKeepLoaded } from "./localCodingFallbacks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { BackgroundTaskRegistry } from "./backgroundTasks.js";
+import { debugLog } from "./logger.js";
 
 /** Default maximum duration of one classifier read (the tuning setting overrides
  * it), further bounded by the caller's budget. It governs only this oMLX
@@ -88,19 +90,29 @@ export async function withDeferredOmlxUnloads<T>(work: () => Promise<T>, options
     const scope = new Map<string, { runtime: OmlxRuntime; target: OmlxTarget }>();
     try { return await deferredUnloads.run(scope, work); }
     finally {
-        const flushed = flushDeferredUnloads(scope).catch(() => undefined);
+        // Registered, so shutdown waits for it within the registry's bound; bounded by the unload window itself.
+        const flushed = BackgroundTaskRegistry.register(flushDeferredUnloads(scope).catch(() => undefined));
         if (options.wait) await flushed;
     }
 }
-/** Under the lease, once per model, after the request's last step. */
+/** Under the lease, once per model, after the request's last step. Waiting for the lease and the device is bounded by the
+ *  unload window, and the outcome is logged, so a busy device is neither waited on for ever nor silent. */
 async function flushDeferredUnloads(scope: ReadonlyMap<string, { runtime: OmlxRuntime; target: OmlxTarget }>): Promise<void> {
     const runtimes = new Set([...scope.values()].map(entry => entry.runtime));
     for (const runtime of runtimes) {
         const targets = [...scope.values()].filter(entry => entry.runtime === runtime).map(entry => entry.target);
-        await withInferenceResourceLease(true, async () => {
-            const release = await runtime.acquire(undefined, { recoveryProviderId: targets[0].url });
-            try { await unloadServedOmlxModels(runtime, targets); } finally { await release(); }
-        });
+        const deadlineMs = Date.now() + OMLX_UNLOAD_WINDOW_MS;
+        const began = Date.now();
+        try {
+            const reports = await withInferenceResourceLease(true, async () => {
+                const release = await runtime.acquire(undefined, { recoveryProviderId: targets[0].url, deadlineMs });
+                try { return await unloadServedOmlxModels(runtime, targets); } finally { await release(); }
+            }, deadlineMs);
+            debugLog(`[query_memory_natural] unload after use (${Date.now() - began}ms): ${reports.map(report => `${report.model}=${report.unloaded ? "unloaded" : report.reason ?? "left"}`).join(" ")}`);
+        } catch (error) {
+            // Not unloaded: the device stayed busy or the lease did not come in time. The model stays loaded; nothing else changes.
+            debugLog(`[query_memory_natural] unload after use skipped (${Date.now() - began}ms): ${error instanceof OmlxError ? error.reason : "failed"}`);
+        }
     }
 }
 

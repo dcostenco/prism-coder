@@ -469,6 +469,11 @@ happens on inference, when a host task is prepared (before its binding is comput
 after a dashboard save; the dashboard page itself never writes, so until one of those
 happens the page shows no safety model selected.
 
+**With the managed server stopped**, the choice waits for the server: it can only be read once the server is up, so the
+request starts the managed server first (as it always did) and then chooses from what the server lists, or refuses before
+anything generates. When the server cannot be reached the refusal says to start it
+(`prism local start`) and then choose a safety model.
+
 **When no qualified model is registered, nothing is chosen** and every oMLX request is
 refused with `omlx_classifier_not_configured` and the step "Choose a safety model in
 Settings, Local AI, Models, Safety model". The rules floor alone never stands in for the

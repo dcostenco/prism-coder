@@ -12,13 +12,14 @@ export const LOCAL_FALLBACK_COPY = Object.freeze({
     invalid: "The stored fallback list could not be read. It is ignored until you save a new one.",
     keepLoadedIntro: "After a request, Prism asks the server to unload each model that request served, whatever its role: the saved coder or reviewer, a fallback, or the safety model that read the request. Tick Keep loaded to leave a model in memory instead. A model the server has pinned is never unloaded, and a model that another request is using is left as it is. The result of the request does not change either way.",
     keepLoadedEmpty: "No models to choose from. Models the server lists, and the ones saved above, appear here.",
-    keepLoadedInvalid: "The stored keep-loaded choices could not be read. Nothing is unloaded until you save new ones.",
+    keepLoadedInvalid: "The stored keep-loaded choices could not be read, so no model is kept loaded: every model is unloaded after each request until you save new choices.",
     tuningIntro: "Tuning values apply to new requests without a restart. Each has a bound that is checked when saving and again when read. The memory reserve can be raised but never below its floor.",
     tuningInvalid: "The stored tuning values could not be read. Defaults apply until you save.",
     classifierIntro: "The safety model reads every oMLX coding and review request before any model writes. Choose one of the models your oMLX server lists (the same list the roles and fallbacks use). When none is chosen, Prism picks one once only if the server lists a model that the installer's data qualifies as a safety classifier (never by size or name). Without a choice, oMLX coding and review are refused.",
     classifierUnqualified: "This model is not qualified as a safety classifier. Small or general models can miss crisis requests or block too much. You can still use it: every result then says classifier_qualified=false.",
     ollamaClassifierIntro: "The safety model reads every Ollama coding request before any model writes. Choose one of the models Ollama lists as installed. When none is chosen, the installed shipped classifier is used, as before.",
     ollamaClassifierUnavailable: "The saved Ollama safety model is not installed now. It is not replaced: the request proceeds as it does when that model is missing.",
+    classifierServerDown: "The oMLX server did not answer, so its models cannot be listed. Start it (prism local start), then reload this page to choose a safety model.",
     classifierUnavailable: "The saved safety model is not listed by the server now. It is not replaced: oMLX coding and review are refused until it is listed again or you choose another model.",
     classifierNone: "Not selected",
     classifierEnvironment: "Set by the PRISM_OMLX_CLASSIFIER_MODEL environment variable. It is read-only here and wins over any saved choice.",
@@ -177,13 +178,20 @@ function localKeepLoadedModels(data) {
 }
 function renderLocalKeepLoaded(data) {
     var kept = (data.keepLoaded && data.keepLoaded.value) || {}, list = document.getElementById('local-keep-loaded-list'), ids = localKeepLoadedModels(data);
+    var listed = {};
+    ((data.discovered && data.discovered.omlx) || []).forEach(function(model) { listed[model.id] = true; });
+    var serverAnswered = !(data.discoveryErrors && data.discoveryErrors.omlx);
     list.textContent = '';
     ids.forEach(function(id, index) {
         var label = document.createElement('label'), box = document.createElement('input'), text = document.createElement('span');
+        var isKept = !!(kept[id] && kept[id].keepLoaded), unlisted = serverAnswered && !listed[id];
         label.style.display = 'flex'; label.style.gap = '8px'; label.style.alignItems = 'center'; label.className = 'setting-label';
         box.type = 'checkbox'; box.id = 'local-keep-loaded-' + index; box.setAttribute('data-model', id);
-        box.checked = !!(kept[id] && kept[id].keepLoaded); box.disabled = !data.canManage;
-        text.textContent = id + ' — Keep loaded'; text.style.overflowWrap = 'anywhere';
+        box.checked = isKept;
+        // A model the server does not list cannot be newly kept loaded (the save refuses it); one already kept can still be released.
+        box.disabled = !data.canManage || (unlisted && !isKept);
+        text.textContent = id + ' \u2014 Keep loaded' + (unlisted ? ' (not listed by the server' + (isKept ? '; untick to release' : '; cannot be kept loaded') + ')' : '');
+        text.style.overflowWrap = 'anywhere';
         label.appendChild(box); label.appendChild(text); list.appendChild(label);
     });
     document.getElementById('local-keep-loaded-save').disabled = !data.canManage || !ids.length;
@@ -194,6 +202,7 @@ function saveLocalKeepLoaded(event) {
     event.preventDefault();
     var models = {};
     Array.prototype.forEach.call(document.querySelectorAll('#local-keep-loaded-list input[type=checkbox]'), function(box) {
+        if (box.disabled && !box.checked) return;
         models[box.getAttribute('data-model')] = {keepLoaded:box.checked};
     });
     document.getElementById('local-keep-loaded-save').disabled = true;
@@ -250,6 +259,7 @@ function renderLocalClassifier(data) {
     select.disabled = !data.canManage || !!classifier.locked;
     document.getElementById('local-classifier-save').disabled = select.disabled;
     showLocalClassifierNote(classifier, shown);
+    if (!(classifier.registered || []).length && data.discoveryErrors && data.discoveryErrors.omlx && !classifier.locked) document.getElementById('local-classifier-detail').textContent = localFallbackCopy.classifierServerDown;
     select.onchange = function() { showLocalClassifierNote(classifier, select.value); };
     document.getElementById('local-classifier-status').textContent = '';
 }

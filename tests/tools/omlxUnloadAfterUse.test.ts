@@ -5,7 +5,7 @@
  * Model IDs are synthetic; nothing names a real model.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runInfer, prismInferHandler, unloadSettlementOf, _resetLayer1HistoryCacheForTest } from "../../src/tools/prismInferHandler.js";
+import { runInfer, prismInferHandler, noteUnload, unloadNoteOf, unloadSettlementOf, _resetLayer1HistoryCacheForTest } from "../../src/tools/prismInferHandler.js";
 import { acquireOmlxLease, createOmlxTarget, unloadIdleOmlxModel, withInferenceResourceLease, type OmlxTarget, type OmlxUnloadOutcome } from "../../src/utils/omlxProvider.js";
 import { ask, CLASSIFIER, FALLBACK_ONE, FALLBACK_TWO, OUTPUT, PRIMARY, refusal, walk } from "./omlxFallbackHarness.js";
 
@@ -248,12 +248,15 @@ describe("a serve-mode failure after generation started", () => {
         waiting.reclaim(PRIMARY, "omlx_not_admitted");
         waiting.script(FALLBACK_ONE, refusal("omlx_failed", true));
         const error = await runInfer(ask({ escalation: undefined }), waiting.deps).catch(caught => caught as Error);
-        expect(error.message).toMatch(/^prism_infer: no backend produced output\. attempts=.* \[unload: unloaded\]$/);
+        expect(error.message).toMatch(/^prism_infer: no backend produced output\. attempts=/);
+        expect(error.message).not.toContain("[unload:");
+        expect(unloadNoteOf(error)).toBe("[unload: unloaded]");
         const pending = await walk({ unloadable: true, backgroundUnload: true, fallbacks: [FALLBACK_ONE], tuning: { primaryRetryCount: 0 } });
         pending.reclaim(PRIMARY, "omlx_not_admitted");
         pending.script(FALLBACK_ONE, refusal("omlx_failed", true));
         const failure = await runInfer(ask({ escalation: undefined }), pending.deps).catch(caught => caught as Error);
-        expect(failure.message).toMatch(/^prism_infer: no backend produced output\. attempts=.* \[unload: pending\]$/);
+        expect(failure.message).not.toContain("[unload:");
+        expect(unloadNoteOf(failure)).toBe("[unload: pending]");
         expect((await unloadSettlementOf(failure)!).reports).toEqual([{ model: FALLBACK_ONE, unloaded: true }]);
     });
     it("the tool reply carries the original text with the note, and the ledger gets a row for it", async () => {
@@ -264,6 +267,45 @@ describe("a serve-mode failure after generation started", () => {
         expect(reply.isError).toBe(true);
         expect(reply.content[0].text).toMatch(/^prism_infer: no backend produced output\./);
         expect(reply.content[0].text).toMatch(/\[unload: pending\]$/);
+    });
+});
+
+describe("the unload after an answer is registered for shutdown", () => {
+    it("is a registered background task while it runs, so shutdown waits for it within the registry's bound, and leaves the registry when done", async () => {
+        const { BackgroundTaskRegistry } = await import("../../src/utils/backgroundTasks.js");
+        const h = await walk({ unloadable: true, backgroundUnload: true });
+        let open!: () => void;
+        const gate = new Promise<void>(resolve => { open = resolve; });
+        h.omlx.unloadIdle.mockImplementation(async () => { await gate; return { unloaded: true }; });
+        const before = BackgroundTaskRegistry.tasks.size;
+        const result = await runInfer(ask(), h.deps);
+        expect(BackgroundTaskRegistry.tasks.size).toBe(before + 1);
+        let waited = false;
+        const waiting = BackgroundTaskRegistry.awaitAll(5_000).then(() => { waited = true; });
+        await new Promise(resolve => setTimeout(resolve, 60));
+        expect(waited).toBe(false);
+        open();
+        await waiting;
+        expect(waited).toBe(true);
+        expect((await unloadSettlementOf(result)!).reports).toEqual([{ model: PRIMARY, unloaded: true }]);
+        await vi.waitFor(() => expect(BackgroundTaskRegistry.tasks.size).toBe(before));
+    });
+});
+
+describe("a failure whose message cannot be changed", () => {
+    it("keeps its message, carries the note beside it, and is recorded", () => {
+        const frozen = Object.freeze(new Error("synthetic read-only failure"));
+        expect(() => noteUnload(frozen, { reports: [{ model: PRIMARY, unloaded: false, reason: "busy" }], unloadMs: 3, classifier: undefined })).not.toThrow();
+        expect(frozen.message).toBe("synthetic read-only failure");
+        expect(unloadNoteOf(frozen)).toBe("[unload: busy]");
+        expect(unloadNoteOf(new Error("other"))).toBeUndefined();
+        expect(unloadNoteOf("not an object")).toBeUndefined();
+    });
+    it("an ordinary failure also carries the note as a property", () => {
+        const error = new Error("synthetic failure");
+        noteUnload(error, undefined);
+        expect(error.message).toBe("synthetic failure");
+        expect((error as Error & { unload_note?: string }).unload_note).toBe("[unload: pending]");
     });
 });
 

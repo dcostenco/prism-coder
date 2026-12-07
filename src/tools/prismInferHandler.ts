@@ -26,7 +26,7 @@ import { validateOmlxImageInput } from "../utils/omlxImages.js";
 import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, omlxGenerationStarted, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
 import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options, unloadServedOmlxModels } from "../utils/omlxLayer1.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, OMLX_CLASSIFIER_RESIDUAL, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
-import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, isQualifiedOmlxClassifier, migrateOmlxClassifierSetting, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
+import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, isQualifiedOmlxClassifier, migrateOmlxClassifierSetting, OmlxClassifierNotConfiguredError, omlxSourceIsManaged, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
 import { fallbackCandidates, readLocalCodingFallbacks, readLocalCodingTuning, type StoredLocalCodingFallbacks,
     type StoredLocalCodingKeepLoaded, type StoredLocalCodingTuning } from "../utils/localCodingFallbacks.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, effectiveReserveBytes, type LocalCodingTuning } from "../utils/localCodingTuning.js";
@@ -34,6 +34,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { pickLocalModel, fmtGb, MODEL_TIERS, resolveOllamaName } from "../utils/modelPicker.js";
 import { ollamaCatalogueEntry, ollamaCatalogueTag } from "../utils/ollamaCatalogue.js";
+import { BackgroundTaskRegistry } from "../utils/backgroundTasks.js";
 import { resolveOllamaClassifier, type OllamaClassifierChoice } from "../utils/ollamaClassifierSetting.js";
 import { ollamaSizeClassSpec } from "../utils/ollamaSizeClasses.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
@@ -2455,6 +2456,8 @@ export interface InferDeps {
      *  first and finishing them in the background. For tests and callers that need the outcome. */
     awaitUnload?: boolean;
     omlxClassifierModel?: () => Promise<string>;
+    /** Injectable read of whether the oMLX server is the managed one; production reads the saved source. */
+    omlxSourceManaged?: () => Promise<boolean>;
     /** Injectable read of the Ollama safety classifier choice; production reads the saved choice. */
     ollamaClassifier?: (installed: ReadonlySet<string>) => Promise<OllamaClassifierChoice>;
     /** Internal: the tuning and notes resolved for this request's oMLX walk. */
@@ -3091,10 +3094,11 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                 const settled = await finishing;
                 if (settled.reports.length) {
                     if (produced) Object.assign(produced, unloadFields(settled), { unload: "done" as const });
-                    else if (failure instanceof Error) { Object.assign(failure, unloadFields(settled)); noteUnload(failure, settled); }
+                    else if (failure instanceof Error) noteUnload(failure, settled);
                 }
             } else {
-                held.cleanup = finishing;
+                // Shutdown waits for it, within the registry's bound, so a model is not left half-unloaded.
+                held.cleanup = BackgroundTaskRegistry.register(finishing);
                 if (produced) { produced.unload = "pending"; unloadSettlements.set(produced, finishing); }
                 else if (failure instanceof Error) { noteUnload(failure, undefined); unloadSettlements.set(failure, finishing); }
             }
@@ -3150,10 +3154,16 @@ function unloadFields(settled: UnloadSettlement): Pick<PrismInferResult, "unload
         unload_outcomes: reports.map(({ model, unloaded, reason: why, setting }) => ({ model, unloaded,
             ...(why ? { reason: why } : setting ? { reason: "keep_loaded_unreadable" } : {}) })) };
 }
-/** A thrown failure keeps its message; a short note says what became of the unload. */
-function noteUnload(error: Error, settled: UnloadSettlement | undefined): void {
+const unloadNotes = new WeakMap<object, string>();
+/** The short note on what became of the unload after a request that failed (`[unload: ...]`), or undefined. The error's own
+ *  message is never touched (it can be read-only); the note is kept beside it and added where the text is shown. */
+export const unloadNoteOf = (error: unknown): string | undefined => typeof error === "object" && error !== null ? unloadNotes.get(error) : undefined;
+export function noteUnload(error: Error, settled: UnloadSettlement | undefined): void {
     const answering = settled && unloadFields(settled);
-    error.message += ` [unload: ${!answering ? "pending" : answering.unloaded_after ? "unloaded" : answering.unload_reason ?? "left loaded"}]`;
+    const note = `[unload: ${!answering ? "pending" : answering.unloaded_after ? "unloaded" : answering.unload_reason ?? "left loaded"}]`;
+    unloadNotes.set(error, note);
+    // The fields are for a caller that reads the error; a frozen error simply does not carry them.
+    try { Object.assign(error, { unload_note: note, ...(answering ?? {}) }); } catch { /* read-only error */ }
 }
 
 async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, image?: { model: string; deadline: number }, cloudOnly = false,
@@ -3199,6 +3209,7 @@ const OMLX_FALLBACK_TRIGGERS: ReadonlySet<string> = new Set(["omlx_model_not_adv
 /** The reasons the primary alone gets one bounded wait-and-retry for. */
 const OMLX_PRIMARY_RETRY_REASONS: ReadonlySet<string> = new Set(["omlx_reclaim_victim_busy", "omlx_not_admitted"]);
 /** What to do when no safety model is chosen. */
+const OMLX_CLASSIFIER_START_STEP = "The oMLX server did not answer. Start it (prism local start), then choose a safety model in Settings \u2192 Local AI \u2192 Models \u2192 Safety model.";
 const OMLX_CLASSIFIER_CHOOSE_STEP = "Choose a safety model in Settings \u2192 Local AI \u2192 Models \u2192 Safety model.";
 const OMLX_FALLBACK_BUDGET_EXHAUSTED = "omlx_fallback_budget_exhausted";
 /** What a fallback walk reports: every candidate refused (with its reason) and
@@ -3539,25 +3550,34 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         }
         // Resolved once per request and before any provider is contacted: an unset
         // classifier refuses here, so no candidate can reach generation without one.
-        if (!image) {
-            try {
-                classifierModelId = trail.classifierModel = await (deps.omlxClassifierModel ?? resolveOmlxClassifierModel)();
-                if (!isQualifiedOmlxClassifier(classifierModelId)) trail.classifierQualified = false;
+        // Refuse for a missing or invalid safety model. With nothing chosen and nothing that can be, no model is picked,
+        // and the rules floor alone never stands in; the step says what to do (start the server first when it could not be read).
+        const refuseClassifier = (error: unknown): PrismInferResult => {
+            const reason = error instanceof Error && error.message === OMLX_CLASSIFIER_NOT_CONFIGURED
+                ? OMLX_CLASSIFIER_NOT_CONFIGURED : OMLX_CLASSIFIER_MODEL_INVALID;
+            attempts.push({ tier: "layer1", reason });
+            if (reason === OMLX_CLASSIFIER_NOT_CONFIGURED) {
+                const step = error instanceof OmlxClassifierNotConfiguredError && error.serverUnreachable ? OMLX_CLASSIFIER_START_STEP : OMLX_CLASSIFIER_CHOOSE_STEP;
+                if (wantReport) return { ...refusedResult(reason), next_step: step };
+                const refusal = new OmlxError(reason);
+                refusal.message = `${reason}: ${step}`;
+                throw refusal;
             }
+            if (wantReport) return refusedResult(reason);
+            throw new OmlxError(reason);
+        };
+        const resolveClassifier = async () => {
+            classifierModelId = trail.classifierModel = await (deps.omlxClassifierModel ?? resolveOmlxClassifierModel)();
+            if (!isQualifiedOmlxClassifier(classifierModelId)) trail.classifierQualified = false;
+        };
+        // With the managed server and nothing chosen, the choice waits for the server: it can only be read once the server is
+        // up, and starting it is part of this request's detection. Everything else resolves here, before any provider is contacted.
+        let classifierDeferred = false;
+        if (!image) {
+            try { await resolveClassifier(); }
             catch (error) {
-                const reason = error instanceof Error && error.message === OMLX_CLASSIFIER_NOT_CONFIGURED
-                    ? OMLX_CLASSIFIER_NOT_CONFIGURED : OMLX_CLASSIFIER_MODEL_INVALID;
-                attempts.push({ tier: "layer1", reason });
-                // Nothing is chosen and nothing is guessed: no qualified safety model is registered or saved. The rules floor
-                // alone never stands in for it, and no model is picked by size.
-                if (reason === OMLX_CLASSIFIER_NOT_CONFIGURED) {
-                    if (wantReport) return { ...refusedResult(reason), next_step: OMLX_CLASSIFIER_CHOOSE_STEP };
-                    const refusal = new OmlxError(reason);
-                    refusal.message = `${reason}: ${OMLX_CLASSIFIER_CHOOSE_STEP}`;
-                    throw refusal;
-                }
-                if (wantReport) return refusedResult(reason);
-                throw new OmlxError(reason);
+                if (error instanceof OmlxClassifierNotConfiguredError && await (deps.omlxSourceManaged ?? omlxSourceIsManaged)()) classifierDeferred = true;
+                else return refuseClassifier(error);
             }
         }
         // Fit is conservative in UTF-8 bytes; refuse before changing Ollama state.
@@ -3636,6 +3656,11 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         }
         applyOmlxAdmission(admitted);
         attempts.push({ tier: "omlx", reason: "authenticated_model_detected" });
+        // The server is up now: choose from what it lists, or refuse before anything generates.
+        if (classifierDeferred) {
+            try { await resolveClassifier(); }
+            catch (error) { return refuseClassifier(error); }
+        }
     }
     const installed = omlxTarget ? new Set<string>() : await deps.listTags();
     const noLocalModels = requireConfirmedExhaustion && !omlxTarget && installed?.size === 0;
@@ -5665,7 +5690,8 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
         const settling = unloadSettlementOf(err);
         if (settling) void recordUnload(requestId, settling, { backend: "omlx", model: null, used_cloud: false, gate_outcome: "failed",
             refusal_reason: "thrown", latency_ms: Date.now() - started });
-        const msg = err instanceof Error ? err.message : String(err);
+        const note = unloadNoteOf(err);
+        const msg = (err instanceof Error ? err.message : String(err)) + (note ? ` ${note}` : "");
         return {
             content: [{ type: "text", text: msg }],
             isError: true,
