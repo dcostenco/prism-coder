@@ -257,27 +257,32 @@ export async function acquireOmlxLease(port = OMLX_LEASE_PORT, options: OmlxLeas
     return release;
 }
 
-let ordinaryLeaseForTest: (() => Promise<() => Promise<void>>) | undefined;
+/** Kept on the global object, not in the module: a test that resets modules gets a fresh copy of this one, and must still never
+ * reach the machine-wide lease. */
+type OrdinaryLeaseForTest = () => Promise<() => Promise<void>>;
+const testLeaseHolder = globalThis as { __prismOrdinaryLeaseForTest?: OrdinaryLeaseForTest };
+const ordinaryLeaseForTest = (): OrdinaryLeaseForTest | undefined => testLeaseHolder.__prismOrdinaryLeaseForTest;
 /** Unit tests inject resource ownership just as they inject model transport.
  * Explicit-port integration tests always use the real OS lease. */
 export function _setOrdinaryLeaseForTest(acquire?: () => Promise<() => Promise<void>>): void {
-    ordinaryLeaseForTest = acquire;
+    testLeaseHolder.__prismOrdinaryLeaseForTest = acquire;
 }
 const ordinaryDeviceLeases = new Map<number, { users: number; acquired: Promise<() => Promise<void>> }>();
 /** Ordinary calls share one lease within this process. Other MCP processes
  * fail closed while any local owner holds the device, including Flash. */
-export async function withOllamaResourceLease<T>(action: () => Promise<T>, port?: number, stateDirectory?: string): Promise<T> {
+export async function withOllamaResourceLease<T>(action: () => Promise<T>, port?: number, stateDirectory?: string, waitMs: number = OMLX_UNLOAD_WINDOW_MS): Promise<T> {
     const checkQuarantine = () => {
         // Injected unit-test device ownership uses injected model transport.
         // Explicit state paths and all production leases retain the real gate.
-        if (stateDirectory !== undefined || !ordinaryLeaseForTest) checkInferenceDeviceQuarantine(stateDirectory);
+        if (stateDirectory !== undefined || !ordinaryLeaseForTest()) checkInferenceDeviceQuarantine(stateDirectory);
     };
     if (leaseContext.getStore() === true) { checkQuarantine(); return action(); }
     const leasePort = port ?? OMLX_LEASE_PORT;
     let lease = ordinaryDeviceLeases.get(leasePort);
     if (!lease) {
-        lease = { users: 0, acquired: port === undefined && ordinaryLeaseForTest
-            ? ordinaryLeaseForTest() : acquireOmlxLease(leasePort, { stateDirectory }) };
+        // Another process may hold the device while it unloads what it used: wait for it, bounded, instead of failing at once.
+        lease = { users: 0, acquired: port === undefined && ordinaryLeaseForTest()
+            ? ordinaryLeaseForTest()!() : acquireOmlxLease(leasePort, { stateDirectory, deadlineMs: Date.now() + waitMs }) };
         ordinaryDeviceLeases.set(leasePort, lease);
     }
     lease.users++;

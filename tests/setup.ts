@@ -112,3 +112,19 @@ globalThis.fetch = (async (input, init) => {
   }
   return nativeTestFetch(input, init);
 }) as typeof fetch;
+
+// No test may bind the machine-wide device lease port: a test that did would collide with every other test file, and with the
+// owner's real local models. Explicit-port tests use their own ports; unit tests inject the lease (it survives a module reset).
+{
+  const net = await import("node:net");
+  const LEASE_PORT = 19438;
+  const nativeListen = net.Server.prototype.listen;
+  net.Server.prototype.listen = function (this: import("node:net").Server, ...args: unknown[]) {
+    const first = args[0] as unknown;
+    const port = typeof first === "number" || typeof first === "string" ? first : typeof first === "object" && first !== null ? (first as { port?: unknown }).port : undefined;
+    if (port === LEASE_PORT || port === String(LEASE_PORT)) {
+      throw new Error("A test must not bind the machine-wide device lease port " + LEASE_PORT + "; inject the lease (_setOrdinaryLeaseForTest) or use its own port");
+    }
+    return (nativeListen as (...a: unknown[]) => unknown).apply(this, args) as ReturnType<typeof nativeListen>;
+  } as typeof net.Server.prototype.listen;
+}

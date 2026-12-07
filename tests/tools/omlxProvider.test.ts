@@ -248,7 +248,8 @@ describe("cross-process device exclusion", () => {
             });
             await expect(acquireOmlxLease(port, { stateDirectory })).rejects.toThrow("omlx_resource_busy");
             const ordinary = vi.fn(async () => "ordinary inference");
-            await expect(withOllamaResourceLease(ordinary, port, stateDirectory)).rejects.toThrow("omlx_resource_busy");
+            // An ordinary call waits for the device, bounded, instead of failing at once; with the wait spent it gives up.
+            await expect(withOllamaResourceLease(ordinary, port, stateDirectory, 150)).rejects.toThrow("omlx_task_deadline_exceeded");
             expect(ordinary).not.toHaveBeenCalled();
             await expect(acquireOmlxLease(port, { stateDirectory, deadlineMs: Date.now() + 150 }))
                 .rejects.toThrow("omlx_task_deadline_exceeded");
