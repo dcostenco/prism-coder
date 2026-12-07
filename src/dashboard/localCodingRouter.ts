@@ -10,7 +10,7 @@ import { getReclaimableMemoryBytes } from "../utils/availableMemory.js";
 import { readLocalImageSettings } from "../utils/localImageSettings.js";
 import { activateLocalAiSource, inspectLocalAiSource, localAiAssignments, localAiSnapshot, saveLocalAiModels, saveLocalAiImages, saveExecutionRoles,
     saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, saveLocalAiKeepLoaded, LocalAiConflict, LocalAiInputError, LocalAiLocked, type LocalAiSaveRevision } from "./localAiActions.js";
-import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierCatalogueIds, omlxClassifierChange, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
+import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierChange, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_INPUT_MAX, LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, isOmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { configuredHostProfiles } from "../utils/executionRoles.js";
@@ -177,7 +177,9 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                     limit: LOCAL_CODING_KEEP_LOADED_STORED_MAX },
                 tuning: { value: snapshot.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS,
                     reserveFloorBytes: OMLX_RESERVE_FLOOR_BYTES, invalid: snapshot.tuningInvalid },
-                classifier: { saved: snapshot.classifier || null, effective: requiredClassifier, catalogue: omlxClassifierCatalogueIds(),
+                classifier: { saved: snapshot.classifier || null, effective: requiredClassifier, registered: discovered.omlx.map(model => model.id),
+                    // The saved (or fixed) model is not among those the server lists: reported, never replaced.
+                    unavailable: (requiredClassifier ?? snapshot.classifier) ? discoveryErrors.omlx === null && !discovered.omlx.some(model => model.id === (requiredClassifier ?? snapshot.classifier)) : false,
                     locked: change.allowed ? null : change.reason, ...(classifier.reason ? { reason: classifier.reason } : {}) },
                 executionCatalog: { schema: 1, hosts, cloud: { runtime: "synalux", status: cloud, model: null, effort: null,
                     billing: "Synalux plan; developer subscriptions do not provide API credits" } },
@@ -191,7 +193,7 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
         // reading the page never writes, and the coding, role, fallback, tuning and
         // connection forms reload after saving. An image save is the exception: its form
         // adopts the revision the save returns, so that route never migrates.
-        const done = async (value: unknown) => { await deps.migrateClassifier().catch(() => null); json(res, 200, value); return true; };
+        const done = async (value: unknown) => { await deps.migrateClassifier({ registered: () => deps.omlxModels() }).catch(() => null); json(res, 200, value); return true; };
         const origin = req.headers.origin;
         let sameOrigin = !origin;
         try { if (origin) sameOrigin = new URL(origin).host === req.headers.host; } catch { sameOrigin = false; }
@@ -211,8 +213,8 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                 || !Object.hasOwn(value, field)) throw new LocalAiInputError("This action accepts only its own fields and a revision.");
             if (field === "fallbacks") await deps.saveFallbacks(value.fallbacks, value.revision, await deps.omlxModels().catch(() => []));
             else if (field === "tuning") await deps.saveTuning(value.tuning, value.revision);
-            else if (field === "keepLoaded") await deps.saveKeepLoaded(value.keepLoaded, value.revision);
-            else await deps.saveClassifier(value.model, value.revision);
+            else if (field === "keepLoaded") await deps.saveKeepLoaded(value.keepLoaded, value.revision, await deps.omlxModels().catch(() => []));
+            else await deps.saveClassifier(value.model, value.revision, await deps.omlxModels().catch(() => []));
             return done({ saved: true });
         }
         if (url.pathname === "/api/local-coding/image-preferences") {

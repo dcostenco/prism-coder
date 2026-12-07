@@ -29,7 +29,10 @@ beforeEach(async () => {
 });
 afterEach(() => { storage.closeConfigStorage(); vi.unstubAllEnvs(); });
 const raw = (key: string) => storage.getSetting(key, "<absent>", { fresh: true });
-const save = async (value: unknown) => actions.saveLocalAiKeepLoaded(value, (await actions.localAiSnapshot()).revision);
+// The models the synthetic server lists.
+const listed = [ONE, TWO, THREE, ...Array.from({ length: 80 }, (_v, i) => "synthetic-model-" + i), ...Array.from({ length: 70 }, (_v, i) => "synthetic-other-" + i)]
+    .map(id => ({ id, loaded: false }));
+const save = async (value: unknown, inventory = listed) => actions.saveLocalAiKeepLoaded(value, (await actions.localAiSnapshot()).revision, inventory);
 
 describe("the default", () => {
     it("is off: with nothing stored no model is kept, so every served model is unloaded", async () => {
@@ -104,6 +107,21 @@ describe("saving", () => {
     });
 });
 
+describe("models are chosen from those the server lists", () => {
+    it("a model the server does not list cannot be newly kept loaded, and nothing is written", async () => {
+        await expect(save({ omlx: { "synthetic-never-listed": { keepLoaded: true } } })).rejects.toBeInstanceOf(actions.LocalAiInputError);
+        await expect(save({ omlx: { [ONE]: { keepLoaded: true } } }, [])).rejects.toBeInstanceOf(actions.LocalAiInputError);
+        expect(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).toBe("<absent>");
+    });
+    it("a model kept earlier that the server no longer lists can still be released, and stays when the page saves it unchanged", async () => {
+        await storage.setSetting(keys.LOCAL_CODING_KEEP_LOADED_KEY, '{"omlx":{"synthetic-gone":{"keepLoaded":true}}}');
+        await save({ omlx: { "synthetic-gone": { keepLoaded: true }, [ONE]: { keepLoaded: true } } });
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).omlx).toEqual({ "synthetic-gone": { keepLoaded: true }, [ONE]: { keepLoaded: true } });
+        await save({ omlx: { "synthetic-gone": { keepLoaded: false } } });
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).omlx).toEqual({ [ONE]: { keepLoaded: true } });
+    });
+});
+
 describe("a stored value that cannot be read", () => {
     it("keeps the page usable, is shown as invalid, keeps no model at use, and a save repairs it", async () => {
         await storage.setSetting(keys.LOCAL_CODING_KEEP_LOADED_KEY, "{not json");
@@ -112,7 +130,7 @@ describe("a stored value that cannot be read", () => {
         const stored = await records.readLocalCodingKeepLoaded();
         expect(stored.invalid).toBe(true);
         expect(records.keepsLoaded(stored, ONE)).toBe(false);
-        await actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, snapshot.revision);
+        await actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, snapshot.revision, listed);
         expect(await actions.localAiSnapshot()).toMatchObject({ keepLoadedInvalid: false, keepLoaded: { omlx: { [ONE]: { keepLoaded: true } } } });
     });
 });
@@ -121,10 +139,10 @@ describe("the revision covers the record", () => {
     it("a change of the record refuses a save made against the older revision", async () => {
         const stale = await actions.localAiSnapshot();
         await storage.setSetting(keys.LOCAL_CODING_KEEP_LOADED_KEY, '{"omlx":{"synthetic-other":{"keepLoaded":true}}}');
-        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, stale.revision)).rejects.toBeInstanceOf(actions.LocalAiConflict);
+        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, stale.revision, listed)).rejects.toBeInstanceOf(actions.LocalAiConflict);
         await expect(actions.saveLocalAiTuning({ maxFallbacks: 1 }, stale.revision)).rejects.toBeInstanceOf(actions.LocalAiConflict);
     });
     it("a save with no revision is refused", async () => {
-        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, undefined)).rejects.toBeInstanceOf(actions.LocalAiConflict);
+        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, undefined, listed)).rejects.toBeInstanceOf(actions.LocalAiConflict);
     });
 });

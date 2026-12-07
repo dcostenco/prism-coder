@@ -62,7 +62,7 @@ afterEach(async () => {
 });
 
 describe("GET /api/local-coding carries the new records", () => {
-    it("never writes: with a server whose classifier is downloaded and no saved choice, the page reads it as unset and the revision holds", async () => {
+    it("never writes: with registered models and no saved choice, the page reads it as unset and the revision holds", async () => {
         const f = await load({}, V2, true);
         const first = await f.read();
         expect(first).toMatchObject({ requiredClassifier: null, classifier: { saved: null, reason: "omlx_classifier_not_configured" } });
@@ -73,8 +73,9 @@ describe("GET /api/local-coding carries the new records", () => {
         const f = await load({}, V2, true);
         const revision = (await f.read()).revision;
         expect((await f.post("/api/local-coding/tuning-preferences", { tuning: { maxFallbacks: 2 }, revision })).status).toBe(200);
-        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(setup.OMLX_CLASSIFIER_CATALOGUE[0].id);
-        expect((await f.read()).classifier).toMatchObject({ saved: setup.OMLX_CLASSIFIER_CATALOGUE[0].id });
+        // The registered model with the smallest known size; here every model has the same size, so the lowest ID.
+        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(CHOICES[0]);
+        expect((await f.read()).classifier).toMatchObject({ saved: CHOICES[0], unavailable: false });
     });
     it("an image save returns the revision the next save needs, even where a later save would fill the safety model", async () => {
         const f = await load({}, V2, true);
@@ -84,9 +85,10 @@ describe("GET /api/local-coding carries the new records", () => {
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
         expect(saved.revision).toBe((await f.read()).revision);
         expect((await f.post("/api/local-coding/tuning-preferences", { tuning: { maxFallbacks: 2 }, revision: saved.revision })).status).toBe(200);
-        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(setup.OMLX_CLASSIFIER_CATALOGUE[0].id);
+        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(CHOICES[0]);
     });
-    it("a save with no server configured leaves it unset", async () => {
+    it("a save with no registered model leaves it unset", async () => {
+        inventory = [];
         const f = await load();
         expect((await f.post("/api/local-coding/tuning-preferences", { tuning: { maxFallbacks: 2 }, revision: (await f.read()).revision })).status).toBe(200);
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
@@ -97,7 +99,8 @@ describe("GET /api/local-coding carries the new records", () => {
         const data = await f.read();
         expect(data.fallbacks).toMatchObject({ value: { coder: [CHOICES[1], CHOICES[0]] }, invalid: false, limit: 3, primaries: { coder: PRIMARY } });
         expect(data.tuning).toMatchObject({ value: keys.LOCAL_CODING_TUNING_DEFAULTS, bounds: keys.LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: false });
-        expect(data.classifier).toMatchObject({ locked: null, catalogue: [setup.OMLX_CLASSIFIER_CATALOGUE[0].id] });
+        expect(data.classifier).toMatchObject({ locked: null, registered: [PRIMARY, ...CHOICES] });
+        expect(JSON.stringify(data.classifier)).not.toContain("catalogue");
         expect(data.discovered.omlx).toHaveLength(4);
     });
     it("stays usable with a corrupt stored value and says which one", async () => {
@@ -207,14 +210,15 @@ describe("POST /api/local-coding/tuning-preferences", () => {
 });
 
 describe("POST /api/local-coding/classifier-preference", () => {
-    it("saves a catalogue model", async () => {
+    it("saves any registered model; the installer catalogue is not needed", async () => {
         const f = await load({}, OLLAMA_ONLY);
-        const id = setup.OMLX_CLASSIFIER_CATALOGUE[0].id;
+        const id = CHOICES[1];
+        expect(setup.OMLX_CLASSIFIER_CATALOGUE.map(model => model.id)).not.toContain(id);
         expect((await f.post("/api/local-coding/classifier-preference", { model: id, revision: (await f.read()).revision })).status).toBe(200);
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(id);
         expect((await f.read()).classifier).toMatchObject({ saved: id, effective: id });
     });
-    it("answers a non-catalogue ID with 400 (invalid input), never 409, and changes nothing", async () => {
+    it("answers an unregistered ID with 400 (invalid input), never 409, and changes nothing", async () => {
         const f = await load({}, OLLAMA_ONLY);
         for (const model of ["synthetic-outside", "", 7, null]) {
             const reply = await f.post("/api/local-coding/classifier-preference", { model, revision: (await f.read()).revision });
@@ -222,17 +226,23 @@ describe("POST /api/local-coding/classifier-preference", () => {
         }
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
     });
+    it("reports a saved model the server no longer lists as unavailable, and keeps it", async () => {
+        const f = await load({}, OLLAMA_ONLY);
+        await storage.setSetting(keys.OMLX_CLASSIFIER_MODEL_KEY, "synthetic-router-gone");
+        expect((await f.read()).classifier).toMatchObject({ saved: "synthetic-router-gone", unavailable: true, registered: [PRIMARY, ...CHOICES] });
+        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("synthetic-router-gone");
+    });
     it("keeps 409 for a stale revision", async () => {
         const f = await load({}, OLLAMA_ONLY);
         const stale = (await f.read()).revision;
         await storage.setSetting(keys.LOCAL_CODING_TUNING_KEY, '{"maxFallbacks":1}');
-        expect((await f.post("/api/local-coding/classifier-preference", { model: setup.OMLX_CLASSIFIER_CATALOGUE[0].id, revision: stale })).status).toBe(409);
+        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICES[0], revision: stale })).status).toBe(409);
     });
-    it("refuses a direct post under an environment override, even with a catalogue ID, and changes nothing", async () => {
+    it("refuses a direct post under an environment override, even with a registered ID, and changes nothing", async () => {
         const f = await load({ PRISM_OMLX_CLASSIFIER_MODEL: "synthetic-env-classifier" }, OLLAMA_ONLY);
         const data = await f.read();
         expect(data.classifier).toMatchObject({ locked: "environment", effective: "synthetic-env-classifier" });
-        const reply = await f.post("/api/local-coding/classifier-preference", { model: setup.OMLX_CLASSIFIER_CATALOGUE[0].id, revision: data.revision });
+        const reply = await f.post("/api/local-coding/classifier-preference", { model: CHOICES[0], revision: data.revision });
         expect(reply.status).toBe(409);
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
     });
@@ -240,12 +250,12 @@ describe("POST /api/local-coding/classifier-preference", () => {
         const f = await load({ PRISM_OMLX_CLASSIFIER_POLICY_FILE: "/nonexistent/policy.txt", PRISM_OMLX_CLASSIFIER_POLICY_SHA256: "0".repeat(64) }, OLLAMA_ONLY);
         const data = await f.read();
         expect(data.classifier.locked).toBe("policy");
-        expect((await f.post("/api/local-coding/classifier-preference", { model: setup.OMLX_CLASSIFIER_CATALOGUE[0].id, revision: data.revision })).status).toBe(409);
+        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICES[0], revision: data.revision })).status).toBe(409);
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
     });
     it("refuses an extra field", async () => {
         const f = await load({}, OLLAMA_ONLY);
-        expect((await f.post("/api/local-coding/classifier-preference", { model: setup.OMLX_CLASSIFIER_CATALOGUE[0].id, revision: (await f.read()).revision, extra: 1 })).status).toBe(400);
+        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICES[0], revision: (await f.read()).revision, extra: 1 })).status).toBe(400);
     });
 });
 
@@ -267,7 +277,7 @@ describe("the keep-loaded route", () => {
     it("refuses an invalid body, a stale revision, a foreign origin and extra fields, and writes nothing", async () => {
         const f = await load();
         const { revision } = await f.read();
-        for (const bad of [{ omlx: { "bad id": { keepLoaded: true } } }, { omlx: { [PRIMARY]: { keepLoaded: "yes" } } }, { omlx: { [PRIMARY]: true } }]) {
+        for (const bad of [{ omlx: { "bad id": { keepLoaded: true } } }, { omlx: { "synthetic-router-never-listed": { keepLoaded: true } } }, { omlx: { [PRIMARY]: { keepLoaded: "yes" } } }, { omlx: { [PRIMARY]: true } }]) {
             expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: bad, revision })).status).toBe(400);
         }
         expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: {} }, revision: "stale" })).status).toBe(409);

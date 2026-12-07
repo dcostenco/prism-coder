@@ -5,7 +5,7 @@
  * binding, synthetic model IDs.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InferDeps, PrismInferArgs } from "../../src/tools/prismInferHandler.js";
@@ -20,7 +20,10 @@ vi.mock("../../src/utils/localCodingSettings.js", async importOriginal => ({ ...
 vi.mock("../../src/utils/localImageSettings.js", async importOriginal => ({ ...await importOriginal<any>(), readLocalImageSettings: async () => ({}) }));
 vi.mock("../../src/utils/ddLogger.js", () => ({ ddLog: vi.fn() }));
 vi.mock("../../src/utils/inferenceMetrics.js", async importOriginal => ({ ...await importOriginal<any>(), recordInference: vi.fn(), formatInferenceMetrics: () => "" }));
+// The models the synthetic server lists: the safety model is the smallest of them, chosen once when none is saved.
+const REGISTERED = [{ id: "synthetic-files-smallest", weightBytes: 2 * 1024 ** 3, contextTokens: 32_768 }, { id: MODEL, weightBytes: 9 * 1024 ** 3, contextTokens: 65_536 }];
 vi.mock("../../src/utils/omlxProvider.js", async importOriginal => ({ ...await importOriginal<any>(),
+    inspectOmlxCodingModels: async () => REGISTERED,
     withInferenceResourceLease: async (_uses: boolean, work: () => Promise<unknown>) => work(),
     withOllamaResourceLease: async (work: () => Promise<unknown>) => work() }));
 let temp: string;
@@ -50,13 +53,10 @@ const body = (result: { content: Array<{ text: string }> }) => JSON.parse(result
 async function fixture() {
     const storage = await import("../../src/storage/configStorage.js");
     const { createOmlxTarget } = await import("../../src/utils/omlxProvider.js");
-    const { OMLX_CLASSIFIER_CATALOGUE } = await import("../../src/utils/omlxSetup.js");
     const { prismInferHandler, runInfer } = await import("../../src/tools/prismInferHandler.js");
     const { executeApprovedHostTask, hostTaskDigest } = await import("../../src/utils/hostTasks.js");
-    mkdirSync(join(process.env.HOME!, ".omlx", "models", OMLX_CLASSIFIER_CATALOGUE[0].id), { recursive: true });
-    writeFileSync(join(process.env.HOME!, ".omlx", "settings.json"), JSON.stringify({ auth: { api_key: "test-key-1" } }));
     const generated: string[] = [];
-    const classifier = OMLX_CLASSIFIER_CATALOGUE[0].id;
+    const classifier = REGISTERED[0].id;
     // What the real classifier entry sent to the classifier model, one window per read.
     const classified: string[] = [];
     const windowOf = (request: { messages: Array<{ content: string }> }) =>

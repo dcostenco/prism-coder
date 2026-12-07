@@ -1,15 +1,14 @@
-/** The oMLX safety classifier model: an environment override, or a saved
- * choice limited to the installer's classifier catalogue. Unset or not in the
- * catalogue means every entry point refuses before any generation request. */
-import { readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+/** The oMLX safety classifier model: an environment override, or a saved choice. The choice is a model the
+ * server has registered (the dashboard only offers those and refuses anything else); the installer catalogue is
+ * only a download list and decides nothing here. Unset means every entry point refuses before any generation
+ * request. A saved model the server no longer lists is reported as unavailable (the classifier read refuses with
+ * omlx_classifier_not_advertised, the dashboard says so); it is never replaced by another one. */
 import { compareAndSetSetting, getSetting } from "../storage/configStorage.js";
-import { OMLX_CLASSIFIER_CATALOGUE } from "./omlxSetup.js";
 import { OMLX_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
 import { isLocalCodingModelId } from "./localCodingSettings.js";
 import { inApprovedExecution } from "./approvedExecutionScope.js";
 import { omlxClassifierPolicyConfigured } from "./omlxClassifierPolicy.js";
+import { inspectOmlxCodingModels } from "./omlxProvider.js";
 
 export const OMLX_CLASSIFIER_NOT_CONFIGURED = "omlx_classifier_not_configured";
 export const OMLX_CLASSIFIER_MODEL_INVALID = "omlx_classifier_model_invalid";
@@ -17,11 +16,8 @@ export const OMLX_CLASSIFIER_MODEL_INVALID = "omlx_classifier_model_invalid";
 const environmentOverride = process.env.PRISM_OMLX_CLASSIFIER_MODEL;
 const ABSENT = "\u0000classifier-absent";
 
-export function omlxClassifierCatalogueIds(): readonly string[] {
-    return OMLX_CLASSIFIER_CATALOGUE.map(model => model.id);
-}
-export const isOmlxClassifierCatalogueId = (value: unknown): value is string =>
-    typeof value === "string" && omlxClassifierCatalogueIds().includes(value);
+/** A model as the server lists it (the same observation the role and fallback selectors use). */
+export interface RegisteredOmlxModel { id: string; weightBytes?: number; contextTokens?: number }
 
 export interface OmlxClassifierOverride { set: boolean; model?: string; valid: boolean }
 export function omlxClassifierEnvironmentOverride(): OmlxClassifierOverride {
@@ -41,47 +37,30 @@ export async function readSavedOmlxClassifier(): Promise<string | null> {
     return raw === ABSENT ? null : raw;
 }
 
-/** Whether an oMLX server is configured on this machine and has the catalogue
- * classifier in its local model inventory. Local files and the environment only, no
- * daemon call: the existing server's settings or OMLX_API_KEY (which the client also
- * accepts), or the managed server's settings with an API key,
- * and the classifier in that server's profiles or one of its model folders. */
-export async function configuredOmlxServerHasClassifier(classifier: string, home = homedir(), env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-    const json = async (path: string): Promise<Record<string, any> | undefined> => {
-        try {
-            const value = JSON.parse(await readFile(path, "utf8"));
-            return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
-        } catch { return undefined; }
-    };
-    const isDirectory = async (path: string) => { try { return (await stat(path)).isDirectory(); } catch { return false; } };
-    for (const [directory, managed] of [[join(home, ".omlx"), false], [join(home, ".prism-mcp", "omlx", "server"), true]] as const) {
-        const settings = await json(join(directory, "settings.json"));
-        // The client takes the existing server's key from OMLX_API_KEY too (a hand setup
-        // that starts the server with --api-key never writes it to settings.json).
-        const key = (!managed && env.OMLX_API_KEY?.trim()) || (typeof settings?.auth?.api_key === "string" && settings.auth.api_key.trim());
-        if (!key) continue;
-        const profiles = await json(join(directory, "model_settings.json"));
-        if (profiles?.models && typeof profiles.models === "object" && Object.hasOwn(profiles.models, classifier)) return true;
-        const folders = [join(directory, "models"), ...(Array.isArray(settings?.model?.model_dirs)
-            ? settings.model.model_dirs.filter((entry: unknown): entry is string => typeof entry === "string" && isAbsolute(entry)) : [])];
-        for (const folder of folders) if (await isDirectory(join(folder, classifier))) return true;
-    }
-    return false;
+/** The automatic choice, from the registered models only: the model with the smallest known size among those the
+ * server lists with a known size and context window (a safety read is short and runs on every request, so the
+ * cheapest registered model), the lower model ID first on a tie. No model ID appears in this rule. */
+export function chooseRegisteredOmlxClassifier(models: readonly RegisteredOmlxModel[]): string | null {
+    const known = models.filter(model => isLocalCodingModelId(model.id) && Number.isSafeInteger(model.weightBytes) && model.weightBytes! > 0
+        && Number.isSafeInteger(model.contextTokens) && model.contextTokens! > 0);
+    known.sort((a, b) => a.weightBytes! - b.weightBytes! || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return known[0]?.id ?? null;
 }
 
-/** Writes the catalogue classifier once, where it was in effect and none has been
- * chosen: the key is absent, an oMLX server is configured on this machine, and that
- * server has the classifier in its local model inventory. Local files only. Compare-
- * and-set: a chosen value is never overwritten. Never persists an environment
- * override and never runs inside an approved execution. Returns the saved value. */
-export async function migrateOmlxClassifierSetting(options: { home?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
+/** Writes a registered model once, where none has been chosen: the key is absent and the server lists a model with
+ * a known size and context (see chooseRegisteredOmlxClassifier). The list is read from the server, bounded and
+ * read-only; an unreachable server chooses nothing. Compare-and-set: a chosen value is never overwritten. Never
+ * persists an environment override and never runs inside an approved execution. Returns the saved value. */
+export async function migrateOmlxClassifierSetting(options: { registered?: () => Promise<readonly RegisteredOmlxModel[]> } = {}): Promise<string | null> {
     const saved = await readSavedOmlxClassifier();
     if (saved !== null) return saved;
     if (environmentOverride !== undefined || inApprovedExecution()) return null;
-    const catalogue = omlxClassifierCatalogueIds();
-    if (!catalogue.length) return null;
-    if (!await configuredOmlxServerHasClassifier(catalogue[0], options.home, options.env)) return null;
-    await compareAndSetSetting(OMLX_CLASSIFIER_MODEL_KEY, catalogue[0], { [OMLX_CLASSIFIER_MODEL_KEY]: null });
+    let models: readonly RegisteredOmlxModel[];
+    try { models = await (options.registered ?? (() => inspectOmlxCodingModels()))(); }
+    catch { return null; }
+    const chosen = chooseRegisteredOmlxClassifier(models);
+    if (chosen === null) return null;
+    await compareAndSetSetting(OMLX_CLASSIFIER_MODEL_KEY, chosen, { [OMLX_CLASSIFIER_MODEL_KEY]: null });
     return readSavedOmlxClassifier();
 }
 
@@ -96,6 +75,6 @@ export async function resolveOmlxClassifierModel(options: { migrate?: boolean } 
     let saved = await readSavedOmlxClassifier();
     // A read-only caller (the dashboard page) passes migrate: false and never writes.
     if (saved === null && options.migrate !== false) saved = await migrateOmlxClassifierSetting();
-    if (!isOmlxClassifierCatalogueId(saved)) throw new Error(OMLX_CLASSIFIER_NOT_CONFIGURED);
+    if (saved === null || !isLocalCodingModelId(saved)) throw new Error(OMLX_CLASSIFIER_NOT_CONFIGURED);
     return saved;
 }

@@ -113,19 +113,18 @@ All notable changes to this project will be documented in this file.
   saved and when read; the memory reserve can be raised but never below 2 GiB and
   applies to every use of the reserve. New dashboard routes:
   `fallback-preferences`, `tuning-preferences` and `classifier-preference`.
-- The oMLX safety model is now a saved choice limited to the installer's catalogue
-  (or the `PRISM_OMLX_CLASSIFIER_MODEL` environment override, which wins and is
-  shown read-only). Unset or outside the catalogue, every oMLX entry point refuses
-  before any generation request (`omlx_classifier_not_configured`; a memory
-  question that needs a web lookup is refused with `boundary_unavailable`). A
-  fresh managed install selects it. Existing setups keep working: the first time
-  the classifier is needed and none is chosen, Prism chooses the installer's
-  classifier once when an oMLX server is configured on this machine (existing or
-  managed `settings.json` with an API key, or a non-empty `OMLX_API_KEY` for the
-  existing server) and has the classifier downloaded
-  (named in `model_settings.json`, or a folder in its `models` folder or a
-  `model.model_dirs` entry), decided from local files and the environment only (no server call). The write is
-  compare-and-set and never overwrites a choice or saves an environment override.
+- The oMLX safety model is now a saved choice from the models the oMLX server has
+  registered (its model list, the same source the roles, the fallback list and the
+  Keep loaded list use), or the `PRISM_OMLX_CLASSIFIER_MODEL` environment override,
+  which wins and is shown read-only. The installer's download list decides no role.
+  Unset, every oMLX entry point refuses before any generation request
+  (`omlx_classifier_not_configured`; a memory question that needs a web lookup is
+  refused with `boundary_unavailable`). A saved model the server no longer lists is
+  reported as unavailable and is never replaced. A fresh managed install selects the
+  classifier it has just downloaded. When none is chosen, Prism chooses once, from the
+  registered models only, by one rule with no model ID in it: the smallest known size
+  among models listed with a known size and context window, the lower ID on a tie.
+  The write is compare-and-set and never overwrites a choice or saves an environment override.
   It happens on inference, host-task preparation and after a dashboard save; the
   dashboard page itself never writes. With no configured server, or without the
   classifier downloaded, choose it under Settings → Local AI → Models → Safety

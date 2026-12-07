@@ -41,7 +41,7 @@ function fixture(options: Options = {}) {
             managed: { supported: true, installed: true, models: [], freeDiskGB: 100, job: null, server: { connected: true } },
             fallbacks: { value: { coder: state.lists.coder, reviewer: state.lists.reviewer }, invalid: options.invalid === true, limit: options.limit ?? 3, primaries: { coder: PRIMARY, reviewer: PRIMARY } },
             tuning: { value: state.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: options.tuningInvalid === true },
-            classifier: { saved: state.saved, effective: options.locked ? CLASSIFIER : state.saved, catalogue: [CLASSIFIER], locked: options.locked ?? null } });
+            classifier: { saved: state.saved, effective: options.locked ? CLASSIFIER : state.saved, registered: [PRIMARY, ...MODELS, CLASSIFIER], unavailable: false, locked: options.locked ?? null } });
     };
     dom.window.eval(localCodingScript());
     const doc = dom.window.document, w = dom.window as any;
@@ -165,11 +165,27 @@ describe("safety model", () => {
         await f.load();
         const select = f.el("local-classifier-select") as HTMLSelectElement;
         expect(select.disabled).toBe(false);
-        expect([...select.options].map(option => option.value)).toEqual(["", CLASSIFIER]);
+        // The choices are the registered models (the same list the roles use), not an installer list.
+        expect([...select.options].map(option => option.value)).toEqual(["", PRIMARY, ...MODELS, CLASSIFIER]);
         select.value = CLASSIFIER;
         await f.w.saveLocalClassifier({ preventDefault() {} });
         expect(f.posts).toEqual([{ path: "/classifier-preference", body: { model: CLASSIFIER, revision: "a".repeat(64) } }]);
         expect(f.state.saved).toBe(CLASSIFIER);
+    });
+    it("a saved model the server no longer lists is kept in the list, marked, and explained: it is not replaced", async () => {
+        const f = fixture({ saved: "synthetic-page-gone" });
+        await f.load();
+        const select = f.el("local-classifier-select") as HTMLSelectElement;
+        expect(select.value).toBe("synthetic-page-gone");
+        expect([...select.options].find(option => option.value === "synthetic-page-gone")!.textContent).toContain("not listed by the server");
+    });
+    it("says so when the server does not list the saved model", async () => {
+        const f = fixture({ saved: CLASSIFIER });
+        await f.load();
+        f.w.renderLocalClassifier({ canManage: true, classifier: { registered: [PRIMARY], saved: CLASSIFIER, unavailable: true, locked: null } });
+        expect(f.el("local-classifier-detail").textContent).toContain("not listed by the server now");
+        f.w.renderLocalClassifier({ canManage: true, classifier: { registered: [PRIMARY, CLASSIFIER], saved: CLASSIFIER, unavailable: false, locked: null } });
+        expect(f.el("local-classifier-detail").textContent).toBe("");
     });
     it("does not post an empty choice", async () => {
         const f = fixture({ saved: null });
@@ -221,7 +237,7 @@ describe("keep loaded", () => {
                 fallbacks: { value: { coder: [], reviewer: [] }, invalid: false, limit: 3, primaries: { coder: PRIMARY, reviewer: PRIMARY } },
                 keepLoaded: { value, invalid: false, default: false, limit: 64 },
                 tuning: { value: LOCAL_CODING_TUNING_DEFAULTS, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: false },
-                classifier: { saved: CLASSIFIER, effective: CLASSIFIER, catalogue: [CLASSIFIER], locked: null } }) } as Response;
+                classifier: { saved: CLASSIFIER, effective: CLASSIFIER, registered: [PRIMARY, KEPT, CLASSIFIER], unavailable: false, locked: null } }) } as Response;
         }) as typeof fetch;
         dom.window.eval(localCodingScript());
         const w = dom.window as any, doc = dom.window.document;

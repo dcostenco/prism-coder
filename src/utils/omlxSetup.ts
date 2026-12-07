@@ -18,9 +18,10 @@ export const OMLX_SETUP_MODELS = Object.freeze([
     { id: "prism-coder-9b-mlx-8bit", repo: "dcostenco/prism-coder-9b-mlx-8bit", revision: "923f646aca17cfce6b96084ab1608e1c142655a1", label: "Prism 9B classifier", approximateGB: 9, role: "classifier" },
     { id: "Qwen3.8-27B-oQ4e-mtp", repo: "Jundot/Qwen3.8-27B-oQ4e-mtp", revision: "49c1d60367d976a730a725ea3bbed32a8e94b878", label: "Qwen3.8 27B coder", approximateGB: 16, role: "coder" },
 ]);
-/** The classifier catalogue: the only models the dashboard or a managed install
- * may select as the oMLX safety classifier. This catalogue is the one place a
- * default model ID lives; every other model ID comes from settings. */
+/** The classifier entries of the installer's download list. The list only says what "install a model" can download:
+ * it decides no role. Which model is the safety classifier (or a coder, reviewer or fallback) is chosen from the models
+ * the server has registered; a fresh managed install selects only what it has just downloaded, and only when nothing
+ * was chosen. */
 export const OMLX_CLASSIFIER_CATALOGUE = Object.freeze(OMLX_SETUP_MODELS.filter(model => model.role === "classifier"));
 const GIB = 1024 ** 3, MIN_RAM = 32 * GIB;
 export const OMLX_SETUP_SOURCE_URL = "https://github.com/dcostenco/omlx/commit/" + OMLX_SETUP_COMMIT;

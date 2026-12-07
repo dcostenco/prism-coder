@@ -9,8 +9,8 @@ import { EXECUTION_ROLES_KEY, parseExecutionAssignments, configuredHostProfiles 
 import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_KEEP_LOADED_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, parseLocalCodingTuning, resolveLocalCodingTuning,
     type LocalCodingTuning } from "../utils/localCodingTuning.js";
 import { parseLocalCodingFallbacks, parseLocalCodingKeepLoaded, withoutPrimary, type LocalCodingFallbacks, type LocalCodingKeepLoaded } from "../utils/localCodingFallbacks.js";
-import { isOmlxClassifierCatalogueId, omlxClassifierChange } from "../utils/omlxClassifierSetting.js";
-import { LOCAL_CODING_ROLES } from "../utils/localCodingSettings.js";
+import { omlxClassifierChange } from "../utils/omlxClassifierSetting.js";
+import { LOCAL_CODING_ROLES, isLocalCodingModelId } from "../utils/localCodingSettings.js";
 import type { LocalCodingModelObservation } from "../utils/ollamaCodingModels.js";
 
 const ABSENT = "local_ai_setting_absent";
@@ -116,22 +116,25 @@ export async function saveLocalAiTuning(value: unknown, revision: unknown) {
 /** Which models stay loaded after a request they served. A save names the models it changes and merges them onto the
  *  stored record: `true` keeps a model loaded, `false` returns it to the default (unloaded after each request).
  *  A stored record that cannot be read is replaced. */
-export async function saveLocalAiKeepLoaded(value: unknown, revision: unknown) {
+export async function saveLocalAiKeepLoaded(value: unknown, revision: unknown, inventory: readonly LocalCodingModelObservation[]) {
     // Validation only: the parse drops `false`, and a save needs to know which models to release.
     try { parseLocalCodingKeepLoaded(value); } catch { throw inputError("Keep-loaded choices must name valid model IDs, each with a true or false keepLoaded."); }
     const snapshot = await localAiSnapshot();
     const merged: Record<string, { keepLoaded: true }> = { ...(snapshot.keepLoaded.omlx ?? {}) };
     for (const [id, entry] of Object.entries((value as { omlx?: Record<string, { keepLoaded: boolean }> }).omlx ?? {})) {
+        // A model is chosen from those the server lists; one already kept that the server no longer lists can still be released.
+        if (entry.keepLoaded && !merged[id] && !inventory.some(model => model.id === id)) throw inputError("Choose models the oMLX server lists.");
         if (entry.keepLoaded) merged[id] = { keepLoaded: true }; else delete merged[id];
     }
     let record: LocalCodingKeepLoaded;
     try { record = parseLocalCodingKeepLoaded({ omlx: merged }); } catch { throw inputError("Too many models are kept loaded."); }
     await saveFamilyRecord(LOCAL_CODING_KEEP_LOADED_KEY, JSON.stringify(record), revision, snapshot);
 }
-/** The safety classifier: a catalogue model, unless the operator fixed it. */
-export async function saveLocalAiClassifier(value: unknown, revision: unknown) {
+/** The safety classifier: a model the server has registered (checked here against its model list, not in the page),
+ *  unless the operator fixed it. */
+export async function saveLocalAiClassifier(value: unknown, revision: unknown, inventory: readonly LocalCodingModelObservation[]) {
     if (!omlxClassifierChange().allowed) throw new LocalAiLocked("The safety model is set by the operator's environment or policy and cannot be changed here.");
-    if (!isOmlxClassifierCatalogueId(value)) throw inputError("Choose one of the safety models Prism installs.");
+    if (!isLocalCodingModelId(value) || !inventory.some(model => model.id === value)) throw inputError("Choose a model the oMLX server lists.");
     await saveFamilyRecord(OMLX_CLASSIFIER_MODEL_KEY, value, revision);
 }
 export async function saveExecutionRoles(value: unknown, revision: unknown) {

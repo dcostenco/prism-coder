@@ -442,47 +442,41 @@ the 15 minute call limit; that is checked when saving and again when reading.
 
 ### The safety model
 
-oMLX coding and review need a safety classifier. Choose it under **Safety model**;
-the page offers only the models Prism's installer provides. Without a choice,
-every oMLX entry point refuses before any generation request: inference and the
-dashboard test report `omlx_classifier_not_configured`, and a memory question that
-needs a web lookup is refused with `boundary_unavailable` (the classifier could
-not be used). A fresh managed install selects it for you.
+oMLX coding and review need a safety classifier. Choose it under **Safety model**:
+the page offers the models your oMLX server has registered (its model list, the same
+source the coder and reviewer roles, the fallback list and the Keep loaded list use),
+and refuses any other ID. The installer's download list decides no role; it only says
+what "install a model" can fetch. Without a choice, every oMLX entry point refuses
+before any generation request: inference and the dashboard test report
+`omlx_classifier_not_configured`, and a memory question that needs a web lookup is
+refused with `boundary_unavailable` (the classifier could not be used). A fresh managed
+install selects the classifier it has just downloaded.
 
-**Existing setups keep working.** The first time Prism needs the classifier and
-none has been chosen, it chooses the installer's classifier for you, once, when
-both of these hold, decided from local files and the environment only (no server call):
+**A saved model the server no longer lists** is reported as unavailable on the page
+(`not listed by the server`), and a request refuses with
+`omlx_classifier_not_advertised`. Prism never substitutes another model: choose another
+one, or make the model available again.
 
-- an oMLX server is configured on this machine: `~/.omlx/settings.json` or the
-  managed server's `settings.json` exists with an API key, or `OMLX_API_KEY` is set
-  and non-empty (the existing server's key, as the client reads it, for a hand
-  setup that starts the server with `--api-key "$OMLX_API_KEY"` and never writes
-  the key to its settings; it does not configure the managed server); and
-- that server has the classifier downloaded: its `model_settings.json` names it,
-  or a folder with its name is in the server's `models` folder or in a folder
-  listed under `model.model_dirs` in its settings.
-
-This covers a hand setup with no saved dashboard record, an Ollama-only saved
-record with explicit oMLX calls, Auto with a configured server, and
-`PRISM_LOCAL_CODING_BACKEND=omlx`. It happens on inference, when a host task is
-prepared (before its binding is computed), and after a dashboard save; the
-dashboard page itself never writes, so until one of those happens the page shows
-no safety model selected. The write is compare-and-set: it never overwrites a
-choice (even an empty one), never saves an environment override, and never runs
-inside an approved execution.
-
-**One manual step for anyone left out:** with no configured server, or without
-the classifier downloaded, nothing is chosen and oMLX calls refuse. Install or
-download the classifier (see [Install and configure](#install-and-configure)),
-then choose it under **Settings → Local AI → Models → Safety model**.
+**Automatic choice, once.** The first time Prism needs the classifier and none has been
+chosen, it reads the server's model list (a bounded, read-only call) and chooses from the
+registered models only, by one rule with no model ID in it: the model with the smallest
+known size among those listed with a known size and context window (a safety read is short
+and runs on every request, so the cheapest registered model), the lower model ID first on a
+tie. It writes the choice compare-and-set: it never overwrites a choice (even an empty
+one), never saves an environment override, and never runs inside an approved execution.
+It happens on inference, when a host task is prepared (before its binding is computed) and
+after a dashboard save; the dashboard page itself never writes, so until one of those
+happens the page shows no safety model selected. With the server unreachable, or listing no
+model with a known size and context, nothing is chosen and oMLX calls refuse until you
+choose one.
 
 `PRISM_OMLX_CLASSIFIER_MODEL` still wins, is fixed when the process starts, is
 shown read-only, and an invalid value refuses instead of falling back to the
 saved choice. An operator classifier policy also makes the dashboard read-only;
-a direct request to change it is refused with 409, and a model outside the
-catalogue with 400. With an operator policy and nothing saved, the dashboard
-cannot choose a classifier, so only `PRISM_OMLX_CLASSIFIER_MODEL` can set it; the
-automatic one-time choice above still applies where it holds.
+a direct request to change it is refused with 409, and a model the server does not list
+with 400. With an operator policy and nothing saved, the dashboard cannot choose a
+classifier, so only `PRISM_OMLX_CLASSIFIER_MODEL` can set it; the automatic one-time
+choice above still applies where it holds.
 
 ### Reading a result that fell back
 
@@ -887,7 +881,7 @@ A draft is advisory and requires independent host review; it is not final sign-o
 Set `PRISM_OMLX_CLASSIFIER_MODEL` in the MCP host's environment to the exact
 model ID advertised by your configured oMLX server, then reload the host. The
 selection is fixed for that process. With the variable absent, the classifier is
-the one saved under **Safety model** (a model from the installer's catalogue; see
+the one saved under **Safety model** (a model your server lists; see
 [the safety model](#the-safety-model)); an empty or malformed value is refused.
 An unavailable selected model refuses classification rather than selecting
 another model or provider.

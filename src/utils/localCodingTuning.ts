@@ -16,7 +16,7 @@ export const LOCAL_CODING_KEEP_LOADED_DEFAULT = false;
 export const LOCAL_CODING_KEEP_LOADED_STORED_MAX = 64;
 /** The most models one submitted record may name, ticked or not. */
 export const LOCAL_CODING_KEEP_LOADED_INPUT_MAX = 1024;
-/** The oMLX safety classifier model (installer catalogue entries only). */
+/** The oMLX safety classifier model: one the server has registered. */
 export const OMLX_CLASSIFIER_MODEL_KEY = "omlx_classifier_model_v1";
 
 /** Code-enforced floor of the memory reserve: the value this reserve always had. */

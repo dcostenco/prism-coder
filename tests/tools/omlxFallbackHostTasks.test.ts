@@ -3,7 +3,7 @@
  * storage (a temporary file), the real host-task record and binding, synthetic model IDs.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InferDeps, PrismInferArgs } from "../../src/tools/prismInferHandler.js";
@@ -19,7 +19,11 @@ vi.mock("../../src/utils/localCodingSettings.js", async importOriginal => ({ ...
 vi.mock("../../src/utils/localImageSettings.js", async importOriginal => ({ ...await importOriginal<any>(), readLocalImageSettings: async () => ({}) }));
 vi.mock("../../src/utils/ddLogger.js", () => ({ ddLog: vi.fn() }));
 vi.mock("../../src/utils/inferenceMetrics.js", async importOriginal => ({ ...await importOriginal<any>(), recordInference: vi.fn(), formatInferenceMetrics: () => "" }));
+// The models the synthetic server lists: the safety model is chosen from these, once, when none is saved.
+const REGISTERED = [{ id: "synthetic-host-smallest", weightBytes: 2 * 1024 ** 3, contextTokens: 32_768 },
+    { id: PRIMARY, weightBytes: 9 * 1024 ** 3, contextTokens: 65_536 }];
 vi.mock("../../src/utils/omlxProvider.js", async importOriginal => ({ ...await importOriginal<any>(),
+    inspectOmlxCodingModels: async () => REGISTERED,
     withInferenceResourceLease: async (_uses: boolean, work: () => Promise<unknown>) => work(),
     withOllamaResourceLease: async (work: () => Promise<unknown>) => work() }));
 let temp: string;
@@ -41,12 +45,8 @@ async function fixture() {
     const storage = await import("../../src/storage/configStorage.js");
     const keys = await import("../../src/utils/localCodingTuning.js");
     const { createOmlxTarget, OmlxError } = await import("../../src/utils/omlxProvider.js");
-    const { OMLX_CLASSIFIER_CATALOGUE } = await import("../../src/utils/omlxSetup.js");
     const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
     const { executeApprovedHostTask } = await import("../../src/utils/hostTasks.js");
-    // A configured oMLX server with the classifier downloaded: the local files that decide the migration.
-    mkdirSync(join(process.env.HOME!, ".omlx", "models", OMLX_CLASSIFIER_CATALOGUE[0].id), { recursive: true });
-    writeFileSync(join(process.env.HOME!, ".omlx", "settings.json"), JSON.stringify({ auth: { api_key: "test-key" } }));
     await storage.setSetting(keys.LOCAL_CODING_FALLBACKS_KEY, JSON.stringify({ omlx: { coder: [FALLBACK_ONE, FALLBACK_TWO] } }));
     await storage.setSetting(keys.LOCAL_CODING_TUNING_KEY, JSON.stringify({ primaryRetryWaitMs: 0, minRemainingBudgetMs: 0 }));
     const generated: string[] = [];
@@ -64,7 +64,7 @@ async function fixture() {
         callLayer1: vi.fn(async () => "OBVIOUS_NOT_RESERVED"), classifierInputPolicy: async () => null, secondReadPolicy: async () => null } as unknown as InferDeps;
     const prepare = async () => body(await prismInferHandler(ask(), deps));
     const execute = (packet: unknown) => executeApprovedHostTask(packet, (_kind, input) => prismInferHandler(input, deps));
-    return { storage, keys, deps, omlx, generated, refuse, prepare, execute, prismInferHandler, catalogue: OMLX_CLASSIFIER_CATALOGUE[0].id };
+    return { storage, keys, deps, omlx, generated, refuse, prepare, execute, prismInferHandler, catalogue: REGISTERED[0].id };
 }
 
 describe("host-approved tasks", () => {
@@ -158,7 +158,7 @@ describe("host-approved tasks", () => {
         const packet = body(await f.prismInferHandler({ ...ask(), local_backend: "omlx", local_model: PRIMARY }, f.deps));
         expect(packet.host_task.execution.local_fallback_models).toBeUndefined();
     });
-    it("with the classifier key absent, prepare then execute classifies with the catalogue classifier", async () => {
+    it("with the classifier key absent, prepare then execute classifies with the smallest registered model", async () => {
         const f = await fixture();
 
         expect(await f.storage.getSetting(f.keys.OMLX_CLASSIFIER_MODEL_KEY, "", { fresh: true })).toBe("");
