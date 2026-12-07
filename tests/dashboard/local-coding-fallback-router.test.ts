@@ -248,3 +248,31 @@ describe("POST /api/local-coding/classifier-preference", () => {
         expect((await f.post("/api/local-coding/classifier-preference", { model: setup.OMLX_CLASSIFIER_CATALOGUE[0].id, revision: (await f.read()).revision, extra: 1 })).status).toBe(400);
     });
 });
+
+describe("the keep-loaded route", () => {
+    it("reports the default (off) and the limit, then saves, merges and reloads through the route", async () => {
+        const f = await load();
+        const first = await f.read();
+        expect(first.keepLoaded).toEqual({ value: {}, invalid: false, default: false, limit: keys.LOCAL_CODING_KEEP_LOADED_STORED_MAX });
+        const reply = await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: true } } }, revision: first.revision });
+        expect(reply.status).toBe(200);
+        const second = await f.read();
+        expect(second.keepLoaded.value).toEqual({ [PRIMARY]: { keepLoaded: true } });
+        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: { [CHOICES[0]]: { keepLoaded: true } } }, revision: second.revision })).status).toBe(200);
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ omlx: { [PRIMARY]: { keepLoaded: true }, [CHOICES[0]]: { keepLoaded: true } } });
+        const third = await f.read();
+        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: false } } }, revision: third.revision })).status).toBe(200);
+        expect((await f.read()).keepLoaded.value).toEqual({ [CHOICES[0]]: { keepLoaded: true } });
+    });
+    it("refuses an invalid body, a stale revision, a foreign origin and extra fields, and writes nothing", async () => {
+        const f = await load();
+        const { revision } = await f.read();
+        for (const bad of [{ omlx: { "bad id": { keepLoaded: true } } }, { omlx: { [PRIMARY]: { keepLoaded: "yes" } } }, { omlx: { [PRIMARY]: true } }]) {
+            expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: bad, revision })).status).toBe(400);
+        }
+        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: {} }, revision: "stale" })).status).toBe(409);
+        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: {} }, revision, extra: 1 })).status).toBe(400);
+        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: {} }, revision }, "https://untrusted.invalid")).status).toBe(403);
+        expect(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).toBe("<absent>");
+    });
+});

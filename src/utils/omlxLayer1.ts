@@ -1,5 +1,5 @@
 /** Adapt classifier requests to the owned local oMLX provider. */
-import { OMLX_ADMISSION_WINDOW_MS, OmlxError, guardedOmlxGenerate, withInferenceResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime } from "./omlxProvider.js";
+import { OMLX_ADMISSION_WINDOW_MS, OmlxError, guardedOmlxGenerate, unloadAfterUse, withInferenceResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime } from "./omlxProvider.js";
 import { validateOmlxMessages, type OmlxImageMessage } from "./omlxImages.js";
 import { callLayer1, classifyDeterministicLayer1, LAYER1_PROMPT, parseLayer1, type Layer1Verdict } from "./layer1.js";
 import { classifyOmlxClassifierFailure, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxResidency } from "./omlxClassifierReasons.js";
@@ -7,7 +7,7 @@ import { hasOmlxClassifierPolicyAuthority, readOmlxClassifierPolicy } from "./om
 import { checkInputSafety } from "./safetyGate.js";
 import { resolveOmlxClassifierModel } from "./omlxClassifierSetting.js";
 import { LOCAL_CODING_TUNING_DEFAULTS } from "./localCodingTuning.js";
-import { readLocalCodingTuning } from "./localCodingFallbacks.js";
+import { keepsLoaded, readLocalCodingKeepLoaded, readLocalCodingTuning } from "./localCodingFallbacks.js";
 
 /** Default maximum duration of one classifier read (the tuning setting overrides
  * it), further bounded by the caller's budget. It governs only this oMLX
@@ -90,8 +90,9 @@ export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime,
         const release = await runtime.acquire(undefined, { recoveryProviderId: target.url });
         const pending: Promise<unknown>[] = [];
         const track = <T>(work: Promise<T>): Promise<T> => { pending.push(work.catch(() => undefined)); return work; };
+        let served = false;
         const tracked: OmlxRuntime = { ...runtime,
-            generate: (...args) => track(runtime.generate(...args)),
+            generate: (...args) => { served = true; return track(runtime.generate(...args)); },
             ...(runtime.reclaim ? { reclaim: (...args: Parameters<NonNullable<OmlxRuntime["reclaim"]>>) => track(runtime.reclaim!(...args)) } : {}),
         };
         const observed = observeOmlxGenerations(tracked);
@@ -107,6 +108,11 @@ export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime,
             return await callLayer1(prompt, target.url, target.model, fetchImpl, undefined, options);
         } finally {
             await Promise.all(pending);
+            // The read served the safety model: apply its keep-loaded setting under the lease, before it is released.
+            if (served) {
+                const stored = await readLocalCodingKeepLoaded().catch(() => ({ keepLoaded: {}, raw: "", invalid: true }));
+                await unloadAfterUse(runtime, [target], model => keepsLoaded(stored, model)).catch(() => []);
+            }
             await release();
         }
     }, deadlineMs).catch(() => "ERROR" as const);

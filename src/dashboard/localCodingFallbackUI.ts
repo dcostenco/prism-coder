@@ -10,6 +10,9 @@ export const LOCAL_FALLBACK_COPY = Object.freeze({
     saving: "Saving…",
     saved: "Saved. No models were loaded.",
     invalid: "The stored fallback list could not be read. It is ignored until you save a new one.",
+    keepLoadedIntro: "After a request, Prism asks the server to unload each model that request served, whatever its role: the saved coder or reviewer, a fallback, or the safety model that read the request. Tick Keep loaded to leave a model in memory instead. A model the server has pinned is never unloaded, and a model that another request is using is left as it is. The result of the request does not change either way.",
+    keepLoadedEmpty: "No models to choose from. Models the server lists, and the ones saved above, appear here.",
+    keepLoadedInvalid: "The stored keep-loaded choices could not be read. Nothing is unloaded until you save new ones.",
     tuningIntro: "Tuning values apply to new requests without a restart. Each has a bound that is checked when saving and again when read. The memory reserve can be raised but never below its floor.",
     tuningInvalid: "The stored tuning values could not be read. Defaults apply until you save.",
     classifierIntro: "The safety model reads every oMLX coding and review request before any model writes. Choose one of the models Prism installs. Without a choice, oMLX coding and review are refused.",
@@ -41,6 +44,14 @@ export function localCodingFallbackPanelHTML(): string {
         </fieldset>`).join("")}
         <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-fallback-save" type="submit" disabled>Save fallback models</button></div>
         <p class="setting-desc" id="local-fallback-status" aria-live="polite"></p>
+      </form></section>
+      <section aria-labelledby="local-keep-loaded-title" style="margin-top:24px">
+      <h3 class="setting-section" id="local-keep-loaded-title">Keep loaded</h3>
+      <p class="setting-desc">${LOCAL_FALLBACK_COPY.keepLoadedIntro}</p>
+      <form id="local-keep-loaded-form" onsubmit="saveLocalKeepLoaded(event)" style="display:grid;gap:10px;margin-top:14px">
+        <div id="local-keep-loaded-list" style="display:grid;gap:8px"></div>
+        <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-keep-loaded-save" type="submit" disabled>Save keep loaded</button></div>
+        <p class="setting-desc" id="local-keep-loaded-status" aria-live="polite"></p>
       </form></section>
       <section aria-labelledby="local-tuning-title" style="margin-top:24px">
       <h3 class="setting-section" id="local-tuning-title">Tuning</h3>
@@ -139,6 +150,45 @@ function saveLocalFallbacks(event) {
     }).then(function() { document.getElementById('local-fallback-status').textContent = localFallbackCopy.saved; })
     .catch(function(error) { document.getElementById('local-fallback-status').textContent = error.message; document.getElementById('local-fallback-save').disabled = false; });
 }
+function localKeepLoadedModels(data) {
+    var ids = [], seen = {};
+    function add(id) { if (id && !seen[id]) { seen[id] = true; ids.push(id); } }
+    ((data.discovered && data.discovered.omlx) || []).forEach(function(model) { add(model.id); });
+    var fallbacks = data.fallbacks || {value:{},primaries:{}};
+    add(fallbacks.primaries && fallbacks.primaries.coder); add(fallbacks.primaries && fallbacks.primaries.reviewer);
+    ['coder','reviewer'].forEach(function(role) { ((fallbacks.value || {})[role] || []).forEach(add); });
+    add(data.classifier && (data.classifier.effective || data.classifier.saved));
+    Object.keys((data.keepLoaded && data.keepLoaded.value) || {}).forEach(add);
+    return ids;
+}
+function renderLocalKeepLoaded(data) {
+    var kept = (data.keepLoaded && data.keepLoaded.value) || {}, list = document.getElementById('local-keep-loaded-list'), ids = localKeepLoadedModels(data);
+    list.textContent = '';
+    ids.forEach(function(id, index) {
+        var label = document.createElement('label'), box = document.createElement('input'), text = document.createElement('span');
+        label.style.display = 'flex'; label.style.gap = '8px'; label.style.alignItems = 'center'; label.className = 'setting-label';
+        box.type = 'checkbox'; box.id = 'local-keep-loaded-' + index; box.setAttribute('data-model', id);
+        box.checked = !!(kept[id] && kept[id].keepLoaded); box.disabled = !data.canManage;
+        text.textContent = id + ' — Keep loaded'; text.style.overflowWrap = 'anywhere';
+        label.appendChild(box); label.appendChild(text); list.appendChild(label);
+    });
+    document.getElementById('local-keep-loaded-save').disabled = !data.canManage || !ids.length;
+    document.getElementById('local-keep-loaded-status').textContent = data.keepLoaded && data.keepLoaded.invalid ? localFallbackCopy.keepLoadedInvalid
+        : !ids.length ? localFallbackCopy.keepLoadedEmpty : '';
+}
+function saveLocalKeepLoaded(event) {
+    event.preventDefault();
+    var models = {};
+    Array.prototype.forEach.call(document.querySelectorAll('#local-keep-loaded-list input[type=checkbox]'), function(box) {
+        models[box.getAttribute('data-model')] = {keepLoaded:box.checked};
+    });
+    document.getElementById('local-keep-loaded-save').disabled = true;
+    document.getElementById('local-keep-loaded-status').textContent = localFallbackCopy.saving;
+    return localCodingRequest('/keep-loaded-preferences', {keepLoaded:{omlx:models},revision:localCodingRevision}).then(function() {
+        return loadLocalCoding(true);
+    }).then(function() { document.getElementById('local-keep-loaded-status').textContent = localFallbackCopy.saved; })
+    .catch(function(error) { document.getElementById('local-keep-loaded-status').textContent = error.message; document.getElementById('local-keep-loaded-save').disabled = false; });
+}
 function renderLocalTuning(data) {
     var tuning = data.tuning || {value:{},bounds:{}}, giB = Math.pow(1024, 3);
     localFallbackFields.forEach(function(field) {
@@ -198,6 +248,7 @@ function renderLocalFallbackPanel(data) {
         limit:fallbacks.limit || 0,invalid:!!fallbacks.invalid,inventory:(data.discovered && data.discovered.omlx) || [],memory:data.availableMemoryBytes,
         reserve:data.tuning && data.tuning.value ? data.tuning.value.reserveBytes : 0,canManage:!!data.canManage};
     renderLocalFallbacks();
+    renderLocalKeepLoaded(data);
     renderLocalTuning(data);
     renderLocalClassifier(data);
 }

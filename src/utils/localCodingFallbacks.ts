@@ -3,8 +3,8 @@
  * Prism versions keep working, and a missing record means no fallback. */
 import { getSetting } from "../storage/configStorage.js";
 import { LOCAL_CODING_ROLES, isLocalCodingModelId, type LocalCodingRole } from "./localCodingSettings.js";
-import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, LOCAL_CODING_TUNING_KEY,
-    parseLocalCodingTuning, resolveLocalCodingTuning, type LocalCodingTuning } from "./localCodingTuning.js";
+import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_KEY,
+    LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, LOCAL_CODING_TUNING_KEY, parseLocalCodingTuning, resolveLocalCodingTuning, type LocalCodingTuning } from "./localCodingTuning.js";
 
 export type LocalCodingFallbacks = { omlx?: Partial<Record<LocalCodingRole, string[]>> };
 export class LocalCodingFallbackError extends Error {
@@ -72,3 +72,39 @@ export function fallbackCandidates(stored: StoredLocalCodingFallbacks, role: Loc
     const list = withoutPrimary(stored.fallbacks.omlx?.[role], primary);
     return { models: list.slice(0, limit), truncated: list.length > limit, invalid: false };
 }
+
+/** Models that stay loaded after a request they served. Every other model is unloaded (see LOCAL_CODING_KEEP_LOADED_DEFAULT). */
+export type LocalCodingKeepLoaded = { omlx?: Record<string, { keepLoaded: true }> };
+export class LocalCodingKeepLoadedError extends Error {
+    constructor() { super("local_coding_keep_loaded_invalid"); this.name = "LocalCodingKeepLoadedError"; }
+}
+/** Strict parse. Each named model carries a boolean `keepLoaded`; `false` is the default, so it is dropped and a
+ * stored record only ever names the models that stay loaded. */
+export function parseLocalCodingKeepLoaded(value: unknown): LocalCodingKeepLoaded {
+    const input = plain(value), result: LocalCodingKeepLoaded = {};
+    for (const backend of Object.keys(input)) {
+        if (backend !== "omlx") throw new LocalCodingKeepLoadedError();
+        const models = plain(input[backend]);
+        if (Object.keys(models).length > LOCAL_CODING_KEEP_LOADED_STORED_MAX) throw new LocalCodingKeepLoadedError();
+        const kept: Record<string, { keepLoaded: true }> = {};
+        for (const id of Object.keys(models)) {
+            const entry = plain(models[id]);
+            if (!isLocalCodingModelId(id) || Object.keys(entry).some(key => key !== "keepLoaded") || typeof entry.keepLoaded !== "boolean") throw new LocalCodingKeepLoadedError();
+            if (entry.keepLoaded) kept[id] = { keepLoaded: true };
+        }
+        if (Object.keys(kept).length) result.omlx = kept;
+    }
+    return result;
+}
+export interface StoredLocalCodingKeepLoaded { keepLoaded: LocalCodingKeepLoaded; raw: string; invalid: boolean }
+/** Read for one request. A corrupt value never throws; it is reported as invalid and nothing is unloaded under it. */
+export async function readLocalCodingKeepLoaded(): Promise<StoredLocalCodingKeepLoaded> {
+    const raw = await getSetting(LOCAL_CODING_KEEP_LOADED_KEY, "", { fresh: true });
+    if (!raw) return { keepLoaded: {}, raw: "", invalid: false };
+    try { return { keepLoaded: parseLocalCodingKeepLoaded(JSON.parse(raw)), raw, invalid: false }; }
+    catch { return { keepLoaded: {}, raw, invalid: true }; }
+}
+/** Whether one model stays loaded after a request it served. A record that cannot be read keeps every model: an
+ * unload is the one step here that cannot be taken back, so it needs a readable setting. */
+export const keepsLoaded = (stored: Pick<StoredLocalCodingKeepLoaded, "keepLoaded" | "invalid">, model: string): boolean =>
+    stored.invalid || (stored.keepLoaded.omlx?.[model]?.keepLoaded ?? LOCAL_CODING_KEEP_LOADED_DEFAULT);

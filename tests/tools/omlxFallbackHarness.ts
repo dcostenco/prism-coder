@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InferDeps, PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { FREE_ENTITLEMENTS, type PrismEntitlements } from "../../src/utils/entitlements.js";
-import { OmlxError, acquireOmlxLease, createOmlxTarget, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type LocalGeneration } from "../../src/utils/omlxProvider.js";
+import { OmlxError, acquireOmlxLease, createOmlxTarget, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadOutcome, type LocalGeneration } from "../../src/utils/omlxProvider.js";
 import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
 import { resolveLocalCodingTuning, type LocalCodingTuningField } from "../../src/utils/localCodingTuning.js";
 
@@ -41,6 +41,10 @@ export interface WalkOptions {
     verdict?: "OBVIOUS_NOT_RESERVED" | "OBVIOUS_RESERVED" | "ERROR";
     /** Read the tuning from settings storage (the defaults module) instead of injecting it. */
     storedTuning?: boolean;
+    /** Give the runtime an idle-unload capability. It answers `{ unloaded: true }` unless `unload()` scripts otherwise. */
+    unloadable?: boolean;
+    /** Models whose keep-loaded setting is on; every other model is unloaded after a request it served. */
+    keepLoaded?: string[];
 }
 /** One saved-role coder with a scripted server: reclaim and generation outcomes per model. */
 export async function walk(options: WalkOptions = {}) {
@@ -51,13 +55,18 @@ export async function walk(options: WalkOptions = {}) {
     const generateScript = new Map<string, Array<Step<LocalGeneration>>>();
     const requested: string[] = [];
     const events: string[] = [];
+    const unloadScript = new Map<string, Array<Step<OmlxUnloadOutcome>>>();
     const omlx = {
         detect: vi.fn(async (model?: string) => {
             events.push("detect:" + model);
             if (!model || !Object.hasOwn(advertised, model)) throw new OmlxError("omlx_model_not_advertised");
             return targetOf(model, advertised[model]);
         }),
-        acquire: vi.fn(async (_port?: number, acquireOptions?: object) => { events.push("acquire"); return acquireOmlxLease(port, { ...acquireOptions, stateDirectory }); }),
+        acquire: vi.fn(async (_port?: number, acquireOptions?: object) => {
+            events.push("acquire");
+            const release = await acquireOmlxLease(port, { ...acquireOptions, stateDirectory });
+            return async () => { events.push("release"); await release(); };
+        }),
         recover: vi.fn(async () => { events.push("recover"); }),
         listLoaded: vi.fn(async () => new Set<string>()),
         unload: vi.fn(async () => {}),
@@ -67,6 +76,11 @@ export async function walk(options: WalkOptions = {}) {
             const outcome = typeof step === "function" ? await step(new AbortController().signal) : step ?? "ok";
             if (outcome !== "ok") throw new OmlxError(outcome);
         }),
+        ...(options.unloadable ? { unloadIdle: vi.fn(async (target: OmlxTarget): Promise<OmlxUnloadOutcome> => {
+            events.push("unload:" + target.model);
+            const step = unloadScript.get(target.model)?.shift();
+            return typeof step === "function" ? step(new AbortController().signal) : step ?? { unloaded: true };
+        }) } : {}),
         generate: vi.fn(async (target: OmlxTarget, _request: OmlxRequest, signal: AbortSignal): Promise<LocalGeneration> => {
             requested.push(target.model);
             events.push("generate:" + target.model);
@@ -75,7 +89,7 @@ export async function walk(options: WalkOptions = {}) {
             return typeof step === "function" ? step(signal) : step ?? { ok: true, text: OUTPUT, doneReason: "stop", promptTokens: 20, completionTokens: 9 };
         }),
     } as unknown as OmlxRuntime & { detect: ReturnType<typeof vi.fn>; acquire: ReturnType<typeof vi.fn>; recover: ReturnType<typeof vi.fn>;
-        listLoaded: ReturnType<typeof vi.fn>; reclaim: ReturnType<typeof vi.fn>; generate: ReturnType<typeof vi.fn> };
+        listLoaded: ReturnType<typeof vi.fn>; reclaim: ReturnType<typeof vi.fn>; generate: ReturnType<typeof vi.fn>; unloadIdle: ReturnType<typeof vi.fn> };
     const deps: InferDeps = {
         omlx, entitlements: ENT, freemem: () => state.free,
         listTags: vi.fn(async () => new Set<string>()), listLoaded: vi.fn(async () => new Set<string>()), ollamaUrl: "http://127.0.0.1:11434",
@@ -85,9 +99,15 @@ export async function walk(options: WalkOptions = {}) {
         probeNumCtx: async () => 32768, classifierInputPolicy: async () => null, secondReadPolicy: async () => null,
         codingPreference: async () => ({ saved: "omlx" as const, effective: "omlx" as const, configured: true, envOverride: null, models: { omlx: { coder: PRIMARY } } }),
         localCodingFallbacks: async () => ({ fallbacks: options.fallbacks ? { omlx: { coder: options.fallbacks } } : {}, raw: options.fallbacks ? "stored" : "", invalid: false }),
+        localCodingKeepLoaded: async () => ({ keepLoaded: options.keepLoaded?.length ? { omlx: Object.fromEntries(options.keepLoaded.map(id => [id, { keepLoaded: true as const }])) } : {},
+            raw: options.keepLoaded?.length ? "stored" : "", invalid: false }),
         ...(options.storedTuning ? {} : { localCodingTuning: async () => ({ tuning: resolveLocalCodingTuning({ primaryRetryWaitMs: 5, minRemainingBudgetMs: 0, ...options.tuning }), raw: "", invalid: false }) }),
     };
     return { deps, omlx, state, events, requested, reclaimScript, generateScript, stateDirectory, port,
+        /** Scripted answers of the idle-unload route, per model (the runtime must be `unloadable`). */
+        unload: (model: string, ...steps: Array<Step<OmlxUnloadOutcome>>) => { unloadScript.set(model, steps); },
+        /** The models the runtime was asked to unload, in order. */
+        unloaded: () => events.filter(event => event.startsWith("unload:")).map(event => event.slice("unload:".length)),
         script: (model: string, ...steps: Array<Step<LocalGeneration>>) => { generateScript.set(model, steps); },
         reclaim: (model: string, ...steps: Array<Step<"ok" | string>>) => { reclaimScript.set(model, steps); },
         /** Every model the provider was asked to generate for, classifier excluded. */

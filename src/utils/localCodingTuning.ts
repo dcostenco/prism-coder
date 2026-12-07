@@ -7,6 +7,13 @@ const GIB = 1024 ** 3;
 export const LOCAL_CODING_FALLBACKS_KEY = "local_coding_fallbacks_v1";
 /** Record of tuning values. Every field is optional; missing means default. */
 export const LOCAL_CODING_TUNING_KEY = "local_coding_tuning_v1";
+/** Record of models that stay loaded after a request they served: `{"omlx": {"<model id>": {"keepLoaded": true}}}`.
+ * A model with no entry is unloaded after every request it serves, in any role. */
+export const LOCAL_CODING_KEEP_LOADED_KEY = "local_coding_keep_loaded_v1";
+/** Whether a model with no entry stays loaded after a request it served. */
+export const LOCAL_CODING_KEEP_LOADED_DEFAULT = false;
+/** Hard cap on the models a keep-loaded record may name. */
+export const LOCAL_CODING_KEEP_LOADED_STORED_MAX = 64;
 /** The oMLX safety classifier model (installer catalogue entries only). */
 export const OMLX_CLASSIFIER_MODEL_KEY = "omlx_classifier_model_v1";
 
@@ -42,6 +49,10 @@ export const LOCAL_CODING_TUNING_BOUNDS: Readonly<Record<LocalCodingTuningField,
     classifierLoadTimeoutMs: { min: 0, max: 600_000 },
     reserveBytes: { min: OMLX_RESERVE_FLOOR_BYTES, max: 64 * GIB },
 });
+/** Spacing and limit of the wait-and-retry on a busy answer from the server's idle-unload route. Reclaim (before a
+ * model loads) and the unload after a request share these: completion can precede the server's own cleanup. */
+export const OMLX_BUSY_RETRY_POLL_MS = 100;
+export const OMLX_BUSY_RETRY_WINDOW_MS = 1500;
 /** The longest time one oMLX call may be given (the limit of a request's `timeout_ms`). */
 export const OMLX_MAX_CALL_MS = 900_000;
 /** One read may take the load allowance plus the read timeout, and that sum must fit the call limit. */

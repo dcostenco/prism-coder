@@ -13,7 +13,7 @@ import type { OwnedAcknowledgement, OwnedAction, OwnedProviderRequest } from "./
 import type { ControlEndpoint } from "./omlxControl.js";
 import { operationStatus } from "./omlxControl.js";
 import { advertisedImageCapability, type LocalImageModelObservation } from "./localImageModels.js";
-import { OMLX_RESERVE_FLOOR_BYTES, effectiveReserveBytes } from "./localCodingTuning.js";
+import { OMLX_BUSY_RETRY_POLL_MS, OMLX_BUSY_RETRY_WINDOW_MS, OMLX_RESERVE_FLOOR_BYTES, effectiveReserveBytes } from "./localCodingTuning.js";
 
 export const OMLX_LEASE_PORT = 19438;
 /** How long the provider may take to admit one owned execute (queue and, where it is not counted
@@ -37,8 +37,8 @@ const MAX_NATIVE_INPUT_BYTES = 1024 * 1024;
 const STATUS_COUNTS = ["models_loaded", "models_loading", "active_requests", "waiting_requests"] as const;
 const MAX_DEVICE_MARKERS = 64;
 const MAX_DEVICE_MARKER_BYTES = 4096;
-const RECLAIM_POLL_MS = 100;
-const RECLAIM_DRAIN_MS = 1500;
+const RECLAIM_POLL_MS = OMLX_BUSY_RETRY_POLL_MS;
+const RECLAIM_DRAIN_MS = OMLX_BUSY_RETRY_WINDOW_MS;
 const MARKER_FIELDS = ["version", "provider_hash", "job_id", "operation_id", "provider_started", "active", "provider_request_id"] as const;
 const DEVICE_MARKER_NAME = /^[a-f0-9]{64}\.json$/;
 const DEVICE_PENDING_NAME = /^[a-f0-9]{64}\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.pending$/;
@@ -109,6 +109,8 @@ export interface OmlxReclaimOptions {
     /** Report a target that is itself loading as `omlx_target_loading` (the safety classifier's reads). */
     classifyTargetLoading?: boolean;
 }
+/** What an unload-after-use attempt came to. Never thrown: unloading is best effort. */
+export interface OmlxUnloadOutcome { unloaded: boolean; /** Why nothing was unloaded; absent when it was. */ reason?: string }
 /** What a residency read found about one model. */
 export type OmlxModelResidency = "resident" | "loading" | "cold" | "unknown";
 export interface OmlxRuntime {
@@ -119,6 +121,9 @@ export interface OmlxRuntime {
     recover?: (target: OmlxTarget) => Promise<void>;
     /** Called only before generation while the inference/device lease is held. */
     reclaim?: (target: OmlxTarget, available: () => number, signal: AbortSignal, deadlineMs: number, options?: OmlxReclaimOptions) => Promise<void>;
+    /** Unload the target's model through the server's idle-only route, while the device lease is held.
+     *  Best effort and bounded: it reports what happened and never throws. */
+    unloadIdle?: (target: OmlxTarget, deadlineMs: number) => Promise<OmlxUnloadOutcome>;
     /** Whether the target's model is in memory, being loaded, or not loaded (read-only, bounded). */
     residency?: (target: OmlxTarget, deadlineMs?: number) => Promise<OmlxModelResidency>;
     listLoaded: () => Promise<Set<string>>;
@@ -767,6 +772,78 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
     }
 }
 
+/** The time the unloads after one request are given, from their own start (the request's time may be spent). */
+export const OMLX_UNLOAD_WINDOW_MS = 2 * PROBE_TIMEOUT_MS;
+/** Why a model was left loaded or could not be unloaded. `kept` is the setting; the rest are what the server or the pool said. */
+export type OmlxUnloadReason = "kept" | "pinned" | "busy" | "route_missing" | "timeout" | "loading" | "not_resident" | "unlisted"
+    | "unconfirmed" | "lease_required" | "auth_unavailable" | "failed";
+const UNLOAD_REASONS: Readonly<Record<string, OmlxUnloadReason>> = { omlx_idle_model_busy: "busy", omlx_idle_unload_unsupported: "route_missing",
+    omlx_inspection_timeout: "timeout", timeout: "timeout", omlx_auth_failed: "failed" };
+
+/** Unload one model through the server's idle-only route (the same route reclaim uses), never the manual
+ * unload API that may abort running work. Reads the pool first and leaves a pinned, loading, unlisted or
+ * already-cold model alone; the server's own idle gate still decides whether the model is in use, and a
+ * busy answer leaves it loaded. Needs the exclusive device lease. Best effort: every failure is returned
+ * as a reason, none is thrown. */
+export async function unloadIdleOmlxModel(target: OmlxTarget, fetchImpl: typeof fetch = fetch,
+    deadlineMs: number = Date.now() + OMLX_UNLOAD_WINDOW_MS): Promise<OmlxUnloadOutcome> {
+    const key = credentials.get(target);
+    if (leaseContext.getStore() !== true) return { unloaded: false, reason: "lease_required" };
+    if (!key) return { unloaded: false, reason: "auth_unavailable" };
+    const probe = (url: string, method: "GET" | "POST", missingRouteReason?: string) => {
+        const timeout = Math.min(PROBE_TIMEOUT_MS, deadlineMs - Date.now());
+        if (!(timeout > 0)) throw new OmlxError("timeout");
+        return inspectionJson(url, key, fetchImpl, timeout, method, undefined, missingRouteReason);
+    };
+    try {
+        const entry = validatedPoolEntries(await probe(`${target.url}/models/status`, "GET"), key)
+            .find(candidate => candidate.id === target.model);
+        if (!entry) return { unloaded: false, reason: "unlisted" };
+        if (entry.pinned) return { unloaded: false, reason: "pinned" };
+        if (entry.is_loading) return { unloaded: false, reason: "loading" };
+        if (!entry.loaded) return { unloaded: false, reason: "not_resident" };
+        // Completion can precede the server's own cleanup, so a busy answer is retried for a short bounded time
+        // (the spacing and limit reclaim uses). Every other answer ends the attempt at once.
+        let busyUntil: number | undefined;
+        let ack: Record<string, unknown>;
+        for (;;) {
+            try { ack = await probe(`${target.url}/models/${encodeURIComponent(target.model)}/unload-idle`, "POST", "omlx_idle_unload_unsupported"); break; }
+            catch (error) {
+                if (!(error instanceof OmlxError && error.reason === "omlx_idle_model_busy")) throw error;
+                busyUntil ??= Math.min(deadlineMs, Date.now() + OMLX_BUSY_RETRY_WINDOW_MS);
+                const wait = Math.min(OMLX_BUSY_RETRY_POLL_MS, busyUntil - Date.now());
+                if (!(wait > 0)) throw error;
+                await new Promise(resolve => setTimeout(resolve, wait));
+            }
+        }
+        if (ack.status !== "ok" || ack.model_id !== target.model) return { unloaded: false, reason: "unconfirmed" };
+        return { unloaded: true };
+    } catch (error) {
+        return { unloaded: false, reason: (error instanceof OmlxError ? UNLOAD_REASONS[error.reason] : undefined) ?? "failed" };
+    }
+}
+
+/** One model's result of the unload after a request. */
+export interface OmlxUnloadReport extends OmlxUnloadOutcome { model: string }
+/** After a request, under the device lease it still holds: unload every model the request served, unless its
+ * setting keeps it loaded. Sequential and bounded by one shared window; never throws, never changes the
+ * request's result. A runtime without the unload capability reports nothing. */
+export async function unloadAfterUse(runtime: Pick<OmlxRuntime, "unloadIdle">, served: Iterable<OmlxTarget>,
+    keepsLoaded: (model: string) => boolean, windowMs: number = OMLX_UNLOAD_WINDOW_MS): Promise<OmlxUnloadReport[]> {
+    const unload = runtime.unloadIdle;
+    if (!unload) return [];
+    const deadlineMs = Date.now() + windowMs, reports: OmlxUnloadReport[] = [];
+    for (const target of served) {
+        if (reports.some(report => report.model === target.model)) continue;
+        if (keepsLoaded(target.model)) { reports.push({ model: target.model, unloaded: false, reason: "kept" }); continue; }
+        let outcome: OmlxUnloadOutcome;
+        try { outcome = await unload.call(runtime, target, deadlineMs); }
+        catch { outcome = { unloaded: false, reason: "failed" }; }
+        reports.push({ model: target.model, ...outcome });
+    }
+    return reports;
+}
+
 /** Read-only control-plane evidence. Advertisement and idle counters do not
  * establish checkpoint identity, cancellation completion or model qualification. */
 export async function inspectOmlx(options: OmlxConnectionOptions & { timeoutMs?: number } = {}): Promise<OmlxInspection> {
@@ -1034,7 +1111,7 @@ export async function hasOmlxControl(target: OmlxTarget, fetchImpl: typeof fetch
 
 export function createOmlxRuntime(resources: Pick<OmlxRuntime, "listLoaded" | "unload" | "generate"> & Pick<Partial<OmlxRuntime>, "detect" | "detectImage" | "recover">,
     ollamaUrl: string): OmlxRuntime {
-    return { ...resources, residency: (target, deadlineMs) => inspectOmlxModelResidency(target, fetch, deadlineMs), reclaim: (target, available, signal, deadlineMs, options) =>
+    return { ...resources, unloadIdle: (target, deadlineMs) => unloadIdleOmlxModel(target, fetch, deadlineMs), residency: (target, deadlineMs) => inspectOmlxModelResidency(target, fetch, deadlineMs), reclaim: (target, available, signal, deadlineMs, options) =>
         reclaimIdleOmlxMemory(target, available, signal, deadlineMs, fetch, options), detect: async (model, options) => {
         // An explicit local request also keeps its classification/resource
         // probes on loopback, even if ordinary Ollama has a remote base URL.

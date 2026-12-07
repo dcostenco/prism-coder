@@ -75,3 +75,38 @@ describe("fallback_from column", () => {
         expect(stored[2].fallback_from).toBeNull();
     });
 });
+
+describe("unload_outcomes column", () => {
+    it("records what became of each served model, from the handler's result and header, and adds the column to an older ledger", async () => {
+        const { walk, ask, PRIMARY } = await import("../tools/omlxFallbackHarness.js");
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const h = await walk({ unloadable: true });
+        h.unload(PRIMARY, { unloaded: false, reason: "busy" });
+        const reply = await prismInferHandler({ ...ask(), local_backend: undefined }, h.deps);
+        expect(reply.structuredContent).toMatchObject({ model_picked: PRIMARY, unloaded_after: false, unload_reason: "busy", unload_outcomes: [{ model: PRIMARY, unloaded: false, reason: "busy" }] });
+        expect(reply.content[0].text).toContain("unloaded_after=false:busy");
+        const unloaded = await walk({ unloadable: true });
+        expect((await prismInferHandler({ ...ask(), local_backend: undefined }, unloaded.deps)).content[0].text).toContain("unloaded_after=true");
+        await vi.waitFor(async () => { expect(await outcomes()).toHaveLength(2); }, { timeout: 5_000 });
+        const stored = await outcomes();
+        expect(JSON.parse(String(stored[0].unload_outcomes))).toEqual([{ model: PRIMARY, unloaded: false, reason: "busy" }]);
+        expect(JSON.parse(String(stored[1].unload_outcomes))).toEqual([{ model: PRIMARY, unloaded: true }]);
+    });
+    it("is null when nothing was considered, and appears in a ledger written before it existed", async () => {
+        const client = createClient({ url: `file:${path}` });
+        await client.execute(`CREATE TABLE infer_metrics (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, caller TEXT, mode TEXT, backend TEXT NOT NULL, model TEXT,
+            used_cloud INTEGER NOT NULL, gate_outcome TEXT, refusal_reason TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, latency_ms INTEGER, ram_free_mb INTEGER,
+            source_event_id TEXT, history_turns INTEGER, refusal_layer TEXT, layer1_second_read TEXT, fallback_from TEXT)`);
+        client.close();
+        const ledger = await import("../../src/storage/inferMetricsLedger.js");
+        await ledger.appendInferMetricBatch([{ backend: "omlx", model: "m", used_cloud: false }, { backend: "omlx", model: "m", used_cloud: false, unload_outcomes: "[]" }]);
+        const stored = await outcomes();
+        expect(stored[0].unload_outcomes).toBeNull();
+        expect(stored[1].unload_outcomes).toBe("[]");
+    });
+});
+async function outcomes() {
+    const client = createClient({ url: `file:${path}` });
+    try { return (await client.execute("SELECT model, unload_outcomes FROM infer_metrics ORDER BY id")).rows; }
+    finally { client.close(); }
+}

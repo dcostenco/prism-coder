@@ -200,3 +200,51 @@ describe("the texts that used to promise refusal", () => {
         expect(f.el("local-coding-form").parentElement!.textContent).not.toContain("never switch models or cloud");
     });
 });
+
+describe("keep loaded", () => {
+    const KEPT = "synthetic-page-kept";
+    function page(kept: Record<string, { keepLoaded: boolean }> = {}) {
+        const dom = new JSDOM(localCodingPanelHTML(), { url: "http://127.0.0.1", runScripts: "outside-only" }); windows.push(dom);
+        const posts: Array<{ path: string; body: any }> = [];
+        let value = kept;
+        dom.window.fetch = (async (url: any, init: any) => {
+            const path = String(url).replace("/api/local-coding", "");
+            if (init?.method === "POST") { const body = JSON.parse(init.body); posts.push({ path, body });
+                if (path === "/keep-loaded-preferences") for (const [id, entry] of Object.entries<any>(body.keepLoaded.omlx)) { if (entry.keepLoaded) value = { ...value, [id]: { keepLoaded: true } }; else { const { [id]: _drop, ...rest } = value; value = rest; } }
+                return { ok: true, json: async () => ({ saved: true }) } as Response; }
+            if (path.startsWith("/image-models")) return { ok: true, json: async () => ({ settings: {}, discovered: { omlx: [], ollama: [] }, discoveryErrors: {}, availableMemoryBytes: 20 * GIB, canManage: true }) } as Response;
+            return { ok: true, json: async () => ({ settings: { backend: "omlx", source: "existing", models: { omlx: { coder: PRIMARY, reviewer: PRIMARY } } }, assignments: {}, revision: "a".repeat(64),
+                executionCatalog: { cloud: { status: "entitled" }, hosts: [] }, preference: { envOverride: null }, canManage: true,
+                connection: { connected: true, control: true, model: PRIMARY, models: [PRIMARY, KEPT] },
+                discovered: { omlx: [PRIMARY, KEPT].map(id => ({ id, loaded: false, weightBytes: 6 * GIB, contextTokens: 32_768 })), ollama: [] }, discoveryErrors: {}, availableMemoryBytes: 20 * GIB, requiredClassifier: CLASSIFIER,
+                managed: { supported: true, installed: true, models: [], freeDiskGB: 100, job: null, server: { connected: true } },
+                fallbacks: { value: { coder: [], reviewer: [] }, invalid: false, limit: 3, primaries: { coder: PRIMARY, reviewer: PRIMARY } },
+                keepLoaded: { value, invalid: false, default: false, limit: 64 },
+                tuning: { value: LOCAL_CODING_TUNING_DEFAULTS, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: false },
+                classifier: { saved: CLASSIFIER, effective: CLASSIFIER, catalogue: [CLASSIFIER], locked: null } }) } as Response;
+        }) as typeof fetch;
+        dom.window.eval(localCodingScript());
+        const w = dom.window as any, doc = dom.window.document;
+        const boxes = () => [...doc.querySelectorAll<HTMLInputElement>("#local-keep-loaded-list input[type=checkbox]")];
+        return { w, doc, posts, boxes, load: () => w.loadLocalCoding(true), save: () => w.saveLocalKeepLoaded({ preventDefault() {} }) };
+    }
+    it("lists each model once, including the saved models and the safety model, all unticked by default", async () => {
+        const p = page();
+        await p.load();
+        expect(p.boxes().map(box => box.getAttribute("data-model"))).toEqual([PRIMARY, KEPT, CLASSIFIER]);
+        expect(p.boxes().every(box => !box.checked)).toBe(true);
+        expect(p.doc.getElementById("local-keep-loaded-list")!.textContent).toContain("Keep loaded");
+    });
+    it("shows a stored choice ticked, and saves every listed model with its own boolean, then reloads", async () => {
+        const p = page({ [KEPT]: { keepLoaded: true } });
+        await p.load();
+        expect(p.boxes().filter(box => box.checked).map(box => box.getAttribute("data-model"))).toEqual([KEPT]);
+        p.boxes().find(box => box.getAttribute("data-model") === PRIMARY)!.checked = true;
+        p.boxes().find(box => box.getAttribute("data-model") === KEPT)!.checked = false;
+        await p.save();
+        const post = p.posts.find(entry => entry.path === "/keep-loaded-preferences")!;
+        expect(post.body).toEqual({ keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: true }, [KEPT]: { keepLoaded: false }, [CLASSIFIER]: { keepLoaded: false } } }, revision: "a".repeat(64) });
+        expect(p.boxes().filter(box => box.checked).map(box => box.getAttribute("data-model"))).toEqual([PRIMARY]);
+        expect(p.doc.getElementById("local-keep-loaded-status")!.textContent).toBe("Saved. No models were loaded.");
+    });
+});

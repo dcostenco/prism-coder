@@ -49,6 +49,36 @@ describe("standalone oMLX boundary ownership", () => {
             expect.objectContaining({ maxTokens: 16, think: false, cacheStore: false }), expect.any(AbortSignal));
         expect(f.release).toHaveBeenCalledTimes(1);
     });
+    it("unloads the safety model after its read, before the lease is released, unless it is kept loaded", async () => {
+        const f = runtime();
+        const order: string[] = [];
+        const unloadIdle = vi.fn(async () => { order.push("unload"); return { unloaded: true }; });
+        (f.provider as { unloadIdle?: typeof unloadIdle }).unloadIdle = unloadIdle;
+        f.release.mockImplementation(async () => { order.push("release"); });
+        expect(await classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3)).toBe("OBVIOUS_NOT_RESERVED");
+        expect(unloadIdle).toHaveBeenCalledTimes(1);
+        expect(unloadIdle).toHaveBeenCalledWith(f.target, expect.any(Number));
+        expect(order).toEqual(["unload", "release"]);
+    });
+    it("keeps the safety model loaded when its setting is on, and still answers", async () => {
+        const storage = await import("../../src/storage/configStorage.js");
+        const { LOCAL_CODING_KEEP_LOADED_KEY } = await import("../../src/utils/localCodingTuning.js");
+        await storage.setSetting(LOCAL_CODING_KEEP_LOADED_KEY, JSON.stringify({ omlx: { [OMLX_LAYER1_MODEL]: { keepLoaded: true } } }));
+        try {
+            const f = runtime();
+            const unloadIdle = vi.fn(async () => ({ unloaded: true }));
+            (f.provider as { unloadIdle?: typeof unloadIdle }).unloadIdle = unloadIdle;
+            expect(await classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3)).toBe("OBVIOUS_NOT_RESERVED");
+            expect(unloadIdle).not.toHaveBeenCalled();
+            expect(f.release).toHaveBeenCalledTimes(1);
+        } finally { await storage.setSetting(LOCAL_CODING_KEEP_LOADED_KEY, ""); }
+    });
+    it("an unload that fails never changes the verdict", async () => {
+        const f = runtime();
+        (f.provider as { unloadIdle?: () => Promise<never> }).unloadIdle = async () => { throw new Error("boom"); };
+        expect(await classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3)).toBe("OBVIOUS_NOT_RESERVED");
+        expect(f.release).toHaveBeenCalledTimes(1);
+    });
     it("does not release ownership while timed-out classifier work remains unsettled", async () => {
         vi.useFakeTimers();
         const f = runtime();

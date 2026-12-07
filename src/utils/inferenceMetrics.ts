@@ -205,6 +205,8 @@ export function recordInference(result: {
     layer1_second_read?: string;
     /** The primary a fallback model replaced, when one served. */
     fallback_from?: { model: string; reason: string };
+    /** The oMLX models the request served and what became of each after it. */
+    unload_outcomes?: Array<{ model: string; unloaded: boolean; reason?: string }>;
 }): void {
     if (result.backend === "safety_gate") return;
 
@@ -234,6 +236,7 @@ export function recordInference(result: {
         refusal_layer: result.refusal_layer,
         layer1_second_read: result.layer1_second_read,
         fallback_from: result.fallback_from ? JSON.stringify({ model: result.fallback_from.model, reason: result.fallback_from.reason }) : undefined,
+        unload_outcomes: result.unload_outcomes?.length ? JSON.stringify(result.unload_outcomes) : undefined,
     });
 
     // §5.2: refused results (escalation:"report") get a ledger row above but

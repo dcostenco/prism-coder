@@ -20,7 +20,7 @@ async function fixture(overrides = {}, handle = handleLocalCodingRoutes) {
             setup: { install, start, status: async () => ({ supported: true, installed: false, memoryGB: 48, freeDiskGB: 100,
                 requirements: { memoryGB: 32, freeDiskGB: 40 }, models: [], job: null, server: { connected: false, models: [] } }) },
             settings: async () => saved,
-            snapshot: async () => ({ settings: saved, assignments: {}, image: {}, fallbacks: {}, fallbacksInvalid: false, tuning: resolveLocalCodingTuning(), tuningInvalid: false, classifier: null, expected: {}, revision }),
+            snapshot: async () => ({ settings: saved, assignments: {}, image: {}, fallbacks: {}, fallbacksInvalid: false, tuning: resolveLocalCodingTuning(), tuningInvalid: false, classifier: null, keepLoaded: {}, keepLoadedInvalid: false, expected: {}, revision }),
             hostProfiles: async () => [], cloudStatus: async () => "unknown",
             saveModels: async (value, expected) => {
                 if (expected !== revision) throw new LocalAiConflict("Preferences changed");

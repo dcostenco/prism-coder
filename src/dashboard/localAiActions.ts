@@ -6,9 +6,9 @@ import { LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, parseLocalCo
 import { LOCAL_IMAGE_SETTING_KEY, parseLocalImageSettings } from "../utils/localImageSettings.js";
 import { inspectOmlx, inspectOmlxControl } from "../utils/omlxProvider.js";
 import { EXECUTION_ROLES_KEY, parseExecutionAssignments, configuredHostProfiles } from "../utils/executionRoles.js";
-import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, parseLocalCodingTuning, resolveLocalCodingTuning,
+import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_KEEP_LOADED_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, parseLocalCodingTuning, resolveLocalCodingTuning,
     type LocalCodingTuning } from "../utils/localCodingTuning.js";
-import { parseLocalCodingFallbacks, withoutPrimary, type LocalCodingFallbacks } from "../utils/localCodingFallbacks.js";
+import { parseLocalCodingFallbacks, parseLocalCodingKeepLoaded, withoutPrimary, type LocalCodingFallbacks, type LocalCodingKeepLoaded } from "../utils/localCodingFallbacks.js";
 import { isOmlxClassifierCatalogueId, omlxClassifierChange } from "../utils/omlxClassifierSetting.js";
 import { LOCAL_CODING_ROLES } from "../utils/localCodingSettings.js";
 import type { LocalCodingModelObservation } from "../utils/ollamaCodingModels.js";
@@ -26,7 +26,7 @@ export class LocalAiInputError extends Error {}
 export class LocalAiLocked extends Error {}
 export async function localAiSnapshot() {
     const keys = [LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, LOCAL_IMAGE_SETTING_KEY, EXECUTION_ROLES_KEY,
-        LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY];
+        LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, LOCAL_CODING_KEEP_LOADED_KEY];
     const raw = await Promise.all(keys.map(key => getSetting(key, ABSENT, { fresh: true })));
     const expected = Object.fromEntries(keys.map((key, index) => [key, raw[index] === ABSENT ? null : raw[index]]));
     const current = raw[0] !== ABSENT && raw[0] ? raw[0] : raw[1] !== ABSENT ? raw[1] : "";
@@ -41,7 +41,10 @@ export async function localAiSnapshot() {
     let tuning: LocalCodingTuning = resolveLocalCodingTuning(), tuningInvalid = false;
     try { if (stored(5)) tuning = resolveLocalCodingTuning(parseLocalCodingTuning(JSON.parse(stored(5)))); } catch { tuningInvalid = true; }
     const classifier = raw[6] === ABSENT ? null : raw[6];
-    return { settings, image, assignments, fallbacks, fallbacksInvalid, tuning, tuningInvalid, classifier, expected, revision: localAiRevision(expected) };
+    let keepLoaded: LocalCodingKeepLoaded = {}, keepLoadedInvalid = false;
+    try { if (stored(7)) keepLoaded = parseLocalCodingKeepLoaded(JSON.parse(stored(7))); } catch { keepLoadedInvalid = true; }
+    return { settings, image, assignments, fallbacks, fallbacksInvalid, tuning, tuningInvalid, classifier, keepLoaded, keepLoadedInvalid,
+        expected, revision: localAiRevision(expected) };
 }
 /** Advance a known image-only snapshot, without borrowing another form's newer state. */
 export async function saveLocalAiImages(value: unknown): Promise<LocalAiSaveRevision> {
@@ -109,6 +112,21 @@ export async function saveLocalAiTuning(value: unknown, revision: unknown) {
     const merged = { ...stored, ...parsed };
     try { resolveLocalCodingTuning(merged); } catch { throw inputError("The safety model load allowance and read timeout together exceed the 15 minute call limit."); }
     await saveFamilyRecord(LOCAL_CODING_TUNING_KEY, JSON.stringify(merged), revision, snapshot);
+}
+/** Which models stay loaded after a request they served. A save names the models it changes and merges them onto the
+ *  stored record: `true` keeps a model loaded, `false` returns it to the default (unloaded after each request).
+ *  A stored record that cannot be read is replaced. */
+export async function saveLocalAiKeepLoaded(value: unknown, revision: unknown) {
+    // Validation only: the parse drops `false`, and a save needs to know which models to release.
+    try { parseLocalCodingKeepLoaded(value); } catch { throw inputError("Keep-loaded choices must name valid model IDs, each with a true or false keepLoaded."); }
+    const snapshot = await localAiSnapshot();
+    const merged: Record<string, { keepLoaded: true }> = { ...(snapshot.keepLoaded.omlx ?? {}) };
+    for (const [id, entry] of Object.entries((value as { omlx?: Record<string, { keepLoaded: boolean }> }).omlx ?? {})) {
+        if (entry.keepLoaded) merged[id] = { keepLoaded: true }; else delete merged[id];
+    }
+    let record: LocalCodingKeepLoaded;
+    try { record = parseLocalCodingKeepLoaded({ omlx: merged }); } catch { throw inputError("Too many models are kept loaded."); }
+    await saveFamilyRecord(LOCAL_CODING_KEEP_LOADED_KEY, JSON.stringify(record), revision, snapshot);
 }
 /** The safety classifier: a catalogue model, unless the operator fixed it. */
 export async function saveLocalAiClassifier(value: unknown, revision: unknown) {

@@ -65,6 +65,9 @@ export interface InferMetricRow {
     /** A saved-role request served by a fallback model: JSON of the primary
      *  `{model, reason}` it replaced. Null otherwise. */
     fallback_from?: string;
+    /** oMLX models the request served and what became of each after it: JSON of
+     *  `[{model, unloaded, reason?}]`. Null when nothing was considered. */
+    unload_outcomes?: string;
 }
 
 let client: ReturnType<typeof createClient> | null = null;
@@ -76,8 +79,8 @@ const LEDGER_UNAVAILABLE_ERROR = "Inference metrics ledger is unavailable";
 const INSERT_METRIC_SQL = `INSERT OR IGNORE INTO infer_metrics
     (ts, caller, mode, backend, model, used_cloud, gate_outcome,
      refusal_reason, prompt_tokens, completion_tokens, latency_ms, ram_free_mb,
-     source_event_id, history_turns, refusal_layer, layer1_second_read, fallback_from)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+     source_event_id, history_turns, refusal_layer, layer1_second_read, fallback_from, unload_outcomes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 function closeClient(context: string): void {
     const activeClient = client;
@@ -120,7 +123,8 @@ function ensureTable(): Promise<void> {
                     history_turns INTEGER,
                     refusal_layer TEXT,
                     layer1_second_read TEXT,
-                    fallback_from TEXT
+                    fallback_from TEXT,
+                    unload_outcomes TEXT
                 )`);
             // Existing ledgers predate external panel-spool ingestion. SQLite has
             // no ADD COLUMN IF NOT EXISTS, so use the repository's established
@@ -131,6 +135,7 @@ function ensureTable(): Promise<void> {
                 "refusal_layer TEXT",
                 "layer1_second_read TEXT",
                 "fallback_from TEXT",
+                "unload_outcomes TEXT",
             ]) {
                 try {
                     await client.execute(`ALTER TABLE infer_metrics ADD COLUMN ${column}`);
@@ -202,7 +207,7 @@ function metricArgs(row: InferMetricRow): Array<string | number | null> {
         row.completion_tokens ?? null, row.latency_ms ?? null,
         row.ram_free_mb ?? null, row.source_event_id ?? null,
         row.history_turns ?? null, row.refusal_layer ?? null,
-        row.layer1_second_read ?? null, row.fallback_from ?? null,
+        row.layer1_second_read ?? null, row.fallback_from ?? null, row.unload_outcomes ?? null,
     ];
 }
 

@@ -23,11 +23,12 @@
 import { ownedOmlxGenerate, recoverOwnedOmlx, validateOmlxRequestEnvelope } from "../utils/omlxOwned.js";
 import { approvedHostTask, consumeHostExecution, HostAuthorizationError, hostTaskResponse, hostTasksRequired, prepareHostTask, snapshotHostTask } from "../utils/hostTasks.js";
 import { validateOmlxImageInput } from "../utils/omlxImages.js";
-import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget } from "../utils/omlxProvider.js";
+import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, unloadAfterUse, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
 import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options } from "../utils/omlxLayer1.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, OMLX_CLASSIFIER_RESIDUAL, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
-import { fallbackCandidates, readLocalCodingFallbacks, readLocalCodingTuning, type StoredLocalCodingFallbacks, type StoredLocalCodingTuning } from "../utils/localCodingFallbacks.js";
+import { fallbackCandidates, keepsLoaded, readLocalCodingFallbacks, readLocalCodingKeepLoaded, readLocalCodingTuning, type StoredLocalCodingFallbacks,
+    type StoredLocalCodingKeepLoaded, type StoredLocalCodingTuning } from "../utils/localCodingFallbacks.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, effectiveReserveBytes, type LocalCodingTuning } from "../utils/localCodingTuning.js";
 import { createHash } from "node:crypto";
 import { type Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -661,6 +662,14 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
             type: "array", items: {
                 type: "object", properties: { model: { type: "string" }, reason: { type: "string" } },
                 required: ["model", "reason"], additionalProperties: false,
+            },
+        },
+        unloaded_after: { type: "boolean" },
+        unload_reason: { type: "string" },
+        unload_outcomes: {
+            type: "array", items: {
+                type: "object", properties: { model: { type: "string" }, unloaded: { type: "boolean" }, reason: { type: "string" } },
+                required: ["model", "unloaded"], additionalProperties: false,
             },
         },
     },
@@ -2338,6 +2347,14 @@ export interface PrismInferResult {
     /** Every candidate tried for a saved-role request that had a fallback list,
      *  in order, with the reason it was refused (before any generation started). */
     fallback_attempts?: Array<{ model: string; reason: string }>;
+    /** Whether the model that served this oMLX request was unloaded after it, under the request's device lease.
+     *  Absent when nothing was considered (the runtime cannot unload, or no generation started). */
+    unloaded_after?: boolean;
+    /** Why that model was not unloaded: `kept` (its keep-loaded setting), `pinned`, `busy`, `route_missing`,
+     *  `timeout`, or another pool or server answer. Absent when it was unloaded. */
+    unload_reason?: string;
+    /** Every model the request served (the safety model's read included) and what became of each. */
+    unload_outcomes?: Array<{ model: string; unloaded: boolean; reason?: string }>;
     /** Numeric admission diagnostics for an oversized oMLX request. */
     context_budget?: { input_bytes: number; output_tokens: number; reserve_tokens: number; window_tokens: number };
     /** When the 4b screen hedged on a multi-turn call: what the 9b's second
@@ -2423,6 +2440,8 @@ export interface InferDeps {
      *  classifier model; each is read once per request. Production reads storage. */
     localCodingFallbacks?: () => Promise<StoredLocalCodingFallbacks>;
     localCodingTuning?: () => Promise<StoredLocalCodingTuning>;
+    /** The record of models that stay loaded after a request they served; read once, after the request. */
+    localCodingKeepLoaded?: () => Promise<StoredLocalCodingKeepLoaded>;
     omlxClassifierModel?: () => Promise<string>;
     /** Internal: the tuning and notes resolved for this request's oMLX walk. */
     omlxPlan?: { tuning: LocalCodingTuning; notes?: ReadonlyArray<{ tier: string; reason: string }> };
@@ -2873,6 +2892,11 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
         const runtime = usesOmlx ? deps.omlx : undefined;
         // Every owned generation, so the device outlives its marker writes.
         const generations = new Set<Promise<unknown>>();
+        // Every oMLX model a generation was started on (the safety model's reads included), in order.
+        const served = new Map<string, OmlxTarget>();
+        const trail: FallbackTrail = { attempts: [] };
+        let produced: PrismInferResult | undefined;
+        let failure: unknown;
         const acquireTarget = async (detect: () => Promise<OmlxTarget>) => {
             requireBudget();
             const target = await detect().catch(error => { requireBudget(); throw error; });
@@ -2915,6 +2939,7 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                 return reclaim;
             } } : {}), generate: async (target: OmlxTarget, request: Parameters<OmlxRuntime["generate"]>[1], signal: AbortSignal) => {
                 requireBudget();
+                if (!served.has(target.model)) served.set(target.model, target);
                 const deadlineMs = Math.min(request.deadlineMs ?? Infinity, executionDeadline!);
                 const generation = withCallerSignal(signal, context, active => runtime.generate(target, {
                     ...request, timeoutMs: Math.min(request.timeoutMs, deadlineMs - Date.now()), deadlineMs,
@@ -3012,18 +3037,31 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                 return result;
                 } } : {}) } : scopedDeps;
             const result = await runInferWithResources(args, boundDeps,
-                imageSelection?.backend === "omlx" ? { model: imageSelection.model, deadline: imageDeadline } : undefined);
+                imageSelection?.backend === "omlx" ? { model: imageSelection.model, deadline: imageDeadline } : undefined, false, trail);
             if (!usesOmlx || result.output) requireBudget();
             else requireActive(context);
             const requested = selection ?? (args.local_model ? { source: "explicit" as const, requested_runtime: args.local_backend ?? "ollama",
                 requested_model: args.local_model, requested_effort: null, actual_runtime: null, actual_model: null, actual_effort: null } : undefined);
-            return { ...result, ...(requested ? { selection: { ...requested, actual_runtime: result.output ? result.backend : null,
+            produced = { ...result, ...(requested ? { selection: { ...requested, actual_runtime: result.output ? result.backend : null,
                 actual_model: result.model_picked } } : {}), latency_ms: Date.now() - started };
+            return produced;
+        } catch (error) {
+            failure = error;
+            throw error;
         } finally {
             // guardedOmlxGenerate may answer first; the lease waits for the jobs.
             while (generations.size) {
                 const pending = [...generations]; generations.clear();
                 await Promise.all(pending);
+            }
+            // Under the lease the request still holds, and before it is released: unload what this request
+            // served unless its setting keeps it loaded. Reported on the result (or the error); never changes either.
+            if (runtime && served.size) {
+                const reports = await unloadServedModels(runtime, served.values(), deps.localCodingKeepLoaded);
+                if (reports.length) {
+                    if (produced) Object.assign(produced, unloadFields(reports, trail.classifierModel));
+                    else if (failure instanceof Error) Object.assign(failure, unloadFields(reports, trail.classifierModel));
+                }
             }
             await releaseDevice?.();
         }
@@ -3046,7 +3084,25 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     }
 }
 
-async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, image?: { model: string; deadline: number }, cloudOnly = false): Promise<PrismInferResult> {
+/** Apply every served model's keep-loaded setting after a request. A setting that cannot be read keeps every model. */
+async function unloadServedModels(runtime: OmlxRuntime, served: Iterable<OmlxTarget>,
+    read: InferDeps["localCodingKeepLoaded"]): Promise<OmlxUnloadReport[]> {
+    let stored: StoredLocalCodingKeepLoaded;
+    try { stored = await (read ?? readLocalCodingKeepLoaded)(); }
+    catch { stored = { keepLoaded: {}, raw: "", invalid: true }; }
+    return unloadAfterUse(runtime, served, model => keepsLoaded(stored, model));
+}
+/** The result fields of one request's unloads. The flat pair names the model that answered (the last one served that
+ *  is not the safety model, or the safety model when it is the only one). */
+function unloadFields(reports: readonly OmlxUnloadReport[], classifierModel: string | undefined):
+    Pick<PrismInferResult, "unloaded_after" | "unload_reason" | "unload_outcomes"> {
+    const answering = [...reports].reverse().find(report => report.model !== classifierModel) ?? reports[reports.length - 1];
+    return { unloaded_after: answering.unloaded, ...(answering.reason ? { unload_reason: answering.reason } : {}),
+        unload_outcomes: reports.map(({ model, unloaded, reason }) => ({ model, unloaded, ...(reason ? { reason } : {}) })) };
+}
+
+async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, image?: { model: string; deadline: number }, cloudOnly = false,
+    trail: FallbackTrail = { attempts: [] }): Promise<PrismInferResult> {
     const t0 = Date.now();
     const temperature = args.temperature ?? 0;
 
@@ -3077,8 +3133,8 @@ async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, imag
     }
 
     return args.local_backend === "omlx" || image || cloudOnly
-        ? runInferAfterInputSafety(args, deps, t0, temperature, image, cloudOnly)
-        : withOllamaResourceLease(() => runInferAfterInputSafety(args, deps, t0, temperature));
+        ? runInferAfterInputSafety(args, deps, t0, temperature, image, cloudOnly, trail)
+        : withOllamaResourceLease(() => runInferAfterInputSafety(args, deps, t0, temperature, undefined, false, trail));
 }
 
 /** Refusals before any generation started that may move a saved-role request on
@@ -3090,12 +3146,14 @@ const OMLX_PRIMARY_RETRY_REASONS: ReadonlySet<string> = new Set(["omlx_reclaim_v
 const OMLX_FALLBACK_BUDGET_EXHAUSTED = "omlx_fallback_budget_exhausted";
 /** What a fallback walk reports: every candidate refused (with its reason) and
  *  the primary it replaced. Absent unless a fallback list was in effect. */
-interface FallbackTrail { attempts: Array<{ model: string; reason: string }>; from?: { model: string; reason: string } }
+interface FallbackTrail { attempts: Array<{ model: string; reason: string }>; from?: { model: string; reason: string };
+    /** The safety model of an oMLX request, once resolved: its read is a use like any other. */
+    classifierModel?: string }
 type OmlxAdmission = { target: OmlxTarget; refit: boolean; system?: string }
     | { reason: string; detection: boolean; budget?: NonNullable<PrismInferResult["context_budget"]> };
 
-async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t0: number, temperature: number, image?: { model: string; deadline: number }, cloudOnly = false): Promise<PrismInferResult> {
-    const trail: FallbackTrail = { attempts: [] };
+async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t0: number, temperature: number, image?: { model: string; deadline: number }, cloudOnly = false,
+    trail: FallbackTrail = { attempts: [] }): Promise<PrismInferResult> {
     const result = await runInferCore(args, deps, t0, temperature, image, cloudOnly, trail);
     // Untouched unless a fallback list was in effect and left a mark.
     if (!trail.attempts.length && !trail.from) return result;
@@ -3423,7 +3481,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // Resolved once per request and before any provider is contacted: an unset
         // classifier refuses here, so no candidate can reach generation without one.
         if (!image) {
-            try { classifierModelId = await (deps.omlxClassifierModel ?? resolveOmlxClassifierModel)(); }
+            try { classifierModelId = trail.classifierModel = await (deps.omlxClassifierModel ?? resolveOmlxClassifierModel)(); }
             catch (error) {
                 const reason = error instanceof Error && error.message === OMLX_CLASSIFIER_NOT_CONFIGURED
                     ? OMLX_CLASSIFIER_NOT_CONFIGURED : OMLX_CLASSIFIER_MODEL_INVALID;
@@ -5314,6 +5372,7 @@ export function inferResponseHeader(
         (result.clinical_sections ? ` ${formatClinicalSections(result.clinical_sections)}` : "") +
         (result.quality_gate_failed ? ` quality_gate_failed=true` : "") +
         (result.fallback_from ? ` fallback_from=${result.fallback_from.model}:${result.fallback_from.reason}` : "") +
+        (result.unloaded_after !== undefined ? ` unloaded_after=${result.unloaded_after}${result.unload_reason ? `:${result.unload_reason}` : ""}` : "") +
         (result.gate_outcome && result.gate_outcome.status !== "success"
             ? ` gate=${result.gate_outcome.status}${result.gate_outcome.reason ? `:${result.gate_outcome.reason}` : ""}`
             : "") +
@@ -5331,7 +5390,7 @@ export function inferResponseHeader(
 }
 
 const STRUCTURED_INFER_FIELDS = [
-    "selection", "host_handoff", "fallback_from", "fallback_attempts",
+    "selection", "host_handoff", "fallback_from", "fallback_attempts", "unloaded_after", "unload_reason", "unload_outcomes",
     "output", "backend", "model_picked", "ram_free_mb", "latency_ms", "used_cloud",
     "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer", "refusal", "context_budget",
     "prompt_tokens", "completion_tokens", "quality_gate_failed", "entitlements_source", "output_origin",

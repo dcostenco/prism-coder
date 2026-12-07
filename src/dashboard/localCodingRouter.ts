@@ -9,9 +9,9 @@ import { isLocalCodingModelId } from "../utils/localCodingSettings.js";
 import { getReclaimableMemoryBytes } from "../utils/availableMemory.js";
 import { readLocalImageSettings } from "../utils/localImageSettings.js";
 import { activateLocalAiSource, inspectLocalAiSource, localAiAssignments, localAiSnapshot, saveLocalAiModels, saveLocalAiImages, saveExecutionRoles,
-    saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, LocalAiConflict, LocalAiInputError, LocalAiLocked, type LocalAiSaveRevision } from "./localAiActions.js";
+    saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, saveLocalAiKeepLoaded, LocalAiConflict, LocalAiInputError, LocalAiLocked, type LocalAiSaveRevision } from "./localAiActions.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierCatalogueIds, omlxClassifierChange, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
-import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
+import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, isOmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { configuredHostProfiles } from "../utils/executionRoles.js";
 import { getEntitlements } from "../utils/entitlements.js";
@@ -19,6 +19,8 @@ import { getEntitlements } from "../utils/entitlements.js";
 const MAX_BODY_BYTES = 4096;
 // Two roles of the longest allowed list of the longest allowed model IDs (quoted, with a comma), plus the envelope.
 const MAX_FALLBACK_BODY_BYTES = 2 * LOCAL_CODING_FALLBACKS_STORED_MAX * (256 + 3) + 1024;
+// The longest allowed keep-loaded record: model IDs, each with its quoted key and `{"keepLoaded":false}`.
+const MAX_KEEP_LOADED_BODY_BYTES = LOCAL_CODING_KEEP_LOADED_STORED_MAX * (256 + 30) + 1024;
 const CLASSIFIER_CONFIGURATION_ERROR = "Invalid oMLX safety model configuration. Check PRISM_OMLX_CLASSIFIER_MODEL.";
 const CLASSIFIER_NOT_CONFIGURED_ERROR = "No oMLX safety model is selected. Choose one under Safety model before using oMLX coding or review.";
 // Public synthetic 32x32 red square. Contains no user image or metadata.
@@ -35,6 +37,7 @@ export interface LocalCodingRouterDeps {
     saveFallbacks: typeof saveLocalAiFallbacks;
     saveTuning: typeof saveLocalAiTuning;
     saveClassifier: typeof saveLocalAiClassifier;
+    saveKeepLoaded: typeof saveLocalAiKeepLoaded;
     classifierModel: typeof resolveOmlxClassifierModel;
     migrateClassifier: typeof migrateOmlxClassifierSetting;
     hostProfiles: typeof configuredHostProfiles;
@@ -62,7 +65,7 @@ const defaults: LocalCodingRouterDeps = { setup: omlxSetup, settings: readLocalC
     omlxModels: inspectOmlxCodingModels, ollamaModels: inspectOllamaCodingModels, availableMemory: getReclaimableMemoryBytes,
     snapshot: localAiSnapshot, inspectSource: inspectLocalAiSource, activateSource: activateLocalAiSource, saveModels: saveLocalAiModels,
     saveRoles: saveExecutionRoles, hostProfiles: configuredHostProfiles,
-    saveFallbacks: saveLocalAiFallbacks, saveTuning: saveLocalAiTuning, saveClassifier: saveLocalAiClassifier, classifierModel: resolveOmlxClassifierModel, migrateClassifier: migrateOmlxClassifierSetting,
+    saveFallbacks: saveLocalAiFallbacks, saveTuning: saveLocalAiTuning, saveClassifier: saveLocalAiClassifier, saveKeepLoaded: saveLocalAiKeepLoaded, classifierModel: resolveOmlxClassifierModel, migrateClassifier: migrateOmlxClassifierSetting,
     cloudStatus: async () => { const e = await getEntitlements(); return e.source === "fallback_free" ? "unknown" : e.features.cloud_fallback ? "entitled" : "not_in_plan"; },
     infer: async args => (await import("../tools/prismInferHandler.js")).prismInferHandler(args),
     imageSettings: readLocalImageSettings, saveImageSettings: saveLocalAiImages,
@@ -170,6 +173,8 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                 revision: snapshot.revision, assignments: snapshot.assignments,
                 fallbacks: { value: snapshot.fallbacks.omlx ?? {}, invalid: snapshot.fallbacksInvalid,
                     limit: snapshot.tuning.maxFallbacks, primaries: { coder: primary("coder"), reviewer: primary("reviewer") } },
+                keepLoaded: { value: snapshot.keepLoaded.omlx ?? {}, invalid: snapshot.keepLoadedInvalid, default: LOCAL_CODING_KEEP_LOADED_DEFAULT,
+                    limit: LOCAL_CODING_KEEP_LOADED_STORED_MAX },
                 tuning: { value: snapshot.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS,
                     reserveFloorBytes: OMLX_RESERVE_FLOOR_BYTES, invalid: snapshot.tuningInvalid },
                 classifier: { saved: snapshot.classifier || null, effective: requiredClassifier, catalogue: omlxClassifierCatalogueIds(),
@@ -193,15 +198,20 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
         if (!loopback(req) || !sameOrigin || !req.headers["content-type"]?.startsWith("application/json")) {
             json(res, 403, { error: "Open this dashboard on this Mac to change local coding setup." }); return true;
         }
-        const family = ["/api/local-coding/fallback-preferences", "/api/local-coding/tuning-preferences", "/api/local-coding/classifier-preference"].includes(url.pathname);
-        const body = await readBody(req, url.pathname === "/api/local-coding/image-preferences" || family, url.pathname === "/api/local-coding/fallback-preferences" ? MAX_FALLBACK_BODY_BYTES : MAX_BODY_BYTES);
+        const family = ["/api/local-coding/fallback-preferences", "/api/local-coding/tuning-preferences", "/api/local-coding/classifier-preference",
+            "/api/local-coding/keep-loaded-preferences"].includes(url.pathname);
+        const body = await readBody(req, url.pathname === "/api/local-coding/image-preferences" || family,
+            url.pathname === "/api/local-coding/fallback-preferences" ? MAX_FALLBACK_BODY_BYTES
+            : url.pathname === "/api/local-coding/keep-loaded-preferences" ? MAX_KEEP_LOADED_BODY_BYTES : MAX_BODY_BYTES);
         if (family) {
             const value = body as Record<string, unknown>;
-            const field = url.pathname.endsWith("fallback-preferences") ? "fallbacks" : url.pathname.endsWith("tuning-preferences") ? "tuning" : "model";
+            const field = url.pathname.endsWith("fallback-preferences") ? "fallbacks" : url.pathname.endsWith("tuning-preferences") ? "tuning"
+                : url.pathname.endsWith("keep-loaded-preferences") ? "keepLoaded" : "model";
             if (!value || Array.isArray(value) || typeof value !== "object" || Object.keys(value).some(key => key !== field && key !== "revision")
                 || !Object.hasOwn(value, field)) throw new LocalAiInputError("This action accepts only its own fields and a revision.");
             if (field === "fallbacks") await deps.saveFallbacks(value.fallbacks, value.revision, await deps.omlxModels().catch(() => []));
             else if (field === "tuning") await deps.saveTuning(value.tuning, value.revision);
+            else if (field === "keepLoaded") await deps.saveKeepLoaded(value.keepLoaded, value.revision);
             else await deps.saveClassifier(value.model, value.revision);
             return done({ saved: true });
         }

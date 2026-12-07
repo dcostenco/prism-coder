@@ -369,6 +369,38 @@ environment binding: changing any of them after preparation makes the task refus
 with `host_task_binding_changed`. An approved task falls back only inside its
 list and never refits attached project memory for a fallback.
 
+### Unload after a request, or keep loaded
+
+After a request, Prism asks the server to unload every model that request served,
+whatever its role: the saved coder or reviewer, a fallback, or the safety model that
+read the request. The request's device lease is still held, the unload goes through
+the server's idle-only route (`POST /v1/models/{id}/unload-idle`, never the manual
+unload that can abort running work), a model is asked once however many roles it
+served in, and all the unloads share one 6 second window of their own.
+
+Each model has one setting, **Keep loaded** (Settings, Local AI, Models). Off is the
+default: the model is unloaded after each request it served. On leaves it loaded.
+The record is the setting `local_coding_keep_loaded_v1`:
+`{"omlx": {"<model id>": {"keepLoaded": true}}}`. A save names the models it changes and
+merges onto the stored record (`false` returns a model to the default); a record that
+cannot be read keeps every model loaded until it is saved again.
+
+An unload never changes the request. A model is left loaded, and the reason reported,
+when the server reports it pinned (`pinned`), when it is still in use after a short retry (`busy`; the server can answer busy just after a request ends, so the route is retried every 100 ms for up to 1.5 seconds, the same spacing and limit reclaim uses, and only on busy), when the
+server has no idle-unload route (`route_missing`), when the window ran out (`timeout`),
+when it is not resident or not listed under that ID, or when the setting keeps it
+(`kept`). A fallback that started and then failed is unloaded as well, and its failure
+stays the result. Nothing is unloaded for a model whose generation never started.
+
+The result carries `unloaded_after` and `unload_reason` for the model that answered,
+and `unload_outcomes` (`model`, `unloaded`, `reason`) for every model served. The
+header shows `unloaded_after=true` or `unloaded_after=false:<reason>`, and the metrics
+ledger has an `unload_outcomes` column. A serve-mode failure carries the same fields
+on the thrown error. Host-approved tasks bind the record like the fallback and tuning
+records: changing it between preparation and execution refuses with
+`host_task_binding_changed`. The standalone safety read used by memory queries applies
+the same setting.
+
 ### Tuning
 
 | Setting | Default | Bounds |
