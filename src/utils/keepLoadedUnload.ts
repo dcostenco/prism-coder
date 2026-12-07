@@ -12,3 +12,11 @@ export async function unloadServedOmlxModels(runtime: Pick<OmlxRuntime, "unloadI
     return unloadAfterUse(runtime, served, model => keepsLoaded(stored, model, backend), { settingUnreadable: stored.invalid }).catch(() => []);
 }
 
+
+/** Whether this model's "Keep loaded" setting is on, for the request about to be served on it: the same record and rule the unload
+ *  after the request applies. A record that cannot be read keeps nothing (false). Never throws. */
+export async function servedModelKeptLoaded(model: string, read: () => Promise<StoredLocalCodingKeepLoaded> = readLocalCodingKeepLoaded,
+    backend: KeepLoadedBackend = "omlx"): Promise<boolean> {
+    try { return keepsLoaded(await read(), model, backend); }
+    catch { return false; }
+}

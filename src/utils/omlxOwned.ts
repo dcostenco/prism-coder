@@ -114,6 +114,9 @@ function responsesRequest(target: OmlxTarget, request: OmlxRequest): Record<stri
         max_output_tokens: request.maxTokens,
         ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
         ...(request.cacheStore === false ? { prompt_cache_retention: "none" } : {}),
+        // Inside the request (the envelope around it admits no other field); present only when true, so an unset request is
+        // byte-identical to what it always was.
+        ...(request.keepLoaded === true ? { keep_loaded: true } : {}),
         ...(request.think === undefined && kwargs === undefined ? {} : { chat_template_kwargs: {
             ...(kwargs ?? {}), ...(request.think === undefined ? {} : { enable_thinking: request.think }) } }),
     };

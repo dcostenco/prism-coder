@@ -14,6 +14,10 @@ All notable changes to this project will be documented in this file.
   unreadable settings store is no choice for the Ollama safety model, and the dashboard writes
   the safety model only when it changes. Tests can no longer bind the machine-wide device lease
   port, and their injected lease survives a module reset.
+- A model that is kept loaded is marked on its owned oMLX requests (`keep_loaded: true` in the
+  request body, only when true, from the served model's own Keep loaded setting), so a server that
+  reclaims an unpinned model after an owned execution leaves it loaded. An older server ignores
+  the field; keeping a model needs a server that honours it.
 - Ollama unload, review follow-ups: the Layer 1 second read's model is counted as in use from
   before its first read, so a request finishing meanwhile on that model leaves it to the second
   read; the wait for the device lease is bounded by the request's own deadline and cancellation

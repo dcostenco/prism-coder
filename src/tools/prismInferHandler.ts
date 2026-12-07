@@ -25,6 +25,7 @@ import { approvedHostTask, consumeHostExecution, HostAuthorizationError, hostTas
 import { validateOmlxImageInput } from "../utils/omlxImages.js";
 import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, omlxGenerationStarted, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
 import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options, unloadServedOmlxModels } from "../utils/omlxLayer1.js";
+import { servedModelKeptLoaded } from "../utils/keepLoadedUnload.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, OMLX_CLASSIFIER_RESIDUAL, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, isQualifiedOmlxClassifier, migrateOmlxClassifierSetting, OmlxClassifierNotConfiguredError, omlxSourceIsManaged, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
 import { fallbackCandidates, readLocalCodingFallbacks, readLocalCodingTuning, type StoredLocalCodingFallbacks,
@@ -5429,7 +5430,8 @@ export function productionInferDeps(requireConfirmedLocalExhaustion = false): In
             listLoaded: () => strictLoaded(PRISM_LOCAL_LLM_URL),
             unload: model => unloadOllamaModel(PRISM_LOCAL_LLM_URL, model),
             // Every explicit oMLX call is owned through the provider's control routes.
-            generate: (target, request, signal) => ownedOmlxGenerate(target, request, signal),
+            // The flag follows the model actually served (a fallback its own setting, the classifier the classifier's).
+            generate: async (target, request, signal) => ownedOmlxGenerate(target, await servedModelKeptLoaded(target.model) ? { ...request, keepLoaded: true } : request, signal),
             recover: target => recoverOwnedOmlx(target),
         }, PRISM_LOCAL_LLM_URL),
         freemem: () => getAvailableMemoryBytes(),

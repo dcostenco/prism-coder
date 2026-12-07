@@ -90,6 +90,10 @@ export interface OmlxRequest {
     onFirstToken?: () => void;
     /** The owned execute admission window of this read (default: OMLX_ADMISSION_WINDOW_MS). Never sent to the provider. */
     admissionMs?: number;
+    /** The served model's "Keep loaded" setting is on: the owned request carries `keep_loaded: true`, so a server that reclaims an
+     *  unpinned model after an owned execution leaves it loaded. Sent only when true (a server that predates the field ignores it
+     *  and still unloads, so keep-on needs the server that honours it); never set for a model that is not kept. */
+    keepLoaded?: boolean;
 }
 export type LocalGeneration = { ok: true; text: string; thinking?: string; doneReason?: string; promptTokens?: number; completionTokens?: number }
     | { ok: false; reason: string;

@@ -400,6 +400,15 @@ models are unloaded and each outcome says `keep_loaded_unreadable`. The setting 
 to the server's canonical model id: a model the server only advertises under an alias
 is reported `unlisted_alias` and left alone.
 
+A model that is kept loaded is also marked on its owned requests: the request body (inside
+`request`, never the envelope around it) carries `keep_loaded: true`, so a server that
+reclaims an unpinned model after an owned execution leaves it loaded. The flag is per
+request and follows the model actually served (a fallback its own setting, the safety
+classifier's reads the classifier model's), is sent only when true, and is absent for every
+other model, a pinned one, or a record that cannot be read. The server's request model
+admits unknown fields, so an older server ignores it: a kept model is then unloaded by that
+server all the same, and keeping a model needs a server that honours `keep_loaded`.
+
 An unload never changes the request. A model is left loaded, and the reason reported,
 when the server reports it pinned (`pinned`, which no setting overrides), when it is
 still in use after the retry (`busy`), when the server has no idle-unload route
