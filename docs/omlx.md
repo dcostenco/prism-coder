@@ -434,6 +434,18 @@ models). A model must be one Ollama lists as installed to be newly kept loaded; 
 read keeps nothing. A failed unload never changes the answer. The portal's grounding verifier is a
 cloud call and involves no Ollama model.
 
+Ollama requests do not exclude each other, so a model is unloaded only by the **last request of this
+process that uses it**: every request counts as a user of a model from its first call to it until it
+settles, a request that finishes while another still uses the model reports `in_use` and leaves it, and
+the last user unloads it (unless kept loaded). A request that wants a model while an unload of it runs waits
+for the unload. oMLX requests hold the device exclusively, so they never overlap. The unload is sent only
+to Ollama on this machine (a loopback URL); for any other host every model is reported `remote` and
+nothing is sent. Another Prism process cannot overlap either (it needs the same device lease, and waits up
+to the unload window for it instead of failing), but it cannot be seen: a model another process left
+warm is unloaded by this one all the same, and that is the residual risk. The unload's
+`unload_reason` names the model whose answer was served; when nothing generated it names the safety
+model. A memory query's Ollama safety read is unloaded once at the end of the query on the same rule.
+
 ### Tuning
 
 | Setting | Default | Bounds |

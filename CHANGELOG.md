@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
+- An Ollama model is now unloaded only by the last request of the process that uses it: a
+  request that finishes while another still uses the model reports `in_use` and leaves it,
+  and a request that wants a model while an unload of it runs waits for it. The unload is sent
+  only to Ollama on this machine (`remote` otherwise). An ordinary Ollama call waits up to the
+  unload window for the device lease instead of failing at once. The flat `unloaded_after` and
+  `unload_reason` describe the model whose answer was served (the safety model when nothing
+  generated), a memory query's Ollama safety read is unloaded under the same rule, an
+  unreadable settings store is no choice for the Ollama safety model, and the dashboard writes
+  the safety model only when it changes. Tests can no longer bind the machine-wide device lease
+  port, and their injected lease survives a module reset.
 - The Ollama unload after a request now covers the helper models too: the larger model of the
   Layer 1 second read, when it ran, is unloaded after the model that answered, the safety model
   last, unless it is kept loaded (the answer check goes to the model that answered). When an

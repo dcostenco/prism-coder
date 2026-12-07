@@ -80,6 +80,17 @@ describe("what counts as configured", () => {
 
 describe("choosing the classifier from the registered models", () => {
     const keyed = () => ({ [m.keys.OMLX_CLASSIFIER_MODEL_KEY]: null });
+    it("the dashboard writes the oMLX safety model only when its value changes", async () => {
+        const inventory = [{ id: "synthetic-registered-large", loaded: false }, { id: "synthetic-registered-small", loaded: false }];
+        let revision = (await m.actions.localAiSnapshot()).revision;
+        await m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, inventory);
+        const write = vi.spyOn(m.storage, "compareAndSetSetting");
+        revision = (await m.actions.localAiSnapshot()).revision;
+        await m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, inventory);
+        expect(write).not.toHaveBeenCalled();
+        await m.actions.saveLocalAiClassifier("synthetic-registered-small", revision, inventory);
+        expect(write).toHaveBeenCalledTimes(1);
+    });
     it("the dashboard saves any model the server lists, and refuses one it does not", async () => {
         const inventory = [{ id: "synthetic-registered-large", loaded: false }, { id: "synthetic-registered-small", loaded: false }];
         let revision = (await m.actions.localAiSnapshot()).revision;

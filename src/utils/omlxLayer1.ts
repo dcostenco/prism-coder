@@ -1,5 +1,5 @@
 /** Adapt classifier requests to the owned local oMLX provider. */
-import { OMLX_ADMISSION_WINDOW_MS, OMLX_UNLOAD_WINDOW_MS, OmlxError, guardedOmlxGenerate, omlxGenerationStarted, unloadAfterUse, withInferenceResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "./omlxProvider.js";
+import { OMLX_ADMISSION_WINDOW_MS, OMLX_UNLOAD_WINDOW_MS, OmlxError, guardedOmlxGenerate, omlxGenerationStarted, unloadAfterUse, withInferenceResourceLease, withOllamaResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "./omlxProvider.js";
 import { validateOmlxMessages, type OmlxImageMessage } from "./omlxImages.js";
 import { callLayer1, classifyDeterministicLayer1, LAYER1_PROMPT, parseLayer1, type Layer1Verdict } from "./layer1.js";
 import { classifyOmlxClassifierFailure, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxResidency } from "./omlxClassifierReasons.js";
@@ -9,6 +9,8 @@ import { resolveOmlxClassifierModel } from "./omlxClassifierSetting.js";
 import { LOCAL_CODING_TUNING_DEFAULTS } from "./localCodingTuning.js";
 import { keepsLoaded, readLocalCodingKeepLoaded, readLocalCodingTuning, type KeepLoadedBackend, type StoredLocalCodingKeepLoaded } from "./localCodingFallbacks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { unloadServedOmlxModels } from "./keepLoadedUnload.js";
+import { beginOllamaUse, endOllamaUse, unloadOllamaModel, unloadServedOllamaModels } from "./ollamaUnload.js";
 import { BackgroundTaskRegistry } from "./backgroundTasks.js";
 import { debugLog } from "./logger.js";
 
@@ -73,21 +75,14 @@ export function observeOmlxGenerations(runtime: OmlxRuntime): { runtime: OmlxRun
     return { runtime: wrapped, settled: () => latest };
 }
 
-/** Apply every served model's keep-loaded setting, in the order given. A record that cannot be read enables nothing:
- *  the models are unloaded and each report says the setting was unreadable. Never throws. */
-export async function unloadServedOmlxModels(runtime: Pick<OmlxRuntime, "unloadIdle">, served: Iterable<OmlxTarget>,
-    read: () => Promise<StoredLocalCodingKeepLoaded> = readLocalCodingKeepLoaded, backend: KeepLoadedBackend = "omlx"): Promise<OmlxUnloadReport[]> {
-    let stored: StoredLocalCodingKeepLoaded;
-    try { stored = await read(); }
-    catch { stored = { keepLoaded: {}, raw: "", invalid: true }; }
-    return unloadAfterUse(runtime, served, model => keepsLoaded(stored, model, backend), { settingUnreadable: stored.invalid }).catch(() => []);
-}
+export { unloadServedOmlxModels } from "./keepLoadedUnload.js";
 
 /** The safety reads of one composite request (a memory query reads the boundary, then may infer). Their unloads are
  *  left to the end of the request, once, so the model is not unloaded just to be loaded again by the next step. */
-const deferredUnloads = new AsyncLocalStorage<Map<string, { runtime: OmlxRuntime; target: OmlxTarget }>>();
+interface DeferredScope { omlx: Map<string, { runtime: OmlxRuntime; target: OmlxTarget }>; ollama: Map<string, { url: string; model: string; uses: number }> }
+const deferredUnloads = new AsyncLocalStorage<DeferredScope>();
 export async function withDeferredOmlxUnloads<T>(work: () => Promise<T>, options: { wait?: boolean } = {}): Promise<T> {
-    const scope = new Map<string, { runtime: OmlxRuntime; target: OmlxTarget }>();
+    const scope: DeferredScope = { omlx: new Map(), ollama: new Map() };
     try { return await deferredUnloads.run(scope, work); }
     finally {
         // Registered, so shutdown waits for it within the registry's bound; bounded by the unload window itself.
@@ -97,10 +92,11 @@ export async function withDeferredOmlxUnloads<T>(work: () => Promise<T>, options
 }
 /** Under the lease, once per model, after the request's last step. Waiting for the lease and the device is bounded by the
  *  unload window, and the outcome is logged, so a busy device is neither waited on for ever nor silent. */
-async function flushDeferredUnloads(scope: ReadonlyMap<string, { runtime: OmlxRuntime; target: OmlxTarget }>): Promise<void> {
-    const runtimes = new Set([...scope.values()].map(entry => entry.runtime));
+async function flushDeferredUnloads(scope: DeferredScope): Promise<void> {
+    await flushDeferredOllamaUnloads(scope.ollama);
+    const runtimes = new Set([...scope.omlx.values()].map(entry => entry.runtime));
     for (const runtime of runtimes) {
-        const targets = [...scope.values()].filter(entry => entry.runtime === runtime).map(entry => entry.target);
+        const targets = [...scope.omlx.values()].filter(entry => entry.runtime === runtime).map(entry => entry.target);
         const deadlineMs = Date.now() + OMLX_UNLOAD_WINDOW_MS;
         const began = Date.now();
         try {
@@ -112,6 +108,36 @@ async function flushDeferredUnloads(scope: ReadonlyMap<string, { runtime: OmlxRu
         } catch (error) {
             // Not unloaded: the device stayed busy or the lease did not come in time. The model stays loaded; nothing else changes.
             debugLog(`[query_memory_natural] unload after use skipped (${Date.now() - began}ms): ${error instanceof OmlxError ? error.reason : "failed"}`);
+        }
+    }
+}
+
+/** An Ollama model the memory query's safety read used. It counts as in use until the unload decision, so no other request unloads
+ *  it under the read; the unload follows the keep-loaded rule, once, at the end of the composite request (or at once when there is
+ *  no composite request), and only if no other request still uses the model. */
+export async function beginOllamaBoundaryRead(url: string, model: string): Promise<void> { await beginOllamaUse(url, model); }
+export async function finishOllamaBoundaryRead(url: string, model: string): Promise<void> {
+    const scope = deferredUnloads.getStore();
+    if (scope) {
+        const key = `${url}\u0000${model}`, entry = scope.ollama.get(key);
+        // Every read began a use: they all end together at the unload.
+        scope.ollama.set(key, { url, model, uses: (entry?.uses ?? 0) + 1 });
+        return;
+    }
+    await flushDeferredOllamaUnloads(new Map([[`${url}\u0000${model}`, { url, model, uses: 1 }]]));
+}
+async function flushDeferredOllamaUnloads(models: ReadonlyMap<string, { url: string; model: string; uses: number }>): Promise<void> {
+    for (const { url, model, uses } of models.values()) {
+        const began = Date.now();
+        // All but the last of this query's uses end now; the last ends in the unload decision.
+        for (let extra = 1; extra < uses; extra++) endOllamaUse(url, model);
+        try {
+            const [report] = await withInferenceResourceLease(false, () => withOllamaResourceLease(() => unloadServedOllamaModels(url, [model], undefined, unloadOllamaModel)));
+            debugLog(`[query_memory_natural] ollama unload after use (${Date.now() - began}ms): ${model}=${report?.unloaded ? "unloaded" : report?.reason ?? "left"}`);
+        } catch (error) {
+            // The use must still end, so the model is not counted as in use for ever.
+            endOllamaUse(url, model);
+            debugLog(`[query_memory_natural] ollama unload after use skipped (${Date.now() - began}ms): ${error instanceof OmlxError ? error.reason : "failed"}`);
         }
     }
 }
@@ -160,7 +186,7 @@ export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime,
             // or at the end of the composite request that asked for it.
             if (served) {
                 const scope = deferredUnloads.getStore();
-                if (scope) scope.set(target.model, { runtime, target });
+                if (scope) scope.omlx.set(target.model, { runtime, target });
                 else await unloadServedOmlxModels(runtime, [target]);
             }
             await release();

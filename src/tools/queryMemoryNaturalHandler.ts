@@ -28,7 +28,7 @@ import {
 import { debugLog } from "../utils/logger.js";
 import { localCodingPreference } from "../utils/localCodingPreference.js";
 import { resolveOllamaClassifier } from "../utils/ollamaClassifierSetting.js";
-import { classifyOmlxBoundary, withDeferredOmlxUnloads } from "../utils/omlxLayer1.js";
+import { beginOllamaBoundaryRead, classifyOmlxBoundary, finishOllamaBoundaryRead, withDeferredOmlxUnloads } from "../utils/omlxLayer1.js";
 import { getAvailableMemoryBytes } from "../utils/availableMemory.js";
 import { parseNLQuery } from "../utils/nlQuery.js";
 import {
@@ -339,7 +339,10 @@ export async function classifyQueryBoundary(
     // The owner's choice among the installed models, else the installed qualified one, else the shipped tag as before.
     const model = (await resolveOllamaClassifier(installed)).model;
     if (!installed.has(model)) return "ERROR";
-    return callLayer1(question, PRISM_LOCAL_LLM_URL, model);
+    // The read uses this model: no other request unloads it meanwhile, and it is unloaded after the query (unless kept loaded).
+    await beginOllamaBoundaryRead(PRISM_LOCAL_LLM_URL, model);
+    try { return await callLayer1(question, PRISM_LOCAL_LLM_URL, model); }
+    finally { await finishOllamaBoundaryRead(PRISM_LOCAL_LLM_URL, model); }
 }
 
 const DEFAULT_DEPS: QueryMemoryNaturalDeps = {

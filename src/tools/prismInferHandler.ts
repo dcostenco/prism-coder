@@ -35,6 +35,7 @@ import { type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { pickLocalModel, fmtGb, MODEL_TIERS, resolveOllamaName } from "../utils/modelPicker.js";
 import { ollamaCatalogueEntry, ollamaCatalogueTag } from "../utils/ollamaCatalogue.js";
 import { BackgroundTaskRegistry } from "../utils/backgroundTasks.js";
+import { beginOllamaUse, registerOllamaUnloader, unloadServedOllamaModels } from "../utils/ollamaUnload.js";
 import { resolveOllamaClassifier, type OllamaClassifierChoice } from "../utils/ollamaClassifierSetting.js";
 import { ollamaSizeClassSpec } from "../utils/ollamaSizeClasses.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
@@ -1404,9 +1405,9 @@ export async function listOllamaLoaded(url: string = PRISM_LOCAL_LLM_URL, fetchI
     }
 }
 
-/** The existing reversible Ollama unload operation, never a cache deletion. */
+/** The existing reversible Ollama unload operation, never a cache deletion: a generate request with keep_alive 0. Says why it failed (a status, a timeout, an acknowledgement that
+ * was not one, the network), never the body. */
 export async function unloadOllamaModel(url: string, model: string, fetchImpl: typeof fetch = fetch): Promise<void> {
-    // Why it failed, for the report: a status, a timeout, an acknowledgement that was not one, or the network. Never the body.
     let detail = "network";
     try {
         const response = await fetchImpl(`${url}/api/generate`, {
@@ -1424,6 +1425,8 @@ export async function unloadOllamaModel(url: string, model: string, fetchImpl: t
         throw Object.assign(new OmlxError("omlx_ollama_unload_failed"), { detail });
     }
 }
+
+registerOllamaUnloader(unloadOllamaModel);
 // Measured 2026-10-15: the 4b's unload is acknowledged in 38 ms and leaves
 // /api/ps about 250 ms later. The timeout leaves room for the larger tiers.
 const OLLAMA_UNLOAD_DRAIN_TIMEOUT_MS = 10_000;
@@ -3095,13 +3098,15 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                 const began = Date.now();
                 let reports: OmlxUnloadReport[] = [];
                 try {
-                    if (unloadsToDo) reports = usesOmlx ? await unloadServedOmlxModels(runtime!, orderServed(served, trail.classifierModel), deps.localCodingKeepLoaded)
-                        : await unloadServedOllamaModels(deps.ollamaUrl, orderOllamaServed(ollamaServed, trail.classifierModel, trail.ollamaGenerating ?? new Set(), trail.ollamaHelpers ?? new Set()), deps.localCodingKeepLoaded, deps.unloadOllama ?? unloadOllamaModel);
+                    if (unloadsToDo) reports = usesOmlx ? await unloadServedOmlxModels(runtime!, orderServed(served, trail.classifierModel, trail.answerModel), deps.localCodingKeepLoaded)
+                        : await unloadServedOllamaModels(deps.ollamaUrl, orderOllamaServed(ollamaServed, trail.classifierModel, trail.ollamaGenerating ?? new Set(), trail.ollamaHelpers ?? new Set(), trail.answerModel), deps.localCodingKeepLoaded, deps.unloadOllama ?? unloadOllamaModel);
                 }
                 catch (error) { debugLog(`[prism_infer] unload after use failed: ${error instanceof Error ? error.message : error}`); }
                 try { await releaseDevice?.(); }
                 catch (error) { debugLog(`[prism_infer] device release failed: ${error instanceof Error ? error.message : error}`); }
-                return { reports, unloadMs: Date.now() - began, classifier: trail.classifierModel, answering: reports[0]?.model };
+                return { reports, unloadMs: Date.now() - began, classifier: trail.classifierModel,
+                    // The model whose answer was served; with no answer, none (the safety model stands for the request).
+                    answering: trail.answerModel && reports.some(report => report.model === trail.answerModel) ? trail.answerModel : undefined };
             })();
             if (!unloadsToDo || deps.awaitUnload) {
                 const settled = await finishing;
@@ -3151,30 +3156,22 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     }
 }
 
+/** This request is about to send work to an Ollama model: it counts as a user of it until the request settles (the last user of a
+ *  model unloads it), and the model joins the ones this request served. */
+async function serveOllama(trail: FallbackTrail, url: string, model: string, kind: "generating" | "helper" | "classifier"): Promise<void> {
+    if (!trail.ollamaServed?.has(model)) {
+        await beginOllamaUse(url, model);
+        (trail.ollamaServed ??= new Set()).add(model);
+    }
+    if (kind === "generating") (trail.ollamaGenerating ??= new Set()).add(model);
+    else if (kind === "helper") (trail.ollamaHelpers ??= new Set()).add(model);
+}
 /** The order the served Ollama models are unloaded in: the one that answered first, the safety model last. */
-function orderOllamaServed(served: readonly string[], classifier: string | undefined, generating: ReadonlySet<string>, helpers: ReadonlySet<string>): string[] {
-    const generated = served.filter(model => generating.has(model)), answering = generated[generated.length - 1];
+function orderOllamaServed(served: readonly string[], classifier: string | undefined, generating: ReadonlySet<string>, helpers: ReadonlySet<string>, answer?: string): string[] {
+    const generated = served.filter(model => generating.has(model)), answering = answer !== undefined && generated.includes(answer) ? answer : generated[generated.length - 1];
     const helped = served.filter(model => !generating.has(model) && model !== classifier && helpers.has(model));
     const rest = served.filter(model => !generating.has(model) && model !== classifier && !helpers.has(model));
-    return [...(answering === undefined ? [] : [answering]), ...generated.slice(0, -1), ...rest, ...helped, ...served.filter(model => model === classifier && !generating.has(model))];
-}
-/** Unload what an Ollama request served unless its keep-loaded setting keeps it, through the same rule, budgets and
- *  reports as oMLX: only the request is Ollama's (`keep_alive: 0`). Never throws. */
-async function unloadServedOllamaModels(url: string, models: readonly string[], read: InferDeps["localCodingKeepLoaded"],
-    unload: typeof unloadOllamaModel): Promise<OmlxUnloadReport[]> {
-    const runtime = { unloadIdle: async (target: OmlxTarget, deadlineMs: number) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-            await Promise.race([unload(url, target.model), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new OmlxError("timeout")), Math.max(0, deadlineMs - Date.now())); })]);
-            return { unloaded: true };
-        } catch (error) {
-            // The cause the unload helper saw (a status such as http_500, timeout, unconfirmed, network), else a plain failure.
-            const detail = (error as { detail?: unknown } | undefined)?.detail;
-            return { unloaded: false, reason: error instanceof OmlxError && error.reason === "timeout" ? "timeout" : typeof detail === "string" ? detail : "failed" };
-        }
-        finally { clearTimeout(timer); }
-    } };
-    return unloadServedOmlxModels(runtime, models.map(model => ({ url, model, contextTokens: 0 }) as OmlxTarget), read, "ollama");
+    return [...(answering === undefined ? [] : [answering]), ...generated.filter(model => model !== answering), ...rest, ...helped, ...served.filter(model => model === classifier && !generating.has(model))];
 }
 /** What the unloads after one request came to, once they are done. */
 export interface UnloadSettlement { reports: OmlxUnloadReport[]; unloadMs: number; classifier: string | undefined;
@@ -3187,17 +3184,17 @@ export const unloadSettlementOf = (value: unknown): Promise<UnloadSettlement> | 
     typeof value === "object" && value !== null ? unloadSettlements.get(value) : undefined;
 
 /** The order the served models are unloaded in: the model that answered first, then any other, the safety model last. */
-function orderServed(served: ReadonlyMap<string, OmlxTarget>, classifier: string | undefined): OmlxTarget[] {
+function orderServed(served: ReadonlyMap<string, OmlxTarget>, classifier: string | undefined, answer?: string): OmlxTarget[] {
     const all = [...served.values()], others = all.filter(target => target.model !== classifier);
-    const answering = others[others.length - 1];
-    return [...(answering ? [answering] : []), ...others.slice(0, -1), ...all.filter(target => target.model === classifier)];
+    const answering = (answer !== undefined ? served.get(answer) : undefined) ?? others[others.length - 1];
+    return [...(answering ? [answering] : []), ...all.filter(target => target !== answering && target.model !== classifier), ...all.filter(target => target.model === classifier && target !== answering)];
 }
 /** The result fields of one request's unloads. The flat pair names the model that answered (the last one served that
  *  is not the safety model, or the safety model when it is the only one). */
 function unloadFields(settled: UnloadSettlement): Pick<PrismInferResult, "unloaded_after" | "unload_reason" | "unload_outcomes"> {
     const { reports, classifier } = settled;
     // The reports are in unload order: the model that answered is first, the safety model and the helpers after it.
-    const answering = reports.find(report => report.model === settled.answering) ?? reports.find(report => report.model !== classifier) ?? reports[0];
+    const answering = reports.find(report => report.model === settled.answering) ?? reports.find(report => report.model === classifier) ?? reports[0];
     const reason = answering.reason ?? (answering.setting === "unreadable" ? "keep_loaded_unreadable" : undefined);
     return { unloaded_after: answering.unloaded, ...(reason ? { unload_reason: reason } : {}),
         unload_outcomes: reports.map(({ model, unloaded, reason: why, setting }) => ({ model, unloaded,
@@ -3273,7 +3270,9 @@ interface FallbackTrail { attempts: Array<{ model: string; reason: string }>; fr
     /** Of those, the models that generated (the answer, its retries and repairs). */
     ollamaGenerating?: Set<string>;
     /** Of those, the helper models a request sent work to besides the answering model (the Layer 1 second read). */
-    ollamaHelpers?: Set<string> }
+    ollamaHelpers?: Set<string>;
+    /** The model that gave the answer, once one did. */
+    answerModel?: string }
 type OmlxAdmission = { target: OmlxTarget; refit: boolean; system?: string }
     | { reason: string; detection: boolean; budget?: NonNullable<PrismInferResult["context_budget"]> };
 
@@ -3967,7 +3966,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         if (ollamaClassifier?.chosen && !ollamaClassifier.qualified) trail.classifierQualified = false;
         const l1Model = omlxL1Fetch ? image ? generationTarget!.model : textClassifierModel! : ollamaClassifier!.model;
         const classifierAbsent = requireConfirmedExhaustion && !omlxTarget && !installed.has(l1Model);
-        if (!omlxL1Fetch && !omlxTarget && installed.has(l1Model)) { (trail.ollamaServed ??= new Set()).add(l1Model); trail.classifierModel = l1Model; }
+        if (!omlxL1Fetch && !omlxTarget && installed.has(l1Model)) { await serveOllama(trail, deps.ollamaUrl, l1Model, "classifier"); trail.classifierModel = l1Model; }
         secondReadModel = null;
         // The classifier must be able to SEE what it is classifying. Ollama
         // accepts `images` on a text-only model and silently ignores them
@@ -4196,7 +4195,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     if (second.decidedBy) attempts.push({ tier: "layer1", reason: `layer1_hedge_decided:${second.decidedBy}` });
                     secondReadModel = second.model;
                     // The second read sent work to a larger model: it is served like any other, and unloaded after the request.
-                    if (second.model) { (trail.ollamaServed ??= new Set()).add(second.model); (trail.ollamaHelpers ??= new Set()).add(second.model); }
+                    if (second.model) await serveOllama(trail, deps.ollamaUrl, second.model, "helper");
                     if (second.verdict === "OBVIOUS_RESERVED") {
                         l1 = raise(l1, "OBVIOUS_RESERVED", "second_read");
                         attempts.push({ tier: "layer1", reason: `layer1_hedge_${second.outcome}` });
@@ -4752,7 +4751,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 deps.ollamaUrl, ollamaName, args.prompt, effectiveSystem, tierTokens, temperature, timeout, enableThink, resolvedImages, ...historyArgs(args),
             );
             // The call is made: this model is one the request served (an unload of one that never loaded is a no-op).
-            if (!omlxTarget) { (trail.ollamaServed ??= new Set()).add(ollamaName); (trail.ollamaGenerating ??= new Set()).add(ollamaName); }
+            if (!omlxTarget) await serveOllama(trail, deps.ollamaUrl, ollamaName, "generating");
             let result = await callFirst();
             if (omlxTarget && fallbackActive) result = await settleFirstCall(result, callFirst);
             // Think-only retry: model burned all tokens on <think>, empty content.
@@ -4766,6 +4765,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 );
             }
             if (result.ok) {
+                // The model whose answer this is (a later tier that serves instead replaces it).
+                trail.answerModel = omlxTarget ? omlxTarget.model : ollamaName;
                 // Did ollama silently drop part of the prompt?
                 //
                 // The ctx gate above is an ESTIMATE, and an estimate can be
@@ -5050,7 +5051,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                                 + (ANSWER_GROUNDING_THINK ? ANSWER_GROUNDING_THINK_TOKENS : ANSWER_GROUNDING_OUTPUT_TOKENS)
                                 + ANSWER_GROUNDING_FOLLOW_UP_TOKENS;
                             // The answer check sends the answer to the Ollama model that gave it: that model is served.
-                            if (!omlxTarget && need <= checkCtx) (trail.ollamaServed ??= new Set()).add(ollamaName);
+                            if (!omlxTarget && need <= checkCtx) await serveOllama(trail, deps.ollamaUrl, ollamaName, "generating");
                             local = need > checkCtx
                                 ? "UNFIT"
                                 : (await (deps.groundAnswer ?? groundAnswer)({

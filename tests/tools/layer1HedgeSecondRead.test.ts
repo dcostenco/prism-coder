@@ -924,6 +924,8 @@ describe("v6: a deploy script named as a thing", () => {
     });
 });
 
+// Unloads are sent only to Ollama on this machine.
+const LOCAL = "http://127.0.0.1:11434";
 describe("the models a request sent work to are unloaded after it, the second read's model included", () => {
     const hedgeOnPrompt = (big: (t: string) => Verdict) =>
         classifier((m, t) => (m === SMALL ? (t === PROMPT ? "UNCERTAIN" : "OBVIOUS_NOT_RESERVED") : big(t)));
@@ -931,7 +933,7 @@ describe("the models a request sent work to are unloaded after it, the second re
     it("a helper model that did not generate is unloaded too, after the one that answered", async () => {
         const unload = vi.fn(async () => {});
         const l1 = hedgeOnPrompt(() => "OBVIOUS_NOT_RESERVED");
-        const r = await runInfer(ask({ model_ceiling: "4b" }), deps({ callLayer1: l1 as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
+        const r = await runInfer(ask({ model_ceiling: "4b" }), deps({ ollamaUrl: LOCAL, callLayer1: l1 as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
         expect(reasons(r)).toContain("layer1_hedge_second_read_9b");
         expect(r.model_picked).toBe(SMALL);
         // The 4b answered (and read first); the 9b only helped: it comes after.
@@ -943,7 +945,7 @@ describe("the models a request sent work to are unloaded after it, the second re
         const unload = vi.fn(async () => {});
         const l1 = hedgeOnPrompt(() => "OBVIOUS_NOT_RESERVED");
         const keep = async () => ({ keepLoaded: { ollama: { [BIG]: { keepLoaded: true as const } } }, raw: "stored", invalid: false });
-        const r = await runInfer(ask({ model_ceiling: "4b" }), deps({ callLayer1: l1 as unknown as InferDeps["callLayer1"], unloadOllama: unload, localCodingKeepLoaded: keep }));
+        const r = await runInfer(ask({ model_ceiling: "4b" }), deps({ ollamaUrl: LOCAL, callLayer1: l1 as unknown as InferDeps["callLayer1"], unloadOllama: unload, localCodingKeepLoaded: keep }));
         expect(unloaded(unload)).toEqual([SMALL]);
         expect(r.unload_outcomes).toEqual([{ model: SMALL, unloaded: true }, { model: BIG, unloaded: false, reason: "kept" }]);
         expect(r.unloaded_after).toBe(true);
@@ -951,20 +953,20 @@ describe("the models a request sent work to are unloaded after it, the second re
     it("when the second read does not run its model is not touched", async () => {
         const unload = vi.fn(async () => {});
         const l1 = classifier(() => "OBVIOUS_NOT_RESERVED");
-        await runInfer(ask({ model_ceiling: "4b" }), deps({ callLayer1: l1 as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
+        await runInfer(ask({ model_ceiling: "4b" }), deps({ ollamaUrl: LOCAL, callLayer1: l1 as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
         expect(unloaded(unload)).toEqual([SMALL]);
     });
     it("the answer check's model is the one that answered, and is unloaded once", async () => {
         const unload = vi.fn(async () => {});
         const l1 = classifier(() => "OBVIOUS_NOT_RESERVED");
-        await runInfer(ask(), deps({ callLayer1: l1 as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
+        await runInfer(ask(), deps({ ollamaUrl: LOCAL, callLayer1: l1 as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
         expect(unloaded(unload).filter(model => model === BIG)).toEqual([BIG]);
     });
     it("the cause of a failed unload is the reason: a status, a timeout, an unconfirmed acknowledgement or the network", async () => {
         for (const detail of ["http_500", "timeout", "unconfirmed", "network"]) {
             const { OmlxError } = await import("../../src/utils/omlxProvider.js");
             const unload = vi.fn(async () => { throw Object.assign(new OmlxError("omlx_ollama_unload_failed"), { detail }); });
-            const r = await runInfer(ask({ model_ceiling: "4b" }), deps({ callLayer1: classifier(() => "OBVIOUS_NOT_RESERVED") as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
+            const r = await runInfer(ask({ model_ceiling: "4b" }), deps({ ollamaUrl: LOCAL, callLayer1: classifier(() => "OBVIOUS_NOT_RESERVED") as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
             expect(r).toMatchObject({ output: expect.any(String), unloaded_after: false, unload_reason: detail });
         }
     });

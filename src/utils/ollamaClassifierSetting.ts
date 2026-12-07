@@ -9,6 +9,7 @@ import { isLocalCodingModelId } from "./localCodingSettings.js";
 import { inApprovedExecution } from "./approvedExecutionScope.js";
 import { ollamaCatalogueTags } from "./ollamaCatalogue.js";
 import { resolveOllamaName } from "./modelPicker.js";
+import { debugLog } from "./logger.js";
 
 const ABSENT = "\u0000ollama-classifier-absent";
 const sameModel = (installedName: string, tag: string) => installedName === tag || installedName.endsWith(`/${tag}`) || tag.endsWith(`/${installedName}`);
@@ -28,6 +29,11 @@ export interface OllamaClassifierChoice {
 export async function readSavedOllamaClassifier(): Promise<string | null> {
     const raw = await getSetting(OLLAMA_CLASSIFIER_MODEL_KEY, ABSENT, { fresh: true });
     return raw === ABSENT ? null : raw;
+}
+/** The same for a request: a settings store that cannot be read is no choice (and is logged), never a failed request. */
+async function readSavedOllamaClassifierSafely(): Promise<string | null> {
+    try { return await readSavedOllamaClassifier(); }
+    catch (error) { debugLog(`[ollama-classifier] saved choice unreadable, treated as none: ${error instanceof Error ? error.message : error}`); return null; }
 }
 /** The first installed model the data qualifies as a classifier, as Ollama names it. */
 export function installedQualifiedOllamaClassifier(installed: ReadonlySet<string>): string | null {
@@ -52,7 +58,7 @@ export async function migrateOllamaClassifierSetting(installed: () => Promise<Re
  * installed qualified model (the shipped tag, as before) is used, and with none installed the shipped tag is named as it
  * always was, so the call goes on as it did when that tag was missing. */
 export async function resolveOllamaClassifier(installed: ReadonlySet<string>): Promise<OllamaClassifierChoice> {
-    const saved = await readSavedOllamaClassifier();
+    const saved = await readSavedOllamaClassifierSafely();
     if (saved !== null && isLocalCodingModelId(saved)) {
         const name = installed.has(saved) ? saved : resolveOllamaName(saved, installed);
         return { model: name, chosen: true, unavailable: !installed.has(name), qualified: isQualifiedOllamaClassifier(saved) };

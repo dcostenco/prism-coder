@@ -140,14 +140,21 @@ export async function saveLocalAiKeepLoaded(value: unknown, revision: unknown, i
 /** The Layer 1 classifier on Ollama: a model Ollama reports as installed (checked here), any of them. */
 export async function saveLocalAiOllamaClassifier(value: unknown, revision: unknown, inventory: readonly { id: string }[]) {
     if (!isLocalCodingModelId(value) || !inventory.some(model => model.id === value)) throw inputError("Choose a model Ollama lists as installed.");
-    await saveFamilyRecord(OLLAMA_CLASSIFIER_MODEL_KEY, value, revision);
+    // Written only when it changes: a rewrite of the same value would still move a host task's approval binding for nothing.
+    const snapshot = await localAiSnapshot();
+    if (typeof revision !== "string" || revision !== snapshot.revision) throw new LocalAiConflict(MODEL_SAVE_CONFLICT);
+    if (snapshot.ollamaClassifier === value) return;
+    await saveFamilyRecord(OLLAMA_CLASSIFIER_MODEL_KEY, value, revision, snapshot);
 }
 /** The safety classifier: a model the server has registered (checked here against its model list, not in the page),
  *  unless the operator fixed it. */
 export async function saveLocalAiClassifier(value: unknown, revision: unknown, inventory: readonly LocalCodingModelObservation[]) {
     if (!omlxClassifierChange().allowed) throw new LocalAiLocked("The safety model is set by the operator's environment or policy and cannot be changed here.");
     if (!isLocalCodingModelId(value) || !inventory.some(model => model.id === value)) throw inputError("Choose a model the oMLX server lists.");
-    await saveFamilyRecord(OMLX_CLASSIFIER_MODEL_KEY, value, revision);
+    const snapshot = await localAiSnapshot();
+    if (typeof revision !== "string" || revision !== snapshot.revision) throw new LocalAiConflict(MODEL_SAVE_CONFLICT);
+    if (snapshot.classifier === value) return;
+    await saveFamilyRecord(OMLX_CLASSIFIER_MODEL_KEY, value, revision, snapshot);
 }
 export async function saveExecutionRoles(value: unknown, revision: unknown) {
     const input = parseExecutionAssignments(value), snapshot = await localAiSnapshot();

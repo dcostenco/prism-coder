@@ -11,9 +11,12 @@ const ROOT = join(process.cwd(), "src");
 // Model families and quantisation tags as they appear in IDs.
 const FAMILY = /prism-coder[-:]\d|Qwen\d|Bonsai|Ternary-|oQ\d|[-_]mlx[-_]\d|-\d+bit\b/i;
 // Any model ID, whatever its family: an Ollama tag (`name:7b`, `name:1.5b-q4`) or a repository ID (`owner/name-7b`, `owner/name-mlx`).
-const OLLAMA_TAG = /(?<![\w.])[A-Za-z][\w.-]*(?:\/[\w.-]+)?:\d+(?:\.\d+)?[bBmM](?![\w])/;
+const OLLAMA_TAG = /(?<![\w.])([A-Za-z][\w.-]*)(?:\/[\w.-]+)?:\d+(?:\.\d+)?[bBmM](?![\w])/g;
+// A duration is not a model: `timeout:30m`, `ttl:5m`, `keep_alive:10m`. The word before the colon says so.
+const DURATION_WORD = /^(?:timeout|ttl|keep_?alive|interval|delay|wait|expires?|expiry|duration|deadline|after|every|window|age|retry|backoff|period|sleep|budget|limit|max|min|poll|cache|lifetime|grace|idle|since|until|within)/i;
+const hasOllamaTag = (text: string): boolean => [...text.matchAll(OLLAMA_TAG)].some(match => !DURATION_WORD.test(match[1]));
 const REPOSITORY_ID = /(?<![\w.:/-])[A-Za-z][\w-]*\/[A-Za-z][\w.-]*?(?:-\d+(?:\.\d+)?[bB]|-mlx|-gguf)(?![A-Za-z0-9])/;
-const MODEL_ID_LITERAL = { test: (text: string) => FAMILY.test(text) || OLLAMA_TAG.test(text) || REPOSITORY_ID.test(text) };
+const MODEL_ID_LITERAL = { test: (text: string) => FAMILY.test(text) || hasOllamaTag(text) || REPOSITORY_ID.test(text) };
 const walk = (directory: string): string[] => readdirSync(join(ROOT, directory), { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? (entry.name === "__tests__" ? [] : walk(join(directory, entry.name))) : /\.ts$/.test(entry.name) ? [join(directory, entry.name)] : []);
 /** Every non-test file under src: the oMLX and the Ollama paths alike. */
@@ -80,8 +83,8 @@ describe("model IDs in the local-model code", () => {
         expect(MODEL_ID_LITERAL.test(withoutComments("const t = `x ${'/* '} qwen:7b`;"))).toBe(true);
     });
     it("a generic ID pattern catches a model outside the families named above, and not ordinary code", () => {
-        for (const literal of ['"mistral:7b"', '"llama3:70b"', '"library/phi:3.8b-q4"', '"someorg/some-model-7b"', '"someorg/some-model-mlx-4bit"']) expect(MODEL_ID_LITERAL.test(literal)).toBe(true);
-        for (const ordinary of ["const ratio = a ? 4 : 2;", 'const url = "https://example.org/x";', "key: 5b", '"owner/repo"', "x.y:1", 'const ceiling: "27b" = value;', "const m = n / 2b;"]) expect(MODEL_ID_LITERAL.test(ordinary)).toBe(false);
+        for (const literal of ['"smollm:135m"', '"mistral:7b"', '"llama3:70b"', '"library/phi:3.8b-q4"', '"someorg/some-model-7b"', '"someorg/some-model-mlx-4bit"']) expect(MODEL_ID_LITERAL.test(literal)).toBe(true);
+        for (const ordinary of ["timeout:30m", "const t = { ttl:5m };", 'keepAlive:10m', "retryAfter:15m", "idle_timeout:2m", "const ratio = a ? 4 : 2;", 'const url = "https://example.org/x";', "key: 5b", '"owner/repo"', "x.y:1", 'const ceiling: "27b" = value;', "const m = n / 2b;"]) expect(MODEL_ID_LITERAL.test(ordinary)).toBe(false);
     });
     it("the check itself sees a literal in code and ignores one in a comment and in the installer's list", () => {
         expect(MODEL_ID_LITERAL.test('const choice = "prism-coder-9b-mlx-8bit";')).toBe(true);

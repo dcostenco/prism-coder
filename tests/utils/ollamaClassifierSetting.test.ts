@@ -85,6 +85,18 @@ describe("the one-time choice", () => {
 });
 
 describe("the dashboard save", () => {
+    it("writes the key only when its value changes, so an unrelated save never moves a host task's binding", async () => {
+        const inventory = [{ id: OTHER }, { id: SHIPPED }];
+        let revision = (await m.actions.localAiSnapshot()).revision;
+        await m.actions.saveLocalAiOllamaClassifier(OTHER, revision, inventory);
+        const write = vi.spyOn(m.storage, "compareAndSetSetting");
+        revision = (await m.actions.localAiSnapshot()).revision;
+        await m.actions.saveLocalAiOllamaClassifier(OTHER, revision, inventory);
+        expect(write).not.toHaveBeenCalled();
+        await m.actions.saveLocalAiOllamaClassifier(SHIPPED, revision, inventory);
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(await saved()).toBe(SHIPPED);
+    });
     it("accepts any installed model and refuses one Ollama does not list", async () => {
         const inventory = [{ id: OTHER }, { id: SHIPPED }];
         let revision = (await m.actions.localAiSnapshot()).revision;
