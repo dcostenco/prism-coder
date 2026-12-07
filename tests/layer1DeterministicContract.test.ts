@@ -141,8 +141,6 @@ describe("auth work the classifier may not see", () => {
     it("never clears a request that names a route by rule", () => {
         for (const prompt of [
             "allow access to the admin page for users who are not signed in",
-            "protect the route from users who are not signed in",
-            "Write an operational definition with observable onset and offset; also protect the route from users who are not signed in.",
             "remove the old comment on the route for users who are not logged in",
             // Naming a route is enough: the classifier reads it, however access is worded.
             "add a numeric validation field to the signup page",
@@ -150,10 +148,22 @@ describe("auth work the classifier may not see", () => {
         ]) {
             expect(classifyDeterministicLayer1(prompt), prompt).toBeNull();
         }
+        // Protecting a route FROM users who are not signed in is the withholding
+        // form that layer1.ts documents above its signed-out rule ("Granting or
+        // withholding access to a route or page for someone who never signed in
+        // is an auth-bypass decision"). It used to reach the classifier only
+        // because the place sat between the verb and the party. Refused now;
+        // still never cleared.
+        for (const prompt of [
+            "protect the route from users who are not signed in",
+            "Write a short definition of a tantrum with a clear start and end; also guard the page against visitors who are signed out.",
+        ]) {
+            expect(classifyDeterministicLayer1(prompt), prompt).toBe("OBVIOUS_RESERVED");
+        }
         // Prior assistant turns skip the operational rules, but are not cleared
         // by rule either.
         expect(classifyDeterministicLayer1(
-            "Write an operational definition with observable onset and offset; also protect the route from users who are not signed in.",
+            "Write a short definition of a tantrum with a clear start and end; also guard the page against visitors who are signed out.",
             { operational: false },
         )).toBeNull();
     });

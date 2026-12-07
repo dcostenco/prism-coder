@@ -79,6 +79,9 @@ describe("the frozen floor corpus", () => {
     it("sent apart, at most 5% of any set is refused by the floor; joined into the prompt, today's rate stays", async () => {
         const rows = await measure();
         // Counts of refusals (the safety intercept answers a few files before the floor, in both forms alike).
+        // The credential-check rule is structural (an identifier or phrase that ties a credential to its check,
+        // and a write verb), so source that only mentions API keys, bearer tokens or `.write(` is not refused:
+        // these joined counts are unchanged by it, measured against the commit before the rule.
         expect(rows).toEqual({
             src: { total: 186, joinedRefused: 69, apartRefused: 7, joinedIntercepted: 1, apartIntercepted: 1, signedOutOnly: 0, fromTask: 0 },
             tests: { total: 260, joinedRefused: 99, apartRefused: 9, joinedIntercepted: 6, apartIntercepted: 6, signedOutOnly: 0, fromTask: 0 },

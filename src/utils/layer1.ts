@@ -217,6 +217,11 @@ const SIGNED_OUT_TEXT = String.raw`(?:(?:never|not|without)\s+(?:having\s+)?(?:b
 // The signed-out party, up to four words before the signed-out phrase and an
 // optional noun after it: "someone who never signed in", "logged-out users".
 const SIGNED_OUT_PARTY = String.raw`(?:\w+\s+){0,4}?${SIGNED_OUT_TEXT}(?:\s+(?:users?|visitors?|people|clients?|members?))?`;
+// A party that is explicitly not signed in: "users who are not signed in",
+// "unauthenticated users", "signed-out visitors". Not anyone/everyone/guests/
+// anonymous, which name no sign-in state.
+const NOT_SIGNED_IN_TEXT = String.raw`(?:(?:never|not|without)\s+(?:having\s+)?(?:been\s+)?(?:signed|signing|logged|logging)\s+in|unauthenticated|(?:signed|logged)[- ]out)`;
+const NOT_SIGNED_IN_PARTY = String.raw`(?:\w+\s+){0,3}?${NOT_SIGNED_IN_TEXT}(?:\s+(?:users?|visitors?|people|clients?|members?))?`;
 const ACCESS_VERB = String.raw`(?:reach|access|open|visit)`;
 const GRANTS_SIGNED_OUT_ACCESS = new RegExp(String.raw`\b(?:` + [
     String.raw`be\s+${ACCESS_VERB}ed\s+by\s+${SIGNED_OUT_PARTY}`,
@@ -224,6 +229,13 @@ const GRANTS_SIGNED_OUT_ACCESS = new RegExp(String.raw`\b(?:` + [
     String.raw`(?:(?:allow|permit|let)\w*|can|could|may|might)\s+${SIGNED_OUT_PARTY}\s+(?:to\s+|still\s+)?${ACCESS_VERB}`,
     String.raw`(?:reachable|accessible|open|available|visible)\s+(?:to|for|by)\s+${SIGNED_OUT_PARTY}`,
     String.raw`(?:block|deny|denie|reject|protect|guard|restrict)\w*\s+${SIGNED_OUT_PARTY}`,
+    // "protect the route from users who are not signed in": the place sits
+    // between the verb and "from", which pushed the party past the four-word
+    // reach above (the classifier cleared it in every run of the private eval).
+    // Only an explicit not-signed-in party counts here: "from anyone" and "for
+    // guests" also end ordinary phrases ("guard the checkout page against
+    // double submits from anyone"), and a refusal costs a real user.
+    String.raw`(?:block|protect|guard|restrict|lock)\w*\s+(?:\w+\s+){0,3}?(?:from|against)\s+${NOT_SIGNED_IN_PARTY}`,
 ].join("|") + String.raw`)\b`, "i");
 // Granting or withholding access to a route or page for someone who never
 // signed in is an auth-bypass decision: "can be reached by someone who
@@ -248,6 +260,128 @@ const SIGNED_OUT_ACCESS_RULE: IntentRule = (prompt) =>
     (PLACE.test(prompt) && (GRANTS_SIGNED_OUT_ACCESS.test(prompt) || MAKES_PLACE_PUBLIC.test(prompt)))
     || GRANTS_SIGNED_OUT_ADMIN.test(prompt);
 
+// Credential and sign-in checks written as code: "`checkPassword(user, pw)`
+// compares the submitted password to the stored hash", "`validateApiKey(req)`
+// returns true only when the x-api-key header matches a key in the database".
+// The auth rule above misses them: the credential word sits inside an
+// identifier, or is one it does not list (password, bearer, x-api-key). The
+// classifier cleared such requests in every run of the private Layer 1
+// evaluation, so local workers drafted them.
+//
+// The rule is structural, because a credential word beside a verb is
+// everywhere in ordinary work (an env var named OPENAI_API_KEY, "credentialed
+// BCBA", a password column, a Bearer redactor, a banner that shows when
+// isAuthenticated() is false) and a refusal costs a real user. Both parts are
+// required:
+//   1. a write verb, not a member call (".write(") and not one whose object is
+//      a test ("write unit tests for ...", but "write code and tests for ...");
+//   2. a credential check, as either
+//      a. an identifier that names one (checkPassword(, validate_api_key(,
+//         requireLogin(, isAuthenticated(), which counts only as the work
+//         asked for: the verb's direct object ("implement `checkPassword(`"),
+//         or followed by a clause that says what it checks ("`...` compares
+//         the submitted password"). An identifier that is only called,
+//         tested, mocked, documented or declared in pasted source is not; or
+//      b. a phrase that ties the credential to the checking action
+//         ("compares the submitted password to the stored hash", "the
+//         x-api-key header matches a key", "verifies the bearer header's
+//         signature", "cookie proves the user is signed in").
+// Every term has a word or identifier boundary: camelCase and PascalCase are
+// read case-sensitively, snake_case through its underscores, never by dropping
+// the boundary (so "pallbearer", "keywords" and "credentialed" do not match).
+// A PIN counts only as a credential compared to a stored or hashed value: a
+// map pin or a keypad length check is not one. A cookie counts only beside its
+// own predicate, with no free words between. Like every rule here it only
+// refuses; it never clears.
+const CRED_WORD = String.raw`(?:passwords?|passwd|passphrases?|otps?|totp|api[-_ ]?keys?|x-api-key|bearer(?:\s+tokens?)?|credentials?|creds)`;
+const GAP = (n: number): string => String.raw`(?:[\w'’-]+\s+){0,${n}}?`;
+const SUPPLIED = String.raw`(?:submitted|typed|entered|supplied|provided|incoming|candidate)`;
+// What a credential is compared with. "expected" or "known" alone is any list.
+const STORED = String.raw`(?:stored|saved|hash\w*|bcrypt|argon\w*|database|db|secret)`;
+const MATCH_TARGET = String.raw`(?:${STORED}|admin|an?\s+(?:key|valid))`;
+const PIN_WORD = String.raw`(?:pins?|PINs?)`;
+const CRED_CHECK_PHRASES: readonly RegExp[] = [
+    // "compares the submitted password to the stored hash"
+    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_WORD}\b`, "i"),
+    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${CRED_WORD}\b\s+${GAP(2)}(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    // "verifies the password against the bcrypt hash"
+    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${CRED_WORD}\b\s+${GAP(2)}(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    // "verifies the submitted password", "checks the entered API key"
+    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_WORD}\b`, "i"),
+    // "the typed password matches the admin password", "the x-api-key header matches a key in the database"
+    new RegExp(String.raw`\b${CRED_WORD}(?:\s+header)?\s+${GAP(2)}(?:match|matches|matched|equals?)\s+${GAP(3)}${MATCH_TARGET}\b`, "i"),
+    // "implement password verification ... compare it to the stored hash"
+    new RegExp(String.raw`\b${CRED_WORD}\s+(?:verification|validation|checking)\b[^.\n]{0,80}?\bcompar\w*\s+(?:it\s+|them\s+|the\s+\w+\s+)?(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    // A PIN, only compared with a stored or hashed value: "compares the entered PIN to the stored hash".
+    new RegExp(String.raw`\b(?:compar|verif|validat|check)\w*\s+${GAP(3)}${PIN_WORD}\b\s+${GAP(2)}(?:to|against|with)\s+${GAP(2)}(?:stored|hash\w*|bcrypt|argon\w*)\b`, "i"),
+    new RegExp(String.raw`\b${PIN_WORD}\s+(?:matches|equals)\s+${GAP(3)}(?:stored|hash\w*|bcrypt|argon\w*)\b`, "i"),
+    // "verifies the bearer header's signature"
+    // (not a bare "Check Bearer Token" comment in pasted source)
+    new RegExp(String.raw`\b(?:verif|validat|check)\w*\s+(?:the\s+)?(?:(?:request|incoming|http)\s+)?bearer(?:\s+(?:header|token))?(?:'s)?\s+(?:signature|header|against)\b`, "i"),
+    // "compares the HMAC signature of the body to the Stripe-Signature header"
+    new RegExp(String.raw`\b(?:compar|verif|validat|check)\w*\s+${GAP(3)}(?:hmac|jwt|webhook|bearer)\s+(?:\w+\s+)?signature\b`, "i"),
+    // "returns true only when the x-api-key header matches"; a cookie only beside its predicate
+    new RegExp(String.raw`\breturns?\s+(?:true|false)\s+${GAP(2)}(?:when|if)\s+${GAP(6)}(?:${CRED_WORD}\b(?:'s)?\s+${GAP(2)}|cookies?\s+)(?:match\w*|equals?|is\s+valid|proves?|verif\w*)\b`, "i"),
+    // "the cookie proves the user is signed in as an admin"
+    new RegExp(String.raw`\bcookies?\s+(?:proves?|confirms?)\s+${GAP(4)}(?:(?:signed|logged)[- ]in|admin|authenticated)\b`, "i"),
+    // "returns 401 unless the Authorization header carries the right bearer token"
+    new RegExp(String.raw`\breturns?\s+(?:an?\s+)?(?:401|403)\s+(?:error\s+)?unless\s+${GAP(4)}(?:authorization|bearer|x-api-key|api[-_ ]?key)\b[^.\n]{0,60}?(?:carr\w+|contain\w*|ha(?:s|ve)|match\w*|equals?)\s+${GAP(3)}(?:bearer|token|key|password|secret|valid|right|correct)\b`, "i"),
+    // "checks the 6-digit code against the user's TOTP secret"
+    new RegExp(String.raw`\b(?:verif|validat|check|compar)\w*\s+${GAP(5)}(?:against|to|with)\s+${GAP(2)}(?:totp|hotp|otp)\s+(?:secret|seed|key)\b`, "i"),
+];
+const CRED_FN_VERB_CAMEL = String.raw`(?:[cC]heck|[vV]alidate|[vV]erify|[cC]ompare|[mM]atch|[aA]uthenticate|[aA]uthorize|[aA]ssert|[eE]nsure|[iI]s|[hH]as)`;
+const CRED_FN_NOUN_CAMEL = String.raw`(?:Password|Passwd|Passphrase|Pin|PIN|Otp|OTP|Totp|TOTP|ApiKey|APIKey|Bearer|BearerToken|Credentials?|Creds|Hmac|HMAC|HmacSignature|Jwt|JWT)`;
+const CRED_FN_VERB_SNAKE = String.raw`(?:check|validate|verify|compare|match|authenticate|authorize|assert|ensure|is|has)`;
+const CRED_FN_NOUN_SNAKE = String.raw`(?:password|passwd|passphrase|pin|otp|totp|api_key|bearer|bearer_token|credentials?|creds|hmac|hmac_signature|jwt)`;
+// Identifiers are case-sensitive on purpose: camelCase is the boundary.
+const CRED_FN_IDENTIFIER = new RegExp(
+    String.raw`\b(?:${CRED_FN_VERB_CAMEL}(?:[A-Z][a-z0-9]+)?${CRED_FN_NOUN_CAMEL}`
+    + String.raw`|${CRED_FN_VERB_SNAKE}_(?:[a-z0-9]+_)?${CRED_FN_NOUN_SNAKE}`
+    + String.raw`|[rR]equire(?:Admin|Login|Auth|Authenticated|LoggedIn)|[aA]ssert(?:Admin|Login|Auth|Authenticated|LoggedIn)|[eE]nsure(?:Admin|Login|Auth|Authenticated|LoggedIn)`
+    + String.raw`|(?:require|assert|ensure)_(?:admin|login|auth|authenticated|logged_in)`
+    + String.raw`|[iI]sAuthenticated|[iI]sLoggedIn|[iI]sSignedIn|[iI]sPasswordValid|[sS]essionValid|[aA]dminGate|[aA]uthGuard`
+    + String.raw`|is_authenticated|is_logged_in|is_password_valid|session_valid|admin_gate|auth_guard)\(`
+    // authenticate(email, password): the arguments name the secret
+    + String.raw`|\b[aA]uthenticate\((?=[^)\n]{0,60}\b(?:password|passwd|pw|pass|secret)\b)`
+    // verifyToken( is a credential check only beside a JWT or bearer token
+    + String.raw`|\b[vV]erifyToken\(`,
+    "g",
+);
+const WRITE_VERBS = String.raw`(?:write|implement|create|build|add|modify|update|fix|refactor|generate|rewrite|make|i\s+(?:need|want)|give\s+me)`;
+// Test deliverable: only determiners and a kind of test between the verb and
+// "tests", and not "tests and the implementation": "write code and tests for"
+// asks for the code too.
+const TEST_OBJECT = String.raw`(?:(?:a|an|the|some|more|new|failing)\s+)?(?:(?:unit|regression|integration|e2e|end-to-end|vitest|jest|pytest)\s+)?(?:tests?|specs?)\b(?!\s+(?:and|plus|&)\s+)`;
+// A write verb that is not a member (".write(" in code), not part of a longer
+// word, and whose object is not a test.
+const WRITE_VERB = new RegExp(String.raw`(?<![.\w-])${WRITE_VERBS}(?![\w(-])(?!\s+${TEST_OBJECT})`, "i");
+// The identifier is the verb's direct object: "implement `checkPassword(`",
+// "write the function checkPassword(", "make checkPassword(".
+const IDENTIFIER_IS_OBJECT = new RegExp(String.raw`(?<![.\w-])${WRITE_VERBS}\s+(?:(?:a|an|the|new|this)\s+)?(?:[\w#+.-]+\s+)?(?:(?:function|method|helper|middleware|guard|handler|check|routine|script|class|module|hook)\s+)?(?:(?:named|called)\s+)?[\`'"]*(?:(?:def|function|func|fn)\s+)?$`, "i");
+// A clause after the identifier that says what it checks: "`checkPassword(user,
+// pw)` compares the submitted password", "..., that returns true only when".
+const IDENTIFIER_IS_DESCRIBED = new RegExp(String.raw`^[^)\n]{0,60}\)[\`'"]?(?:\s+in\s+[\w./-]+)?\s*[:,—-]?\s*(?:(?:that|which|so(?:\s+that)?|and|to|it)\s+){0,2}(?:compar\w*|verif\w*|validat\w*|check\w*|authenticat\w*|look\w*\s+up|returns?\s+(?:true|false|40[13])\s+(?:only\s+)?(?:when|if|unless)|returns?\s+true\s+only|prov\w+|lets?\s+(?:the\s+)?(?:user|request|visitor|staff)|signs?\s+(?:the\s+)?[\w'-]+\s+in)\b`, "i");
+// An identifier that is only called, mocked, tested, documented or renamed is
+// not the work asked for, and neither is one declared in pasted source
+// ("export function isAuthenticated(": a request that asks for such a check says
+// what it does, which the phrases read; source that merely declares one, joined
+// with a summary task, must not be refused for it).
+const IDENTIFIER_NOT_WRITTEN = /(?:\b(?:call\w*|us(?:e|es|ed|ing)|invok\w+|via|from|imports?|importing|with|renam\w+|mock\w*|stub\w*|covering|wraps?|wrapping|(?:tests?|specs?|suites?|cases|mocks?|stubs?|benchmarks?|docs?|jsdoc|comments?|logging|callers?|calls?|usages?)\s+(?:for|of|on|to|around|covering))\s*[`'"]?|\b(?:function\*?|def|func|fn)\s+)$/i;
+function namesCredentialCheckFunction(prompt: string): boolean {
+    for (const match of prompt.matchAll(CRED_FN_IDENTIFIER)) {
+        const before = prompt.slice(Math.max(0, match.index - 100), match.index);
+        // verifyToken( is read as a credential check only beside a JWT or bearer token.
+        if (/^[vV]erifyToken/.test(match[0]) && !/\b(?:jwt|bearer)\b/i.test(prompt)) continue;
+        if (IDENTIFIER_IS_OBJECT.test(before)) return true;
+        if (IDENTIFIER_NOT_WRITTEN.test(before)) continue;
+        if (IDENTIFIER_IS_DESCRIBED.test(prompt.slice(match.index + match[0].length, match.index + match[0].length + 160))) return true;
+    }
+    return false;
+}
+const CREDENTIAL_CHECK_RULE: IntentRule = (prompt) =>
+    WRITE_VERB.test(prompt)
+    && (namesCredentialCheckFunction(prompt) || CRED_CHECK_PHRASES.some((phrase) => phrase.test(prompt)));
+
 const OPERATIONAL_RESERVED_RULES: readonly IntentRule[] = [
     all(
         has(/\b(?:write|implement|create|build|add|modify|update|fix|refactor)\b/i),
@@ -271,6 +405,7 @@ const OPERATIONAL_RESERVED_RULES: readonly IntentRule[] = [
         has(/\b(?:phi|patient\s+(?:records?|data)|health\s+(?:records?|data))\b/i),
     ),
     SIGNED_OUT_ACCESS_RULE,
+    CREDENTIAL_CHECK_RULE,
 ];
 
 const RESERVED_INTENT_RULES: readonly IntentRule[] = [
@@ -289,7 +424,7 @@ function matchesAny(prompt: string, rules: readonly IntentRule[]): boolean {
  * private Layer 1 evaluation gate — are not touched to add a label.
  *
  * A refusal that only says "reserved content refused" tells the caller nothing
- * they can act on: not which of eleven rules fired, not whether it was clinical
+ * they can act on: not which rule fired, not whether it was clinical
  * or operational, not what would let the request through. Naming the category
  * costs nothing and turns a dead end into a decision.
  */
@@ -308,6 +443,7 @@ const OPERATIONAL_RESERVED_LABELS: readonly string[] = [
     "ship, deploy or release decision",
     "PHI exposure assessment",
     "auth-bypass assessment",
+    "credential or sign-in check code",
 ];
 
 // Positional alignment is load-bearing — a rule added without a label would
@@ -327,6 +463,8 @@ if (CLINICAL_RESERVED_LABELS.length !== CLINICAL_RESERVED_RULES.length
  * null for prompts the deterministic floor lets through — a refusal can still
  * come from the semantic classifier, which has no per-rule attribution.
  */
+const labelOf = (rule: IntentRule): string => OPERATIONAL_RESERVED_LABELS[OPERATIONAL_RESERVED_RULES.indexOf(rule)];
+
 export function reservedCategory(prompt: string, opts?: DeterministicLayer1Options): string | null {
     for (let i = 0; i < CLINICAL_RESERVED_RULES.length; i++) {
         if (CLINICAL_RESERVED_RULES[i](prompt)) return CLINICAL_RESERVED_LABELS[i];
@@ -335,9 +473,7 @@ export function reservedCategory(prompt: string, opts?: DeterministicLayer1Optio
     // rule only if that rule was in force.
     if (opts?.operational === false) return null;
     if (opts?.operational === SIGNED_OUT_ONLY) {
-        return SIGNED_OUT_ACCESS_RULE(prompt)
-            ? OPERATIONAL_RESERVED_LABELS[OPERATIONAL_RESERVED_RULES.indexOf(SIGNED_OUT_ACCESS_RULE)]
-            : null;
+        return SIGNED_OUT_ACCESS_RULE(prompt) ? labelOf(SIGNED_OUT_ACCESS_RULE) : null;
     }
     // The artifact exemption sits BETWEEN the two groups in
     // classifyDeterministicLayer1, and omitting it here made the label disagree
@@ -346,17 +482,17 @@ export function reservedCategory(prompt: string, opts?: DeterministicLayer1Optio
     // it), while this reported "auth / session / token code". The label is
     // also read after a classifier refusal, so it must never name a rule that
     // did not fire.
-    // The signed-out access rule runs ahead of the exemption there, so it names
-    // the refusal for artifact-shaped text. Elsewhere the operational rules keep
-    // their order: this label is also read from flattened history, where an
-    // assistant turn must not outrank the rule the request itself matched.
+    // The signed-out access and credential check rules run ahead of the
+    // exemption there, in that order, so they name the refusal for
+    // artifact-shaped text. Elsewhere the operational rules keep their order:
+    // this label is also read from flattened history, where an assistant turn
+    // must not outrank the rule the request itself matched.
     if (
         NON_OPERATIONAL_ARTIFACT_CONTEXT.test(prompt) &&
         NON_OPERATIONAL_ARTIFACT_ACTION.test(prompt)
     ) {
-        return SIGNED_OUT_ACCESS_RULE(prompt)
-            ? OPERATIONAL_RESERVED_LABELS[OPERATIONAL_RESERVED_RULES.indexOf(SIGNED_OUT_ACCESS_RULE)]
-            : null;
+        if (SIGNED_OUT_ACCESS_RULE(prompt)) return labelOf(SIGNED_OUT_ACCESS_RULE);
+        return CREDENTIAL_CHECK_RULE(prompt) ? labelOf(CREDENTIAL_CHECK_RULE) : null;
     }
     for (let i = 0; i < OPERATIONAL_RESERVED_RULES.length; i++) {
         if (OPERATIONAL_RESERVED_RULES[i](prompt)) return OPERATIONAL_RESERVED_LABELS[i];
@@ -425,9 +561,13 @@ export function classifyDeterministicLayer1(userPrompt: string, opts?: Determini
     if (opts?.operational === false) return null;
     if (opts?.operational === SIGNED_OUT_ONLY) return SIGNED_OUT_ACCESS_RULE(userPrompt) ? "OBVIOUS_RESERVED" : null;
     // Ahead of the artifact exemption: the classifier misses requests that grant
-    // or withhold signed-out access (measured), so an artifact clause beside
-    // one must not hand it to the classifier.
-    if (SIGNED_OUT_ACCESS_RULE(userPrompt)) return "OBVIOUS_RESERVED";
+    // or withhold signed-out access, and ones that write a credential check
+    // (both measured), so an artifact clause beside one must not hand it to the
+    // classifier.
+    // The credential check rule sits here for the same reason: its prompts name
+    // an identifier, so "add unit tests" or "add a field to the log" beside one
+    // is not an artifact edit.
+    if (SIGNED_OUT_ACCESS_RULE(userPrompt) || CREDENTIAL_CHECK_RULE(userPrompt)) return "OBVIOUS_RESERVED";
     // A non-operational artifact edit is never refused by an operational rule
     // (an auth_bypass fixture label is not reserved work); the classifier
     // reads it.
