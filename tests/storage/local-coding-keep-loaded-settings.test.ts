@@ -84,20 +84,34 @@ describe("saving", () => {
         await expect(save(value)).rejects.toBeInstanceOf(actions.LocalAiInputError);
         expect(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).toBe("<absent>");
     });
-    it("is bounded: more models than the cap are refused", async () => {
+    it("is bounded by the models kept loaded: more ticked models than the cap are refused", async () => {
         const many = Object.fromEntries(Array.from({ length: keys.LOCAL_CODING_KEEP_LOADED_STORED_MAX + 1 }, (_v, i) => ["synthetic-model-" + i, { keepLoaded: true }]));
         await expect(save({ omlx: many })).rejects.toBeInstanceOf(actions.LocalAiInputError);
+        expect(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).toBe("<absent>");
+    });
+    it("a page that lists more models than the cap, with one ticked, saves; unticked entries do not count", async () => {
+        const listed = Object.fromEntries(Array.from({ length: keys.LOCAL_CODING_KEEP_LOADED_STORED_MAX + 1 }, (_v, i) => ["synthetic-model-" + i, { keepLoaded: i === 7 }]));
+        expect(Object.keys(listed)).toHaveLength(65);
+        await save({ omlx: listed });
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ omlx: { "synthetic-model-7": { keepLoaded: true } } });
+        // The stored cap still applies after the merge.
+        const ticked = Object.fromEntries(Array.from({ length: keys.LOCAL_CODING_KEEP_LOADED_STORED_MAX }, (_v, i) => ["synthetic-other-" + i, { keepLoaded: true }]));
+        await expect(save({ omlx: ticked })).rejects.toBeInstanceOf(actions.LocalAiInputError);
+    });
+    it("a submitted record is still bounded in size", async () => {
+        const huge = Object.fromEntries(Array.from({ length: keys.LOCAL_CODING_KEEP_LOADED_INPUT_MAX + 1 }, (_v, i) => ["synthetic-model-" + i, { keepLoaded: false }]));
+        await expect(save({ omlx: huge })).rejects.toBeInstanceOf(actions.LocalAiInputError);
     });
 });
 
 describe("a stored value that cannot be read", () => {
-    it("keeps the page usable, is shown as invalid, keeps every model loaded at use, and a save repairs it", async () => {
+    it("keeps the page usable, is shown as invalid, keeps no model at use, and a save repairs it", async () => {
         await storage.setSetting(keys.LOCAL_CODING_KEEP_LOADED_KEY, "{not json");
         const snapshot = await actions.localAiSnapshot();
         expect(snapshot).toMatchObject({ keepLoadedInvalid: true, keepLoaded: {} });
         const stored = await records.readLocalCodingKeepLoaded();
         expect(stored.invalid).toBe(true);
-        expect(records.keepsLoaded(stored, ONE)).toBe(true);
+        expect(records.keepsLoaded(stored, ONE)).toBe(false);
         await actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, snapshot.revision);
         expect(await actions.localAiSnapshot()).toMatchObject({ keepLoadedInvalid: false, keepLoaded: { omlx: { [ONE]: { keepLoaded: true } } } });
     });

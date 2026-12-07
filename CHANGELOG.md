@@ -4,21 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
-- oMLX models are now unloaded after a request they served, under the device lease the
-  request still holds. This applies to every role: the saved coder or reviewer, a
-  fallback model, and the safety model's read. The server's idle-only unload route
-  is used (never the manual unload that can abort work), once per distinct model, within a
-  6 second window of its own; a busy answer is retried every 100 ms for up to 1.5 seconds (the spacing and limit reclaim uses) before the model is left loaded. A model the server reports as pinned, a model that is
-  busy, a missing route or a timeout leaves the model loaded; none of these changes
-  the request's result, and a fallback that started and failed is unloaded too. A
-  new per-model setting, "Keep loaded" (settings key `local_coding_keep_loaded_v1`, dashboard
-  Settings, Local AI, Models), keeps a model in memory instead; its default is off.
-  The result reports `unloaded_after`, `unload_reason` (`kept`, `pinned`, `busy`,
-  `route_missing`, `timeout` and the pool's other answers) and `unload_outcomes`, the
-  header shows `unloaded_after=`, and the metrics ledger has an `unload_outcomes`
-  column. Host-approved tasks bind the setting like the fallback and tuning records.
-  A saved model that was left loaded between requests before is now unloaded after
-  each one unless it is pinned or kept loaded. See `docs/omlx.md`.
+- oMLX models are now unloaded after a request that started their generation, whatever
+  their role: the saved coder or reviewer, a fallback model, and the safety model's
+  read. The answer is returned first; the unloads (and the release of the device) finish
+  in the background, still under the device lease, so no other local job starts mid-unload.
+  The server's idle-only unload route is used (never the manual unload that can abort
+  work), once per distinct model, the model that answered first, each within its own
+  budget inside a 6 second cap; a busy answer is retried every 100 ms for up to 1.5
+  seconds (the spacing and limit reclaim uses). A model the server never admitted, a
+  server-pinned model, a busy model, a missing route or a timeout leaves the model
+  alone; none changes the request's result, and a fallback that started and failed is
+  unloaded too. A new per-model setting, "Keep loaded" (settings key
+  `local_coding_keep_loaded_v1`, dashboard Settings, Local AI, Models), keeps a model in
+  memory instead; its default is off, and a record that cannot be read keeps nothing.
+  The result reports `unload` (`pending` or `done`), and, when waited for,
+  `unloaded_after`, `unload_reason` (`kept`, `pinned`, `busy`, `route_missing`,
+  `timeout`, `unlisted_alias`, `keep_loaded_unreadable` and the pool's other answers)
+  and `unload_outcomes`; the header shows `unload=pending` or `unloaded_after=`, and
+  the metrics ledger has `unload_outcomes` and `unload_ms` columns. A serve-mode failure
+  keeps its message and ends with an `[unload: ...]` note. A memory query unloads the
+  safety model once, after its last step. A saved model that was left loaded between
+  requests before is now unloaded after each one unless it is pinned or kept loaded. See
+  `docs/omlx.md`.
 - Explicit oMLX now says why its safety classifier could not answer. A refusal that
   used to read `omlx_classifier_error` carries one of these reasons instead (the
   outcome is the same refusal; only its reason is specific, and the raw provider

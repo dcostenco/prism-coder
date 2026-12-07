@@ -371,35 +371,51 @@ list and never refits attached project memory for a fallback.
 
 ### Unload after a request, or keep loaded
 
-After a request, Prism asks the server to unload every model that request served,
-whatever its role: the saved coder or reviewer, a fallback, or the safety model that
-read the request. The request's device lease is still held, the unload goes through
-the server's idle-only route (`POST /v1/models/{id}/unload-idle`, never the manual
-unload that can abort running work), a model is asked once however many roles it
-served in, and all the unloads share one 6 second window of their own.
+After a request, Prism asks the server to unload every model whose generation that
+request started, whatever its role: the saved coder or reviewer, a fallback, or the
+safety model that read the request. A model the server never admitted is not asked.
+The unload goes through the server's idle-only route
+(`POST /v1/models/{id}/unload-idle`, never the manual unload that can abort running
+work). A model is asked once however many roles it served in, the model that
+answered first and the safety model last, each within a budget of its own (4.5
+seconds) inside one 6 second cap. A busy answer is retried every 100 ms for up to 1.5
+seconds (the spacing and limit reclaim uses), and only a busy answer is retried.
+
+The answer is returned first. The unloads and the release of the device then finish in
+the background, still holding the device lease, so no other local job starts in the
+middle of an unload and the unload still follows use at once. A caller that cancels
+does not cancel the unload, and the unload time is not part of `latency_ms`. The
+result carries `unload: "pending"` (and the header `unload=pending`); the outcome goes
+on the request's metrics row (`unload_outcomes`, with `unload_ms`, keyed by a request
+id) and into the log.
 
 Each model has one setting, **Keep loaded** (Settings, Local AI, Models). Off is the
-default: the model is unloaded after each request it served. On leaves it loaded.
-The record is the setting `local_coding_keep_loaded_v1`:
+default: the model is unloaded after each request it served. On leaves it loaded. The
+record is the setting `local_coding_keep_loaded_v1`:
 `{"omlx": {"<model id>": {"keepLoaded": true}}}`. A save names the models it changes and
-merges onto the stored record (`false` returns a model to the default); a record that
-cannot be read keeps every model loaded until it is saved again.
+merges onto the stored record (`false` returns a model to the default); only the models
+kept loaded count against the stored cap of 64, so a page that lists every model the
+server has can save with a few ticked. A record that cannot be read enables nothing:
+models are unloaded and each outcome says `keep_loaded_unreadable`. The setting applies
+to the server's canonical model id: a model the server only advertises under an alias
+is reported `unlisted_alias` and left alone.
 
 An unload never changes the request. A model is left loaded, and the reason reported,
-when the server reports it pinned (`pinned`), when it is still in use after a short retry (`busy`; the server can answer busy just after a request ends, so the route is retried every 100 ms for up to 1.5 seconds, the same spacing and limit reclaim uses, and only on busy), when the
-server has no idle-unload route (`route_missing`), when the window ran out (`timeout`),
-when it is not resident or not listed under that ID, or when the setting keeps it
-(`kept`). A fallback that started and then failed is unloaded as well, and its failure
-stays the result. Nothing is unloaded for a model whose generation never started.
+when the server reports it pinned (`pinned`, which no setting overrides), when it is
+still in use after the retry (`busy`), when the server has no idle-unload route
+(`route_missing`), when its budget ran out (`timeout`), when it is not resident, still
+loading, or listed only as an alias, or when the setting keeps it (`kept`). A fallback
+that started and then failed is unloaded as well, and its failure stays the result.
 
-The result carries `unloaded_after` and `unload_reason` for the model that answered,
-and `unload_outcomes` (`model`, `unloaded`, `reason`) for every model served. The
-header shows `unloaded_after=true` or `unloaded_after=false:<reason>`, and the metrics
-ledger has an `unload_outcomes` column. A serve-mode failure carries the same fields
-on the thrown error. Host-approved tasks bind the record like the fallback and tuning
-records: changing it between preparation and execution refuses with
-`host_task_binding_changed`. The standalone safety read used by memory queries applies
-the same setting.
+Callers and tests that need the outcome can wait for it (`awaitUnload`); the result then
+carries `unload: "done"`, `unloaded_after` and `unload_reason` for the model that
+answered, and `unload_outcomes` (`model`, `unloaded`, `reason`) for every model served.
+A serve-mode failure keeps its message and ends with a short `[unload: ...]` note
+(`pending`, `unloaded`, or the reason), and gets a metrics row of its own with the
+outcome. A memory query (a boundary read, then possibly an inference) unloads the safety
+model once, after its last step. The keep-loaded record is not part of a host-approved
+task's approval binding: it cannot change what the task outputs, and it is read when the
+unload happens.
 
 ### Tuning
 

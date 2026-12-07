@@ -7,7 +7,7 @@ import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
 
 // The safety classifier is the installer catalogue choice that the test setup saves.
 const OMLX_LAYER1_MODEL = OMLX_CLASSIFIER_CATALOGUE[0].id;
-import { createOmlxTarget, type LocalGeneration, type OmlxRequest, type OmlxRuntime } from "../../src/utils/omlxProvider.js";
+import { OmlxError, createOmlxTarget, type LocalGeneration, type OmlxRequest, type OmlxRuntime } from "../../src/utils/omlxProvider.js";
 import { historyTurnWindows } from "../../src/tools/prismInferHandler.js";
 
 const OLLAMA = "http://127.0.0.1:11434";
@@ -72,6 +72,26 @@ describe("standalone oMLX boundary ownership", () => {
             expect(unloadIdle).not.toHaveBeenCalled();
             expect(f.release).toHaveBeenCalledTimes(1);
         } finally { await storage.setSetting(LOCAL_CODING_KEEP_LOADED_KEY, ""); }
+    });
+    it.each([
+        ["a result the provider proved never started", (f: ReturnType<typeof runtime>) => vi.mocked(f.provider.generate).mockResolvedValue({ ok: false, reason: "omlx_not_admitted", generationStarted: false })],
+        ["an admission refusal thrown by the provider", (f: ReturnType<typeof runtime>) => vi.mocked(f.provider.generate).mockRejectedValue(new OmlxError("omlx_not_admitted"))],
+    ])("a safety model that was never admitted is not unloaded: %s", async (_name, arrange) => {
+        const f = runtime();
+        const unloadIdle = vi.fn(async () => ({ unloaded: true }));
+        (f.provider as { unloadIdle?: typeof unloadIdle }).unloadIdle = unloadIdle;
+        arrange(f);
+        expect(await classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3)).toBe("ERROR");
+        expect(unloadIdle).not.toHaveBeenCalled();
+        expect(f.release).toHaveBeenCalledTimes(1);
+    });
+    it("a safety read that failed after starting still counts as served", async () => {
+        const f = runtime();
+        const unloadIdle = vi.fn(async () => ({ unloaded: true }));
+        (f.provider as { unloadIdle?: typeof unloadIdle }).unloadIdle = unloadIdle;
+        vi.mocked(f.provider.generate).mockResolvedValue({ ok: false, reason: "omlx_failed", generationStarted: true });
+        await classifyOmlxBoundary(PROMPT, f.provider, () => 30 * 1024 ** 3);
+        expect(unloadIdle).toHaveBeenCalledTimes(1);
     });
     it("an unload that fails never changes the verdict", async () => {
         const f = runtime();

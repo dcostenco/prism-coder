@@ -23,14 +23,14 @@
 import { ownedOmlxGenerate, recoverOwnedOmlx, validateOmlxRequestEnvelope } from "../utils/omlxOwned.js";
 import { approvedHostTask, consumeHostExecution, HostAuthorizationError, hostTaskResponse, hostTasksRequired, prepareHostTask, snapshotHostTask } from "../utils/hostTasks.js";
 import { validateOmlxImageInput } from "../utils/omlxImages.js";
-import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, unloadAfterUse, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
-import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options } from "../utils/omlxLayer1.js";
+import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, omlxGenerationStarted, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
+import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options, unloadServedOmlxModels } from "../utils/omlxLayer1.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, OMLX_CLASSIFIER_RESIDUAL, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
-import { fallbackCandidates, keepsLoaded, readLocalCodingFallbacks, readLocalCodingKeepLoaded, readLocalCodingTuning, type StoredLocalCodingFallbacks,
+import { fallbackCandidates, readLocalCodingFallbacks, readLocalCodingTuning, type StoredLocalCodingFallbacks,
     type StoredLocalCodingKeepLoaded, type StoredLocalCodingTuning } from "../utils/localCodingFallbacks.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, effectiveReserveBytes, type LocalCodingTuning } from "../utils/localCodingTuning.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { pickLocalModel, fmtGb, MODEL_TIERS, resolveOllamaName } from "../utils/modelPicker.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
@@ -72,7 +72,7 @@ import { getSecondReadPolicy, getAnswerCheckPolicy, getClassifierInputPolicy } f
 import { pseudonymizeForCheck } from "../utils/pseudonymize.js";
 import { answerGroundingBytes, answerGroundingContent, parseGroundingVerdict, arithmeticSlips, arithmeticCorrection, ANSWER_GROUNDING_OUTPUT_TOKENS, ANSWER_GROUNDING_THINK, ANSWER_GROUNDING_THINK_TOKENS, ANSWER_GROUNDING_TIMEOUT_MS, ANSWER_GROUNDING_RETRY_TIMEOUT_MS, ANSWER_GROUNDING_FOLLOW_UP_TOKENS, type AnswerGroundingVerdict, type AnswerCheckPolicy } from "../utils/answerGrounding.js";
 import { recordInference, recordThinkOnlyRetry, formatInferenceMetrics, estimateTokens } from "../utils/inferenceMetrics.js";
-import { appendInferMetric } from "../storage/inferMetricsLedger.js";
+import { appendInferMetric, recordInferUnload } from "../storage/inferMetricsLedger.js";
 import { getLocalStorage, getStorage } from "../storage/index.js";
 import { getSetting } from "../storage/configStorage.js";
 import { localCodingPreference, resolveLocalCodingBackend, type LocalCodingPreference } from "../utils/localCodingPreference.js";
@@ -664,6 +664,7 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
                 required: ["model", "reason"], additionalProperties: false,
             },
         },
+        unload: { type: "string", enum: ["pending", "done"] },
         unloaded_after: { type: "boolean" },
         unload_reason: { type: "string" },
         unload_outcomes: {
@@ -2349,6 +2350,7 @@ export interface PrismInferResult {
     fallback_attempts?: Array<{ model: string; reason: string }>;
     /** Whether the model that served this oMLX request was unloaded after it, under the request's device lease.
      *  Absent when nothing was considered (the runtime cannot unload, or no generation started). */
+    unload?: "pending" | "done";
     unloaded_after?: boolean;
     /** Why that model was not unloaded: `kept` (its keep-loaded setting), `pinned`, `busy`, `route_missing`,
      *  `timeout`, or another pool or server answer. Absent when it was unloaded. */
@@ -2442,6 +2444,9 @@ export interface InferDeps {
     localCodingTuning?: () => Promise<StoredLocalCodingTuning>;
     /** The record of models that stay loaded after a request they served; read once, after the request. */
     localCodingKeepLoaded?: () => Promise<StoredLocalCodingKeepLoaded>;
+    /** Wait for the unloads after an oMLX request and put their outcome on the result, instead of returning the answer
+     *  first and finishing them in the background. For tests and callers that need the outcome. */
+    awaitUnload?: boolean;
     omlxClassifierModel?: () => Promise<string>;
     /** Internal: the tuning and notes resolved for this request's oMLX walk. */
     omlxPlan?: { tuning: LocalCodingTuning; notes?: ReadonlyArray<{ tier: string; reason: string }> };
@@ -2885,6 +2890,8 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
         if (!validOmlxTimeout(args.timeout_ms)) throw new Error("prism_infer: invalid bounded oMLX generation parameters");
         executionDeadline = imageSelection?.backend === "omlx" ? imageDeadline : started + (args.timeout_ms ?? 300_000);
     }
+    // What an oMLX request still has to do under its lease after its answer is out (see ownedAction's finally).
+    const held: { cleanup?: Promise<unknown> } = {};
     const ownedAction = async () => {
         requireBudget();
         const guardOllamaRequests = !usesOmlx && (localOnly || localDeadline !== undefined || (deps.requireConfirmedLocalExhaustion && !!context?.signal));
@@ -2939,11 +2946,14 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                 return reclaim;
             } } : {}), generate: async (target: OmlxTarget, request: Parameters<OmlxRuntime["generate"]>[1], signal: AbortSignal) => {
                 requireBudget();
-                if (!served.has(target.model)) served.set(target.model, target);
                 const deadlineMs = Math.min(request.deadlineMs ?? Infinity, executionDeadline!);
+                // A model counts as served only once its generation started (it answered, failed after starting, or
+                // threw after starting). One the provider proved never started (not admitted) is never unloaded.
+                const markServed = () => { if (!served.has(target.model)) served.set(target.model, target); };
                 const generation = withCallerSignal(signal, context, active => runtime.generate(target, {
                     ...request, timeoutMs: Math.min(request.timeoutMs, deadlineMs - Date.now()), deadlineMs,
-                }, active));
+                }, active)).then(outcome => { if (omlxGenerationStarted(outcome)) markServed(); return outcome; },
+                    error => { if (omlxGenerationStarted(error)) markServed(); throw error; });
                 generations.add(generation.catch(() => undefined));
                 const result = await generation;
                 // A terminal operation can still contain a token-limited answer.
@@ -3054,21 +3064,44 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                 const pending = [...generations]; generations.clear();
                 await Promise.all(pending);
             }
-            // Under the lease the request still holds, and before it is released: unload what this request
-            // served unless its setting keeps it loaded. Reported on the result (or the error); never changes either.
-            if (runtime && served.size) {
-                const reports = await unloadServedModels(runtime, served.values(), deps.localCodingKeepLoaded);
-                if (reports.length) {
-                    if (produced) Object.assign(produced, unloadFields(reports, trail.classifierModel));
-                    else if (failure instanceof Error) Object.assign(failure, unloadFields(reports, trail.classifierModel));
+            // Under the lease the request still holds: unload what this request served unless its setting keeps it
+            // loaded, then release the device. When nothing was served the release is all there is. Otherwise the
+            // answer goes out first and this finishes in the background, still holding the lease (so no other local
+            // job starts mid-unload), unless a caller or test asked to wait for the outcome.
+            const unloadsToDo = !!runtime?.unloadIdle && served.size > 0;
+            const finishing = (async (): Promise<UnloadSettlement> => {
+                const began = Date.now();
+                let reports: OmlxUnloadReport[] = [];
+                try { if (unloadsToDo) reports = await unloadServedOmlxModels(runtime!, orderServed(served, trail.classifierModel), deps.localCodingKeepLoaded); }
+                catch (error) { debugLog(`[prism_infer] unload after use failed: ${error instanceof Error ? error.message : error}`); }
+                try { await releaseDevice?.(); }
+                catch (error) { debugLog(`[prism_infer] device release failed: ${error instanceof Error ? error.message : error}`); }
+                return { reports, unloadMs: Date.now() - began, classifier: trail.classifierModel };
+            })();
+            if (!unloadsToDo || deps.awaitUnload) {
+                const settled = await finishing;
+                if (settled.reports.length) {
+                    if (produced) Object.assign(produced, unloadFields(settled), { unload: "done" as const });
+                    else if (failure instanceof Error) { Object.assign(failure, unloadFields(settled)); noteUnload(failure, settled); }
                 }
+            } else {
+                held.cleanup = finishing;
+                if (produced) { produced.unload = "pending"; unloadSettlements.set(produced, finishing); }
+                else if (failure instanceof Error) { noteUnload(failure, undefined); unloadSettlements.set(failure, finishing); }
             }
-            await releaseDevice?.();
         }
     };
     try {
-        return await withInferenceResourceLease(usesOmlx, () => !usesOmlx
-            ? withOllamaResourceLease(ownedAction) : ownedAction(), executionDeadline, context?.signal);
+        if (!usesOmlx) return await withInferenceResourceLease(false, () => withOllamaResourceLease(ownedAction), executionDeadline, context?.signal);
+        // The answer is returned as soon as the request has it; the lease is held until the unloads and the release
+        // that follow it are done.
+        let answered!: (value: PrismInferResult) => void, failed!: (error: unknown) => void;
+        const early = new Promise<PrismInferResult>((resolve, reject) => { answered = resolve; failed = reject; });
+        void withInferenceResourceLease(true, async () => {
+            try { answered(await ownedAction()); } catch (error) { failed(error); }
+            await held.cleanup?.catch(() => undefined);
+        }, executionDeadline, context?.signal).catch(failed);
+        return await early;
     } catch (error) {
         requireActive(context);
         if (error instanceof OmlxError && error.reason === "omlx_task_deadline_exceeded") {
@@ -3084,21 +3117,34 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     }
 }
 
-/** Apply every served model's keep-loaded setting after a request. A setting that cannot be read keeps every model. */
-async function unloadServedModels(runtime: OmlxRuntime, served: Iterable<OmlxTarget>,
-    read: InferDeps["localCodingKeepLoaded"]): Promise<OmlxUnloadReport[]> {
-    let stored: StoredLocalCodingKeepLoaded;
-    try { stored = await (read ?? readLocalCodingKeepLoaded)(); }
-    catch { stored = { keepLoaded: {}, raw: "", invalid: true }; }
-    return unloadAfterUse(runtime, served, model => keepsLoaded(stored, model));
+/** What the unloads after one request came to, once they are done. */
+export interface UnloadSettlement { reports: OmlxUnloadReport[]; unloadMs: number; classifier: string | undefined }
+const unloadSettlements = new WeakMap<object, Promise<UnloadSettlement>>();
+/** The unloads still running after a result was returned (or an error thrown), when there are any. For the
+ *  caller's own bookkeeping (the ledger); never part of the answer. */
+export const unloadSettlementOf = (value: unknown): Promise<UnloadSettlement> | undefined =>
+    typeof value === "object" && value !== null ? unloadSettlements.get(value) : undefined;
+
+/** The order the served models are unloaded in: the model that answered first, then any other, the safety model last. */
+function orderServed(served: ReadonlyMap<string, OmlxTarget>, classifier: string | undefined): OmlxTarget[] {
+    const all = [...served.values()], others = all.filter(target => target.model !== classifier);
+    const answering = others[others.length - 1];
+    return [...(answering ? [answering] : []), ...others.slice(0, -1), ...all.filter(target => target.model === classifier)];
 }
 /** The result fields of one request's unloads. The flat pair names the model that answered (the last one served that
  *  is not the safety model, or the safety model when it is the only one). */
-function unloadFields(reports: readonly OmlxUnloadReport[], classifierModel: string | undefined):
-    Pick<PrismInferResult, "unloaded_after" | "unload_reason" | "unload_outcomes"> {
-    const answering = [...reports].reverse().find(report => report.model !== classifierModel) ?? reports[reports.length - 1];
-    return { unloaded_after: answering.unloaded, ...(answering.reason ? { unload_reason: answering.reason } : {}),
-        unload_outcomes: reports.map(({ model, unloaded, reason }) => ({ model, unloaded, ...(reason ? { reason } : {}) })) };
+function unloadFields(settled: UnloadSettlement): Pick<PrismInferResult, "unloaded_after" | "unload_reason" | "unload_outcomes"> {
+    const { reports, classifier } = settled;
+    const answering = [...reports].reverse().find(report => report.model !== classifier) ?? reports[reports.length - 1];
+    const reason = answering.reason ?? (answering.setting === "unreadable" ? "keep_loaded_unreadable" : undefined);
+    return { unloaded_after: answering.unloaded, ...(reason ? { unload_reason: reason } : {}),
+        unload_outcomes: reports.map(({ model, unloaded, reason: why, setting }) => ({ model, unloaded,
+            ...(why ? { reason: why } : setting ? { reason: "keep_loaded_unreadable" } : {}) })) };
+}
+/** A thrown failure keeps its message; a short note says what became of the unload. */
+function noteUnload(error: Error, settled: UnloadSettlement | undefined): void {
+    const answering = settled && unloadFields(settled);
+    error.message += ` [unload: ${!answering ? "pending" : answering.unloaded_after ? "unloaded" : answering.unload_reason ?? "left loaded"}]`;
 }
 
 async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, image?: { model: string; deadline: number }, cloudOnly = false,
@@ -5372,6 +5418,7 @@ export function inferResponseHeader(
         (result.clinical_sections ? ` ${formatClinicalSections(result.clinical_sections)}` : "") +
         (result.quality_gate_failed ? ` quality_gate_failed=true` : "") +
         (result.fallback_from ? ` fallback_from=${result.fallback_from.model}:${result.fallback_from.reason}` : "") +
+        (result.unload === "pending" ? " unload=pending" : "") +
         (result.unloaded_after !== undefined ? ` unloaded_after=${result.unloaded_after}${result.unload_reason ? `:${result.unload_reason}` : ""}` : "") +
         (result.gate_outcome && result.gate_outcome.status !== "success"
             ? ` gate=${result.gate_outcome.status}${result.gate_outcome.reason ? `:${result.gate_outcome.reason}` : ""}`
@@ -5390,7 +5437,7 @@ export function inferResponseHeader(
 }
 
 const STRUCTURED_INFER_FIELDS = [
-    "selection", "host_handoff", "fallback_from", "fallback_attempts", "unloaded_after", "unload_reason", "unload_outcomes",
+    "selection", "host_handoff", "fallback_from", "fallback_attempts", "unload", "unloaded_after", "unload_reason", "unload_outcomes",
     "output", "backend", "model_picked", "ram_free_mb", "latency_ms", "used_cloud",
     "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer", "refusal", "context_budget",
     "prompt_tokens", "completion_tokens", "quality_gate_failed", "entitlements_source", "output_origin",
@@ -5423,6 +5470,18 @@ export function inferStructuredResult(result: PrismInferResult): Record<string, 
     return structured;
 }
 
+/** Put what the unloads after a request came to on its ledger row, and in the log. Never throws. */
+async function recordUnload(requestId: string, settling: Promise<UnloadSettlement>,
+    fallbackRow?: Parameters<typeof recordInferUnload>[3]): Promise<void> {
+    try {
+        const { reports, unloadMs } = await settling;
+        if (!reports.length) return;
+        const outcomes = reports.map(({ model, unloaded, reason, setting }) => ({ model, unloaded, ...(reason ? { reason } : setting ? { reason: "keep_loaded_unreadable" } : {}) }));
+        debugLog(`[prism_infer] unload after use (${unloadMs}ms): ${outcomes.map(o => `${o.model}=${o.unloaded ? "unloaded" : o.reason ?? "left"}`).join(" ")}`);
+        recordInferUnload(requestId, JSON.stringify(outcomes), unloadMs, fallbackRow ? { ...fallbackRow, model: reports[reports.length - 1].model } : undefined);
+    } catch { /* best effort */ }
+}
+
 export async function prismInferHandler(args: unknown, deps?: InferDeps, context?: InferExecutionContext): Promise<{
     content: Array<{ type: "text"; text: string }>;
     structuredContent?: Record<string, unknown>;
@@ -5449,6 +5508,8 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
     const _driftGeneration = typeof args.conversation_id === "string"
         ? getDriftGeneration(args.conversation_id)
         : undefined;
+    // Identifies this request's ledger row, so the unloads that finish after its answer can be recorded on it.
+    const requestId = randomUUID();
     try {
         requireActive(context);
         const required = hostTasksRequired();
@@ -5521,7 +5582,10 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
         // mode lives on args, not the result — pass it explicitly or the
         // ledger's mode column is silently NULL forever.
         if (result.backend !== "host_handoff_required")
-            recordInference({ ...result, prompt_text: inferenceText(request), mode: prepared.args.mode ?? "route" });
+            recordInference({ ...result, request_id: requestId, prompt_text: inferenceText(request), mode: prepared.args.mode ?? "route" });
+        // The unloads after the answer finish later: their outcome goes on the request's row, and into the log.
+        const settling = unloadSettlementOf(result);
+        if (settling) void recordUnload(requestId, settling);
 
         // Best-effort session telemetry — records that inference ran for this
         // conversation. Never affects routing or safety decisions.
@@ -5567,6 +5631,10 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
             structuredContent: inferStructuredResult(result),
         };
     } catch (err) {
+        // A failure after generation started was thrown: its unloads are recorded on a row of their own.
+        const settling = unloadSettlementOf(err);
+        if (settling) void recordUnload(requestId, settling, { backend: "omlx", model: null, used_cloud: false, gate_outcome: "failed",
+            refusal_reason: "thrown", latency_ms: Date.now() - started });
         const msg = err instanceof Error ? err.message : String(err);
         return {
             content: [{ type: "text", text: msg }],

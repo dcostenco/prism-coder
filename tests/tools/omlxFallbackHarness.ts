@@ -43,6 +43,8 @@ export interface WalkOptions {
     storedTuning?: boolean;
     /** Give the runtime an idle-unload capability. It answers `{ unloaded: true }` unless `unload()` scripts otherwise. */
     unloadable?: boolean;
+    /** Return the answer first and finish the unloads in the background (the production default). Otherwise a walk waits for them. */
+    backgroundUnload?: boolean;
     /** Models whose keep-loaded setting is on; every other model is unloaded after a request it served. */
     keepLoaded?: string[];
 }
@@ -91,7 +93,7 @@ export async function walk(options: WalkOptions = {}) {
     } as unknown as OmlxRuntime & { detect: ReturnType<typeof vi.fn>; acquire: ReturnType<typeof vi.fn>; recover: ReturnType<typeof vi.fn>;
         listLoaded: ReturnType<typeof vi.fn>; reclaim: ReturnType<typeof vi.fn>; generate: ReturnType<typeof vi.fn>; unloadIdle: ReturnType<typeof vi.fn> };
     const deps: InferDeps = {
-        omlx, entitlements: ENT, freemem: () => state.free,
+        omlx, entitlements: ENT, ...(options.backgroundUnload ? {} : { awaitUnload: true }), freemem: () => state.free,
         listTags: vi.fn(async () => new Set<string>()), listLoaded: vi.fn(async () => new Set<string>()), ollamaUrl: "http://127.0.0.1:11434",
         callLayer1: vi.fn(async () => { events.push("classify"); return options.verdict ?? "OBVIOUS_NOT_RESERVED"; }) as unknown as InferDeps["callLayer1"],
         callLocal: vi.fn(async () => ({ ok: true as const, text: OUTPUT, doneReason: "stop" })),

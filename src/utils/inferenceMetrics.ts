@@ -207,6 +207,8 @@ export function recordInference(result: {
     fallback_from?: { model: string; reason: string };
     /** The oMLX models the request served and what became of each after it. */
     unload_outcomes?: Array<{ model: string; unloaded: boolean; reason?: string }>;
+    /** Identifies the request's row, so the unloads that finish after it can be recorded on it. */
+    request_id?: string;
 }): void {
     if (result.backend === "safety_gate") return;
 
@@ -236,6 +238,7 @@ export function recordInference(result: {
         refusal_layer: result.refusal_layer,
         layer1_second_read: result.layer1_second_read,
         fallback_from: result.fallback_from ? JSON.stringify({ model: result.fallback_from.model, reason: result.fallback_from.reason }) : undefined,
+        source_event_id: result.request_id,
         unload_outcomes: result.unload_outcomes?.length ? JSON.stringify(result.unload_outcomes) : undefined,
     });
 

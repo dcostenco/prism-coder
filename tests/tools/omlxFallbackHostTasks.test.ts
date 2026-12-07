@@ -97,15 +97,21 @@ describe("host-approved tasks", () => {
                 { model: FALLBACK_TWO, reason: "omlx_ctx_insufficient" }] });
         expect(f.generated).toEqual([]);
     });
-    it.each(["fallback list", "tuning", "keep loaded", "classifier"])("changing the %s between prepare and execute refuses with host_task_binding_changed", async which => {
+    it.each(["fallback list", "tuning", "classifier"])("changing the %s between prepare and execute refuses with host_task_binding_changed", async which => {
         const f = await fixture();
         const packet = await f.prepare();
         if (which === "fallback list") await f.storage.setSetting(f.keys.LOCAL_CODING_FALLBACKS_KEY, JSON.stringify({ omlx: { coder: [FALLBACK_TWO] } }));
         else if (which === "tuning") await f.storage.setSetting(f.keys.LOCAL_CODING_TUNING_KEY, JSON.stringify({ primaryRetryWaitMs: 1 }));
-        else if (which === "keep loaded") await f.storage.setSetting(f.keys.LOCAL_CODING_KEEP_LOADED_KEY, JSON.stringify({ omlx: { [PRIMARY]: { keepLoaded: true } } }));
         else await f.storage.setSetting(f.keys.OMLX_CLASSIFIER_MODEL_KEY, "");
         await expect(f.execute(packet)).rejects.toThrow("host_task_binding_changed");
         expect(f.generated).toEqual([]);
+    });
+    it("the keep-loaded record is not part of the approval binding: it cannot change the output, and is read fresh when used", async () => {
+        const f = await fixture();
+        const packet = await f.prepare();
+        await f.storage.setSetting(f.keys.LOCAL_CODING_KEEP_LOADED_KEY, JSON.stringify({ omlx: { [FALLBACK_ONE]: { keepLoaded: true } } }));
+        const result = await f.execute(packet);
+        expect(result.structuredContent).toMatchObject({ backend: "omlx", model_picked: FALLBACK_ONE });
     });
     it("a tool caller cannot supply the list, in a request or in an approved execution", async () => {
         const f = await fixture();

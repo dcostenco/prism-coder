@@ -27,7 +27,7 @@ import {
 } from "../utils/layer1.js";
 import { debugLog } from "../utils/logger.js";
 import { localCodingPreference } from "../utils/localCodingPreference.js";
-import { classifyOmlxBoundary } from "../utils/omlxLayer1.js";
+import { classifyOmlxBoundary, withDeferredOmlxUnloads } from "../utils/omlxLayer1.js";
 import { getAvailableMemoryBytes } from "../utils/availableMemory.js";
 import { resolveOllamaName } from "../utils/modelPicker.js";
 import { parseNLQuery } from "../utils/nlQuery.js";
@@ -127,6 +127,8 @@ export interface QueryMemoryNaturalDeps {
     infer: (args: PrismInferArgs, context?: InferExecutionContext) => Promise<McpTextResult>;
     classifyBoundary: (question: string) => Promise<Layer1Verdict>;
     getEntitlements: () => Promise<PrismEntitlements>;
+    /** Wait for the unloads at the end of the request (tests); otherwise they finish in the background. */
+    awaitUnload?: boolean;
 }
 
 export function extractMemorySources(result: McpTextResult): QuerySource[] {
@@ -564,6 +566,15 @@ async function routeReservedOrUncertain(
 export async function queryMemoryNaturalHandler(
     args: unknown,
     deps: QueryMemoryNaturalDeps = DEFAULT_DEPS,
+): Promise<McpTextResult> {
+    // The boundary read and a later inference are one request: a model the read served is unloaded once, after the last
+    // step, not between the two steps and loaded again.
+    return withDeferredOmlxUnloads(() => queryMemoryNaturalRequest(args, deps), { wait: deps.awaitUnload === true });
+}
+
+async function queryMemoryNaturalRequest(
+    args: unknown,
+    deps: QueryMemoryNaturalDeps,
 ): Promise<McpTextResult> {
     if (!isQueryMemoryNaturalArgs(args)) {
         return resultEnvelope({

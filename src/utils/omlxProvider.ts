@@ -774,8 +774,19 @@ export async function reclaimIdleOmlxMemory(target: OmlxTarget, available: () =>
 
 /** The time the unloads after one request are given, from their own start (the request's time may be spent). */
 export const OMLX_UNLOAD_WINDOW_MS = 2 * PROBE_TIMEOUT_MS;
+/** The most one model's unload may take of that window, so a slow first one cannot starve the next. */
+export const OMLX_UNLOAD_MODEL_WINDOW_MS = PROBE_TIMEOUT_MS + OMLX_BUSY_RETRY_WINDOW_MS;
+/** Whether generation had started: it had unless the provider proved it did not (not admitted). Used to decide
+ * which models a request served, so one that was never admitted is never unloaded. */
+export function omlxGenerationStarted(outcome: LocalGeneration | unknown): boolean {
+    if (outcome instanceof OmlxError) return outcome.reason !== "omlx_not_admitted";
+    const result = outcome as Partial<LocalGeneration> | undefined;
+    if (!result || (result as { ok?: boolean }).ok === true) return true;
+    const failed = result as { generationStarted?: boolean; reason?: string };
+    return failed.generationStarted !== false && failed.reason !== "omlx_not_admitted";
+}
 /** Why a model was left loaded or could not be unloaded. `kept` is the setting; the rest are what the server or the pool said. */
-export type OmlxUnloadReason = "kept" | "pinned" | "busy" | "route_missing" | "timeout" | "loading" | "not_resident" | "unlisted"
+export type OmlxUnloadReason = "kept" | "pinned" | "busy" | "route_missing" | "timeout" | "loading" | "not_resident" | "unlisted_alias"
     | "unconfirmed" | "lease_required" | "auth_unavailable" | "failed";
 const UNLOAD_REASONS: Readonly<Record<string, OmlxUnloadReason>> = { omlx_idle_model_busy: "busy", omlx_idle_unload_unsupported: "route_missing",
     omlx_inspection_timeout: "timeout", timeout: "timeout", omlx_auth_failed: "failed" };
@@ -798,7 +809,8 @@ export async function unloadIdleOmlxModel(target: OmlxTarget, fetchImpl: typeof 
     try {
         const entry = validatedPoolEntries(await probe(`${target.url}/models/status`, "GET"), key)
             .find(candidate => candidate.id === target.model);
-        if (!entry) return { unloaded: false, reason: "unlisted" };
+        // An alias the server advertises is not the pool's canonical id: it is never unloaded by alias.
+        if (!entry) return { unloaded: false, reason: "unlisted_alias" };
         if (entry.pinned) return { unloaded: false, reason: "pinned" };
         if (entry.is_loading) return { unloaded: false, reason: "loading" };
         if (!entry.loaded) return { unloaded: false, reason: "not_resident" };
@@ -823,23 +835,35 @@ export async function unloadIdleOmlxModel(target: OmlxTarget, fetchImpl: typeof 
     }
 }
 
-/** One model's result of the unload after a request. */
-export interface OmlxUnloadReport extends OmlxUnloadOutcome { model: string }
-/** After a request, under the device lease it still holds: unload every model the request served, unless its
- * setting keeps it loaded. Sequential and bounded by one shared window; never throws, never changes the
- * request's result. A runtime without the unload capability reports nothing. */
+/** One model's result of the unload after a request. `setting: "unreadable"` marks a keep-loaded record that could not
+ * be read and was therefore treated as disabled for every model. */
+export interface OmlxUnloadReport extends OmlxUnloadOutcome { model: string; setting?: "unreadable" }
+export interface OmlxUnloadAfterUseOptions {
+    /** Every model's unload together; default OMLX_UNLOAD_WINDOW_MS. */
+    windowMs?: number;
+    /** One model's own budget inside it; default OMLX_UNLOAD_MODEL_WINDOW_MS. */
+    perModelMs?: number;
+    /** The keep-loaded record could not be read: no model is kept, and every report says so. */
+    settingUnreadable?: boolean;
+}
+/** After a request, under the device lease it still holds: unload every model the request served, in the order
+ * given, unless its setting keeps it loaded. Each model has a probe budget of its own inside one overall window, so a
+ * slow unload cannot starve the next. Never throws, never changes the request's result. A runtime without the unload
+ * capability reports nothing. */
 export async function unloadAfterUse(runtime: Pick<OmlxRuntime, "unloadIdle">, served: Iterable<OmlxTarget>,
-    keepsLoaded: (model: string) => boolean, windowMs: number = OMLX_UNLOAD_WINDOW_MS): Promise<OmlxUnloadReport[]> {
+    keepsLoaded: (model: string) => boolean, options: OmlxUnloadAfterUseOptions = {}): Promise<OmlxUnloadReport[]> {
     const unload = runtime.unloadIdle;
     if (!unload) return [];
-    const deadlineMs = Date.now() + windowMs, reports: OmlxUnloadReport[] = [];
+    const overall = Date.now() + (options.windowMs ?? OMLX_UNLOAD_WINDOW_MS), perModel = options.perModelMs ?? OMLX_UNLOAD_MODEL_WINDOW_MS;
+    const reports: OmlxUnloadReport[] = [];
+    const mark = options.settingUnreadable ? { setting: "unreadable" as const } : {};
     for (const target of served) {
         if (reports.some(report => report.model === target.model)) continue;
-        if (keepsLoaded(target.model)) { reports.push({ model: target.model, unloaded: false, reason: "kept" }); continue; }
+        if (!options.settingUnreadable && keepsLoaded(target.model)) { reports.push({ model: target.model, unloaded: false, reason: "kept" }); continue; }
         let outcome: OmlxUnloadOutcome;
-        try { outcome = await unload.call(runtime, target, deadlineMs); }
+        try { outcome = await unload.call(runtime, target, Math.min(overall, Date.now() + perModel)); }
         catch { outcome = { unloaded: false, reason: "failed" }; }
-        reports.push({ model: target.model, ...outcome });
+        reports.push({ model: target.model, ...outcome, ...mark });
     }
     return reports;
 }

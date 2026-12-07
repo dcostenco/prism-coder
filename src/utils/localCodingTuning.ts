@@ -12,8 +12,10 @@ export const LOCAL_CODING_TUNING_KEY = "local_coding_tuning_v1";
 export const LOCAL_CODING_KEEP_LOADED_KEY = "local_coding_keep_loaded_v1";
 /** Whether a model with no entry stays loaded after a request it served. */
 export const LOCAL_CODING_KEEP_LOADED_DEFAULT = false;
-/** Hard cap on the models a keep-loaded record may name. */
+/** Hard cap on the models a stored keep-loaded record may keep loaded (its `true` entries). */
 export const LOCAL_CODING_KEEP_LOADED_STORED_MAX = 64;
+/** The most models one submitted record may name, ticked or not. */
+export const LOCAL_CODING_KEEP_LOADED_INPUT_MAX = 1024;
 /** The oMLX safety classifier model (installer catalogue entries only). */
 export const OMLX_CLASSIFIER_MODEL_KEY = "omlx_classifier_model_v1";
 

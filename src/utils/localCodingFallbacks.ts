@@ -4,7 +4,7 @@
 import { getSetting } from "../storage/configStorage.js";
 import { LOCAL_CODING_ROLES, isLocalCodingModelId, type LocalCodingRole } from "./localCodingSettings.js";
 import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_KEY,
-    LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, LOCAL_CODING_TUNING_KEY, parseLocalCodingTuning, resolveLocalCodingTuning, type LocalCodingTuning } from "./localCodingTuning.js";
+    LOCAL_CODING_KEEP_LOADED_INPUT_MAX, LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, LOCAL_CODING_TUNING_KEY, parseLocalCodingTuning, resolveLocalCodingTuning, type LocalCodingTuning } from "./localCodingTuning.js";
 
 export type LocalCodingFallbacks = { omlx?: Partial<Record<LocalCodingRole, string[]>> };
 export class LocalCodingFallbackError extends Error {
@@ -85,26 +85,29 @@ export function parseLocalCodingKeepLoaded(value: unknown): LocalCodingKeepLoade
     for (const backend of Object.keys(input)) {
         if (backend !== "omlx") throw new LocalCodingKeepLoadedError();
         const models = plain(input[backend]);
-        if (Object.keys(models).length > LOCAL_CODING_KEEP_LOADED_STORED_MAX) throw new LocalCodingKeepLoadedError();
+        // Only `true` entries are kept, so only they count against the stored cap; the input itself is bounded separately
+        // (a page lists every model the server has, almost all of them unticked).
+        if (Object.keys(models).length > LOCAL_CODING_KEEP_LOADED_INPUT_MAX) throw new LocalCodingKeepLoadedError();
         const kept: Record<string, { keepLoaded: true }> = {};
         for (const id of Object.keys(models)) {
             const entry = plain(models[id]);
             if (!isLocalCodingModelId(id) || Object.keys(entry).some(key => key !== "keepLoaded") || typeof entry.keepLoaded !== "boolean") throw new LocalCodingKeepLoadedError();
             if (entry.keepLoaded) kept[id] = { keepLoaded: true };
         }
+        if (Object.keys(kept).length > LOCAL_CODING_KEEP_LOADED_STORED_MAX) throw new LocalCodingKeepLoadedError();
         if (Object.keys(kept).length) result.omlx = kept;
     }
     return result;
 }
 export interface StoredLocalCodingKeepLoaded { keepLoaded: LocalCodingKeepLoaded; raw: string; invalid: boolean }
-/** Read for one request. A corrupt value never throws; it is reported as invalid and nothing is unloaded under it. */
+/** Read for one request. A corrupt value never throws; it is reported as invalid, and no model is then kept loaded. */
 export async function readLocalCodingKeepLoaded(): Promise<StoredLocalCodingKeepLoaded> {
     const raw = await getSetting(LOCAL_CODING_KEEP_LOADED_KEY, "", { fresh: true });
     if (!raw) return { keepLoaded: {}, raw: "", invalid: false };
     try { return { keepLoaded: parseLocalCodingKeepLoaded(JSON.parse(raw)), raw, invalid: false }; }
     catch { return { keepLoaded: {}, raw, invalid: true }; }
 }
-/** Whether one model stays loaded after a request it served. A record that cannot be read keeps every model: an
- * unload is the one step here that cannot be taken back, so it needs a readable setting. */
+/** Whether one model stays loaded after a request it served: only when the record validly says so. A record that
+ * cannot be read enables nothing (callers report it as unreadable); a pinned model is protected by the server. */
 export const keepsLoaded = (stored: Pick<StoredLocalCodingKeepLoaded, "keepLoaded" | "invalid">, model: string): boolean =>
-    stored.invalid || (stored.keepLoaded.omlx?.[model]?.keepLoaded ?? LOCAL_CODING_KEEP_LOADED_DEFAULT);
+    !stored.invalid && (stored.keepLoaded.omlx?.[model]?.keepLoaded ?? LOCAL_CODING_KEEP_LOADED_DEFAULT);

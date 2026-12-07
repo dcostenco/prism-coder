@@ -92,6 +92,36 @@ describe("unload_outcomes column", () => {
         expect(JSON.parse(String(stored[0].unload_outcomes))).toEqual([{ model: PRIMARY, unloaded: false, reason: "busy" }]);
         expect(JSON.parse(String(stored[1].unload_outcomes))).toEqual([{ model: PRIMARY, unloaded: true }]);
     });
+    it("when the unloads finish after the answer, their outcome and duration are put on the request's own row", async () => {
+        const { walk, ask, PRIMARY } = await import("../tools/omlxFallbackHarness.js");
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const h = await walk({ unloadable: true, backgroundUnload: true });
+        h.unload(PRIMARY, async () => { await new Promise(resolve => setTimeout(resolve, 120)); return { unloaded: false, reason: "busy" }; });
+        const reply = await prismInferHandler({ ...ask(), local_backend: undefined }, h.deps);
+        expect(reply.structuredContent).toMatchObject({ model_picked: PRIMARY, unload: "pending" });
+        await vi.waitFor(async () => {
+            const [row] = await outcomes();
+            expect(JSON.parse(String(row.unload_outcomes))).toEqual([{ model: PRIMARY, unloaded: false, reason: "busy" }]);
+        }, { timeout: 5_000 });
+        const [row] = await outcomes();
+        expect(row.source_event_id).toMatch(/^[0-9a-f-]{36}$/);
+        expect(Number(row.unload_ms)).toBeGreaterThanOrEqual(100);
+        expect((await outcomes())).toHaveLength(1);
+    });
+    it("a serve-mode failure after generation started gets a row of its own with the outcome of its unload", async () => {
+        const { walk, ask, PRIMARY, FALLBACK_ONE, refusal } = await import("../tools/omlxFallbackHarness.js");
+        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
+        const h = await walk({ unloadable: true, backgroundUnload: true, fallbacks: [FALLBACK_ONE], tuning: { primaryRetryCount: 0 } });
+        h.reclaim(PRIMARY, "omlx_not_admitted");
+        h.script(FALLBACK_ONE, refusal("omlx_failed", true));
+        const reply = await prismInferHandler({ ...ask({ escalation: undefined }), local_backend: undefined }, h.deps);
+        expect(reply.isError).toBe(true);
+        expect(reply.content[0].text).toMatch(/\[unload: pending\]$/);
+        await vi.waitFor(async () => { expect(await outcomes()).toHaveLength(1); }, { timeout: 5_000 });
+        const [row] = await outcomes();
+        expect(row).toMatchObject({ model: FALLBACK_ONE, gate_outcome: "failed", refusal_reason: "thrown" });
+        expect(JSON.parse(String(row.unload_outcomes))).toEqual([{ model: FALLBACK_ONE, unloaded: true }]);
+    });
     it("is null when nothing was considered, and appears in a ledger written before it existed", async () => {
         const client = createClient({ url: `file:${path}` });
         await client.execute(`CREATE TABLE infer_metrics (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, caller TEXT, mode TEXT, backend TEXT NOT NULL, model TEXT,
@@ -107,6 +137,6 @@ describe("unload_outcomes column", () => {
 });
 async function outcomes() {
     const client = createClient({ url: `file:${path}` });
-    try { return (await client.execute("SELECT model, unload_outcomes FROM infer_metrics ORDER BY id")).rows; }
+    try { return (await client.execute("SELECT model, unload_outcomes, unload_ms, gate_outcome, refusal_reason, source_event_id FROM infer_metrics ORDER BY id")).rows; }
     finally { client.close(); }
 }

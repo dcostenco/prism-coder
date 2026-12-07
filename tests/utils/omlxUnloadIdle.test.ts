@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OMLX_BUSY_RETRY_POLL_MS, OMLX_BUSY_RETRY_WINDOW_MS } from "../../src/utils/localCodingTuning.js";
-import { OMLX_UNLOAD_WINDOW_MS, createOmlxRuntime, createOmlxTarget, unloadAfterUse, unloadIdleOmlxModel, withInferenceResourceLease } from "../../src/utils/omlxProvider.js";
+import { OMLX_UNLOAD_MODEL_WINDOW_MS, OMLX_UNLOAD_WINDOW_MS, createOmlxRuntime, createOmlxTarget, unloadAfterUse, unloadIdleOmlxModel, withInferenceResourceLease } from "../../src/utils/omlxProvider.js";
 
 const KEY = "synthetic-unload-idle-key";
 const MODEL = "synthetic-unload-target";
@@ -44,7 +44,7 @@ describe("unloadIdleOmlxModel", () => {
     it.each([
         ["still loading", [row(MODEL, { is_loading: true })], "loading"],
         ["not resident", [row(MODEL, { loaded: false })], "not_resident"],
-        ["not listed under that exact ID", [row("synthetic-other")], "unlisted"],
+        ["an alias (not listed under the pool's own ID)", [row("synthetic-other")], "unlisted_alias"],
     ])("a model that is %s is not unloaded", async (_name, rows, reason) => {
         const f = server(() => json({ status: "ok", model_id: MODEL }), rows);
         await expect(f.run()).resolves.toEqual({ unloaded: false, reason });
@@ -110,11 +110,35 @@ describe("unloadAfterUse", () => {
         const throwing = { unloadIdle: vi.fn(async () => { throw new Error("boom"); }) };
         expect(await unloadAfterUse(throwing, targets.slice(0, 1), () => false)).toEqual([{ model: "synthetic-a", unloaded: false, reason: "failed" }]);
     });
-    it("shares one window across models", async () => {
-        const seen: number[] = [];
-        const unloadIdle = vi.fn(async (_t: unknown, deadline: number) => { seen.push(deadline); return { unloaded: true }; });
-        await unloadAfterUse({ unloadIdle }, targets, () => false);
-        expect(new Set(seen).size).toBe(1);
+    it("gives each model a budget of its own inside one overall cap, so a slow first unload cannot starve the next", async () => {
+        vi.useFakeTimers();
+        const deadlines: number[] = [];
+        const unloadIdle = vi.fn(async (target: { model: string }, deadline: number) => {
+            deadlines.push(deadline - Date.now());
+            if (target.model === "synthetic-a") { await new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - Date.now()))); return { unloaded: false, reason: "timeout" }; }
+            return { unloaded: true };
+        });
+        const run = unloadAfterUse({ unloadIdle }, targets, () => false);
+        await vi.advanceTimersByTimeAsync(OMLX_UNLOAD_MODEL_WINDOW_MS + 10);
+        expect(await run).toEqual([{ model: "synthetic-a", unloaded: false, reason: "timeout" }, { model: "synthetic-b", unloaded: true }]);
+        expect(deadlines[0]).toBeLessThanOrEqual(OMLX_UNLOAD_MODEL_WINDOW_MS);
+        expect(OMLX_UNLOAD_MODEL_WINDOW_MS).toBeLessThan(OMLX_UNLOAD_WINDOW_MS);
+        expect(deadlines[1]).toBeGreaterThan(0);
+    });
+    it("never runs past the overall cap", async () => {
+        vi.useFakeTimers();
+        const unloadIdle = vi.fn(async (_t: unknown, deadline: number) => { await new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - Date.now()))); return { unloaded: false, reason: "timeout" }; });
+        const many = ["a", "b", "c", "d"].map(model => createOmlxTarget("http://127.0.0.1:8000/v1", "synthetic-" + model, 8192, KEY));
+        const started = Date.now();
+        const run = unloadAfterUse({ unloadIdle }, many, () => false);
+        await vi.advanceTimersByTimeAsync(OMLX_UNLOAD_WINDOW_MS + 100);
+        await run;
+        expect(Date.now() - started).toBeLessThanOrEqual(OMLX_UNLOAD_WINDOW_MS + 100);
+    });
+    it("a keep-loaded record that could not be read keeps nothing, and every report says so", async () => {
+        const unloadIdle = vi.fn(async () => ({ unloaded: true }));
+        const reports = await unloadAfterUse({ unloadIdle }, targets.slice(0, 2), () => true, { settingUnreadable: true });
+        expect(reports).toEqual([{ model: "synthetic-a", unloaded: true, setting: "unreadable" }, { model: "synthetic-b", unloaded: true, setting: "unreadable" }]);
     });
     it("the real runtime carries the capability", () => {
         const runtime = createOmlxRuntime({ listLoaded: async () => new Set(), unload: async () => {}, generate: async () => ({ ok: true, text: "x" }) }, "http://127.0.0.1:11434");

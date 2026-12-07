@@ -5,7 +5,7 @@
  * Model IDs are synthetic; nothing names a real model.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runInfer, _resetLayer1HistoryCacheForTest } from "../../src/tools/prismInferHandler.js";
+import { runInfer, prismInferHandler, unloadSettlementOf, _resetLayer1HistoryCacheForTest } from "../../src/tools/prismInferHandler.js";
 import { acquireOmlxLease, createOmlxTarget, unloadIdleOmlxModel, withInferenceResourceLease, type OmlxTarget, type OmlxUnloadOutcome } from "../../src/utils/omlxProvider.js";
 import { ask, CLASSIFIER, FALLBACK_ONE, FALLBACK_TWO, OUTPUT, PRIMARY, refusal, walk } from "./omlxFallbackHarness.js";
 
@@ -50,8 +50,9 @@ describe("after a request a served model is unloaded unless it is kept loaded", 
         h.deps.callLayer1 = undefined;
         const result = await runInfer(ask(), h.deps);
         expect(result).toMatchObject({ model_picked: PRIMARY, output: OUTPUT, unloaded_after: true,
-            unload_outcomes: [{ model: CLASSIFIER, unloaded: true }, { model: PRIMARY, unloaded: true }] });
-        expect(h.unloaded()).toEqual([CLASSIFIER, PRIMARY]);
+            unload_outcomes: [{ model: PRIMARY, unloaded: true }, { model: CLASSIFIER, unloaded: true }] });
+        // The model that answered goes first; the safety model, which a slow unload must not hold up the answering one for, goes last.
+        expect(h.unloaded()).toEqual([PRIMARY, CLASSIFIER]);
     });
     it("a model that served in two roles is unloaded once", async () => {
         const h = await walk({ unloadable: true, advertised: { [PRIMARY]: 65_536, [CLASSIFIER]: 65_536 }, fallbacks: [CLASSIFIER] });
@@ -89,14 +90,22 @@ describe("keep loaded", () => {
         expect(result).toMatchObject({ model_picked: CLASSIFIER, unloaded_after: false, unload_reason: "kept" });
         expect(h.unloaded()).toEqual([]);
     });
-    it("a stored record that cannot be read keeps every model", async () => {
-        const h = await walk({ unloadable: true });
-        h.deps.localCodingKeepLoaded = async () => ({ keepLoaded: {}, raw: "{", invalid: true });
-        expect(await runInfer(ask(), h.deps)).toMatchObject({ unloaded_after: false, unload_reason: "kept" });
+    it("a stored record that cannot be read enables nothing: the model is unloaded, and the unreadable setting is reported", async () => {
+        const h = await walk({ unloadable: true, keepLoaded: [PRIMARY] });
+        h.deps.localCodingKeepLoaded = async () => ({ keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: true as const } } }, raw: "{", invalid: true });
+        expect(await runInfer(ask(), h.deps)).toMatchObject({ output: OUTPUT, unloaded_after: true, unload_reason: "keep_loaded_unreadable",
+            unload_outcomes: [{ model: PRIMARY, unloaded: true, reason: "keep_loaded_unreadable" }] });
+        expect(h.unloaded()).toEqual([PRIMARY]);
         const failing = await walk({ unloadable: true });
         failing.deps.localCodingKeepLoaded = async () => { throw new Error("storage unavailable"); };
-        expect(await runInfer(ask(), failing.deps)).toMatchObject({ output: OUTPUT, unloaded_after: false, unload_reason: "kept" });
-        expect(failing.unloaded()).toEqual([]);
+        expect(await runInfer(ask(), failing.deps)).toMatchObject({ output: OUTPUT, unloaded_after: true, unload_reason: "keep_loaded_unreadable" });
+        expect(failing.unloaded()).toEqual([PRIMARY]);
+    });
+    it("an unreadable record never overrides the server's pin: a pinned model is still left alone", async () => {
+        const h = await walk({ unloadable: true });
+        h.deps.localCodingKeepLoaded = async () => ({ keepLoaded: {}, raw: "{", invalid: true });
+        h.unload(PRIMARY, { unloaded: false, reason: "pinned" });
+        expect(await runInfer(ask(), h.deps)).toMatchObject({ output: OUTPUT, unloaded_after: false, unload_reason: "pinned" });
     });
 });
 
@@ -123,6 +132,158 @@ describe("an unload that does not happen never changes the request", () => {
         expect(result).toMatchObject({ output: OUTPUT });
         expect(Object.keys(result)).not.toContain("unloaded_after");
         expect(Object.keys(result)).not.toContain("unload_outcomes");
+    });
+});
+
+describe("a model that was never admitted is never unloaded", () => {
+    it("the saved model not admitted, a fallback serving: only the fallback is unloaded", async () => {
+        const h = await walk({ unloadable: true, fallbacks: [FALLBACK_ONE] });
+        h.script(PRIMARY, refusal("omlx_not_admitted"), refusal("omlx_not_admitted"));
+        const result = await runInfer(ask(), h.deps);
+        expect(result).toMatchObject({ model_picked: FALLBACK_ONE, fallback_from: { model: PRIMARY, reason: "omlx_not_admitted" },
+            unloaded_after: true, unload_outcomes: [{ model: FALLBACK_ONE, unloaded: true }] });
+        expect(h.requested.filter(model => model === PRIMARY).length).toBeGreaterThan(0);
+        expect(h.unloaded()).toEqual([FALLBACK_ONE]);
+    });
+    it("every candidate not admitted: nothing is unloaded at all", async () => {
+        const h = await walk({ unloadable: true, fallbacks: [FALLBACK_ONE], tuning: { primaryRetryCount: 0 } });
+        h.script(PRIMARY, refusal("omlx_not_admitted"));
+        h.script(FALLBACK_ONE, refusal("omlx_not_admitted"));
+        const result = await runInfer(ask(), h.deps);
+        expect(result).toMatchObject({ backend: "refused" });
+        expect(h.unloaded()).toEqual([]);
+        expect(Object.keys(result)).not.toContain("unload_outcomes");
+    });
+    it("a generation that failed after starting still counts as served", async () => {
+        const h = await walk({ unloadable: true });
+        h.script(PRIMARY, refusal("omlx_failed", true));
+        await runInfer(ask(), h.deps).catch(() => undefined);
+        expect(h.unloaded()).toEqual([PRIMARY]);
+    });
+});
+
+describe("the answer is returned before the unloads, which finish under the lease", () => {
+    function blocked(h: Awaited<ReturnType<typeof walk>>) {
+        let open!: () => void;
+        const gate = new Promise<void>(resolve => { open = resolve; });
+        h.omlx.unloadIdle.mockImplementation(async (target: OmlxTarget) => { h.events.push("unload:" + target.model); await gate; h.events.push("unloaded:" + target.model); return { unloaded: true }; });
+        return open;
+    }
+    const lease = (h: Awaited<ReturnType<typeof walk>>) => acquireOmlxLease(h.port, { stateDirectory: h.stateDirectory, deadlineMs: Date.now() + 60 })
+        .then(async release => { await release(); return "free"; }, () => "held");
+    it("returns the answer with unload pending while the unload is still running, and the device stays held until it is done", async () => {
+        const h = await walk({ unloadable: true, backgroundUnload: true });
+        const open = blocked(h);
+        const result = await runInfer(ask(), h.deps);
+        expect(result).toMatchObject({ output: OUTPUT, model_picked: PRIMARY, gate_outcome: { status: "success" }, unload: "pending" });
+        expect(result.unloaded_after).toBeUndefined();
+        expect(h.events).toContain("unload:" + PRIMARY);
+        expect(h.events).not.toContain("unloaded:" + PRIMARY);
+        expect(h.events).not.toContain("release");
+        expect(await lease(h)).toBe("held");
+        open();
+        const settled = await unloadSettlementOf(result)!;
+        expect(settled.reports).toEqual([{ model: PRIMARY, unloaded: true }]);
+        expect(h.events.indexOf("unloaded:" + PRIMARY)).toBeLessThan(h.events.indexOf("release"));
+        expect(await lease(h)).toBe("free");
+    });
+    it("answers within its own latency, however long the unload takes", async () => {
+        const h = await walk({ unloadable: true, backgroundUnload: true });
+        const open = blocked(h);
+        const started = Date.now();
+        const result = await runInfer(ask(), h.deps);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        expect(result.latency_ms).toBeLessThan(150);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+        open();
+        await unloadSettlementOf(result);
+    });
+    it("a cancelled caller does not cancel the unload", async () => {
+        const h = await walk({ unloadable: true, backgroundUnload: true });
+        const controller = new AbortController();
+        const result = await runInfer(ask(), h.deps, { signal: controller.signal });
+        controller.abort();
+        const settled = await unloadSettlementOf(result)!;
+        expect(settled.reports).toEqual([{ model: PRIMARY, unloaded: true }]);
+        expect(h.unloaded()).toEqual([PRIMARY]);
+    });
+    it("the header, the structured result and the settlement say pending, then what happened", async () => {
+        const h = await walk({ unloadable: true, backgroundUnload: true });
+        h.unload(PRIMARY, { unloaded: false, reason: "busy" });
+        const reply = await prismInferHandler(ask(), h.deps);
+        expect(reply.structuredContent).toMatchObject({ unload: "pending" });
+        expect(reply.content[0].text).toContain("unload=pending");
+        await vi.waitFor(() => expect(h.events).toContain("release"));
+    });
+    it("a runtime that cannot unload releases the device before answering, as before", async () => {
+        const h = await walk({ backgroundUnload: true });
+        const result = await runInfer(ask(), h.deps);
+        expect(result.unload).toBeUndefined();
+        expect(h.events).toContain("release");
+        expect(unloadSettlementOf(result)).toBeUndefined();
+    });
+    it("a failing unload still releases the device, and the answer is untouched", async () => {
+        const h = await walk({ unloadable: true, backgroundUnload: true });
+        h.omlx.unloadIdle.mockRejectedValue(new Error("boom"));
+        const result = await runInfer(ask(), h.deps);
+        expect(result).toMatchObject({ output: OUTPUT, gate_outcome: { status: "success" } });
+        const settled = await unloadSettlementOf(result)!;
+        expect(settled.reports).toEqual([{ model: PRIMARY, unloaded: false, reason: "failed" }]);
+        expect(h.events).toContain("release");
+    });
+    it("a fallback that failed after starting is still unloaded in the background, and the failure is the result", async () => {
+        const h = await walk({ unloadable: true, backgroundUnload: true, fallbacks: [FALLBACK_ONE], tuning: { primaryRetryCount: 0 } });
+        h.reclaim(PRIMARY, "omlx_not_admitted");
+        h.script(FALLBACK_ONE, refusal("omlx_failed", true));
+        const result = await runInfer(ask(), h.deps);
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_failed" }, unload: "pending" });
+        await unloadSettlementOf(result);
+        expect(h.unloaded()).toEqual([FALLBACK_ONE]);
+    });
+});
+
+describe("a serve-mode failure after generation started", () => {
+    it("keeps its message prefix, says what became of the unload, and is recorded", async () => {
+        const waiting = await walk({ unloadable: true, fallbacks: [FALLBACK_ONE], tuning: { primaryRetryCount: 0 } });
+        waiting.reclaim(PRIMARY, "omlx_not_admitted");
+        waiting.script(FALLBACK_ONE, refusal("omlx_failed", true));
+        const error = await runInfer(ask({ escalation: undefined }), waiting.deps).catch(caught => caught as Error);
+        expect(error.message).toMatch(/^prism_infer: no backend produced output\. attempts=.* \[unload: unloaded\]$/);
+        const pending = await walk({ unloadable: true, backgroundUnload: true, fallbacks: [FALLBACK_ONE], tuning: { primaryRetryCount: 0 } });
+        pending.reclaim(PRIMARY, "omlx_not_admitted");
+        pending.script(FALLBACK_ONE, refusal("omlx_failed", true));
+        const failure = await runInfer(ask({ escalation: undefined }), pending.deps).catch(caught => caught as Error);
+        expect(failure.message).toMatch(/^prism_infer: no backend produced output\. attempts=.* \[unload: pending\]$/);
+        expect((await unloadSettlementOf(failure)!).reports).toEqual([{ model: FALLBACK_ONE, unloaded: true }]);
+    });
+    it("the tool reply carries the original text with the note, and the ledger gets a row for it", async () => {
+        const h = await walk({ unloadable: true, backgroundUnload: true, fallbacks: [FALLBACK_ONE], tuning: { primaryRetryCount: 0 } });
+        h.reclaim(PRIMARY, "omlx_not_admitted");
+        h.script(FALLBACK_ONE, refusal("omlx_failed", true));
+        const reply = await prismInferHandler(ask({ escalation: undefined, local_backend: undefined }), h.deps);
+        expect(reply.isError).toBe(true);
+        expect(reply.content[0].text).toMatch(/^prism_infer: no backend produced output\./);
+        expect(reply.content[0].text).toMatch(/\[unload: pending\]$/);
+    });
+});
+
+describe("the unload order and budget", () => {
+    it("the model that answered is unloaded first and the safety model last, whatever order they were served in", async () => {
+        const h = await walk({ unloadable: true });
+        h.deps.callLayer1 = undefined;
+        await runInfer(ask(), h.deps);
+        expect(h.unloaded()).toEqual([PRIMARY, CLASSIFIER]);
+    });
+    it("a safety model whose unload never answers does not stop the answering model from being unloaded", async () => {
+        const h = await walk({ unloadable: true });
+        h.deps.callLayer1 = undefined;
+        h.omlx.unloadIdle.mockImplementation(async (target: OmlxTarget, deadline: number) => {
+            h.events.push("unload:" + target.model);
+            if (target.model === CLASSIFIER) { await new Promise(resolve => setTimeout(resolve, Math.max(0, Math.min(deadline - Date.now(), 200)))); return { unloaded: false, reason: "timeout" }; }
+            return { unloaded: true };
+        });
+        const result = await runInfer(ask(), h.deps);
+        expect(result.unload_outcomes).toEqual([{ model: PRIMARY, unloaded: true }, { model: CLASSIFIER, unloaded: false, reason: "timeout" }]);
     });
 });
 

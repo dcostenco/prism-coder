@@ -11,7 +11,7 @@ import { readLocalImageSettings } from "../utils/localImageSettings.js";
 import { activateLocalAiSource, inspectLocalAiSource, localAiAssignments, localAiSnapshot, saveLocalAiModels, saveLocalAiImages, saveExecutionRoles,
     saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, saveLocalAiKeepLoaded, LocalAiConflict, LocalAiInputError, LocalAiLocked, type LocalAiSaveRevision } from "./localAiActions.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierCatalogueIds, omlxClassifierChange, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
-import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
+import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_INPUT_MAX, LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, isOmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { configuredHostProfiles } from "../utils/executionRoles.js";
 import { getEntitlements } from "../utils/entitlements.js";
@@ -20,7 +20,7 @@ const MAX_BODY_BYTES = 4096;
 // Two roles of the longest allowed list of the longest allowed model IDs (quoted, with a comma), plus the envelope.
 const MAX_FALLBACK_BODY_BYTES = 2 * LOCAL_CODING_FALLBACKS_STORED_MAX * (256 + 3) + 1024;
 // The longest allowed keep-loaded record: model IDs, each with its quoted key and `{"keepLoaded":false}`.
-const MAX_KEEP_LOADED_BODY_BYTES = LOCAL_CODING_KEEP_LOADED_STORED_MAX * (256 + 30) + 1024;
+const MAX_KEEP_LOADED_BODY_BYTES = LOCAL_CODING_KEEP_LOADED_INPUT_MAX * (256 + 30) + 1024;
 const CLASSIFIER_CONFIGURATION_ERROR = "Invalid oMLX safety model configuration. Check PRISM_OMLX_CLASSIFIER_MODEL.";
 const CLASSIFIER_NOT_CONFIGURED_ERROR = "No oMLX safety model is selected. Choose one under Safety model before using oMLX coding or review.";
 // Public synthetic 32x32 red square. Contains no user image or metadata.

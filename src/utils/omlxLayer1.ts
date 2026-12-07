@@ -1,5 +1,5 @@
 /** Adapt classifier requests to the owned local oMLX provider. */
-import { OMLX_ADMISSION_WINDOW_MS, OmlxError, guardedOmlxGenerate, unloadAfterUse, withInferenceResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime } from "./omlxProvider.js";
+import { OMLX_ADMISSION_WINDOW_MS, OmlxError, guardedOmlxGenerate, omlxGenerationStarted, unloadAfterUse, withInferenceResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "./omlxProvider.js";
 import { validateOmlxMessages, type OmlxImageMessage } from "./omlxImages.js";
 import { callLayer1, classifyDeterministicLayer1, LAYER1_PROMPT, parseLayer1, type Layer1Verdict } from "./layer1.js";
 import { classifyOmlxClassifierFailure, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxResidency } from "./omlxClassifierReasons.js";
@@ -7,7 +7,8 @@ import { hasOmlxClassifierPolicyAuthority, readOmlxClassifierPolicy } from "./om
 import { checkInputSafety } from "./safetyGate.js";
 import { resolveOmlxClassifierModel } from "./omlxClassifierSetting.js";
 import { LOCAL_CODING_TUNING_DEFAULTS } from "./localCodingTuning.js";
-import { keepsLoaded, readLocalCodingKeepLoaded, readLocalCodingTuning } from "./localCodingFallbacks.js";
+import { keepsLoaded, readLocalCodingKeepLoaded, readLocalCodingTuning, type StoredLocalCodingKeepLoaded } from "./localCodingFallbacks.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 /** Default maximum duration of one classifier read (the tuning setting overrides
  * it), further bounded by the caller's budget. It governs only this oMLX
@@ -70,6 +71,39 @@ export function observeOmlxGenerations(runtime: OmlxRuntime): { runtime: OmlxRun
     return { runtime: wrapped, settled: () => latest };
 }
 
+/** Apply every served model's keep-loaded setting, in the order given. A record that cannot be read enables nothing:
+ *  the models are unloaded and each report says the setting was unreadable. Never throws. */
+export async function unloadServedOmlxModels(runtime: OmlxRuntime, served: Iterable<OmlxTarget>,
+    read: () => Promise<StoredLocalCodingKeepLoaded> = readLocalCodingKeepLoaded): Promise<OmlxUnloadReport[]> {
+    let stored: StoredLocalCodingKeepLoaded;
+    try { stored = await read(); }
+    catch { stored = { keepLoaded: {}, raw: "", invalid: true }; }
+    return unloadAfterUse(runtime, served, model => keepsLoaded(stored, model), { settingUnreadable: stored.invalid }).catch(() => []);
+}
+
+/** The safety reads of one composite request (a memory query reads the boundary, then may infer). Their unloads are
+ *  left to the end of the request, once, so the model is not unloaded just to be loaded again by the next step. */
+const deferredUnloads = new AsyncLocalStorage<Map<string, { runtime: OmlxRuntime; target: OmlxTarget }>>();
+export async function withDeferredOmlxUnloads<T>(work: () => Promise<T>, options: { wait?: boolean } = {}): Promise<T> {
+    const scope = new Map<string, { runtime: OmlxRuntime; target: OmlxTarget }>();
+    try { return await deferredUnloads.run(scope, work); }
+    finally {
+        const flushed = flushDeferredUnloads(scope).catch(() => undefined);
+        if (options.wait) await flushed;
+    }
+}
+/** Under the lease, once per model, after the request's last step. */
+async function flushDeferredUnloads(scope: ReadonlyMap<string, { runtime: OmlxRuntime; target: OmlxTarget }>): Promise<void> {
+    const runtimes = new Set([...scope.values()].map(entry => entry.runtime));
+    for (const runtime of runtimes) {
+        const targets = [...scope.values()].filter(entry => entry.runtime === runtime).map(entry => entry.target);
+        await withInferenceResourceLease(true, async () => {
+            const release = await runtime.acquire(undefined, { recoveryProviderId: targets[0].url });
+            try { await unloadServedOmlxModels(runtime, targets); } finally { await release(); }
+        });
+    }
+}
+
 /** Screen a standalone boundary on the same owned provider used by inference. */
 export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime, available: () => number,
     deadlineMs?: number): Promise<Layer1Verdict> {
@@ -92,7 +126,9 @@ export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime,
         const track = <T>(work: Promise<T>): Promise<T> => { pending.push(work.catch(() => undefined)); return work; };
         let served = false;
         const tracked: OmlxRuntime = { ...runtime,
-            generate: (...args) => { served = true; return track(runtime.generate(...args)); },
+            // Served once its generation started: a read the provider proved never started leaves the model alone.
+            generate: (...args) => track(runtime.generate(...args).then(outcome => { if (omlxGenerationStarted(outcome)) served = true; return outcome; },
+                error => { if (omlxGenerationStarted(error)) served = true; throw error; })),
             ...(runtime.reclaim ? { reclaim: (...args: Parameters<NonNullable<OmlxRuntime["reclaim"]>>) => track(runtime.reclaim!(...args)) } : {}),
         };
         const observed = observeOmlxGenerations(tracked);
@@ -108,10 +144,12 @@ export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime,
             return await callLayer1(prompt, target.url, target.model, fetchImpl, undefined, options);
         } finally {
             await Promise.all(pending);
-            // The read served the safety model: apply its keep-loaded setting under the lease, before it is released.
+            // The read served the safety model: apply its keep-loaded setting under the lease, before it is released,
+            // or at the end of the composite request that asked for it.
             if (served) {
-                const stored = await readLocalCodingKeepLoaded().catch(() => ({ keepLoaded: {}, raw: "", invalid: true }));
-                await unloadAfterUse(runtime, [target], model => keepsLoaded(stored, model)).catch(() => []);
+                const scope = deferredUnloads.getStore();
+                if (scope) scope.set(target.model, { runtime, target });
+                else await unloadServedOmlxModels(runtime, [target]);
             }
             await release();
         }
