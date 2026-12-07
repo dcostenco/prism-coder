@@ -313,9 +313,12 @@ const CRED_CHECK_PHRASES: readonly RegExp[] = [
     new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${CRED_HASH}\s+(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
     // "verifies the password against the bcrypt hash"
     new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${CRED_HASH}\s+(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
-    // "verifies the submitted password against the stored hash"; a password
-    // policy ("checks the entered password is at least 8 characters") has no
-    // stored value and is not a credential check
+    // "verifies the typed password", "checks the incoming x-api-key": a bare
+    // check of what was supplied. Password policy wording ("checks the entered
+    // password is at least 8 characters", "... contains a digit") is a form
+    // rule, not a sign-in check.
+    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_HASH}\b(?!\s+(?:is|are|has|have|contains?|meets?|length|format|strength|must|should|policy|rules?)\b)`, "i"),
+    // "verifies the submitted password against the stored hash"
     new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_HASH}\s+(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
     // "the typed password matches the admin password", "the x-api-key header matches a key in the database"
     new RegExp(String.raw`\b${CRED_WORD}(?:\s+header)?\s+(?:match|matches|matched|equals?)\s+${GAP(3)}${MATCH_TARGET}\b`, "i"),
@@ -368,9 +371,9 @@ const TEST_OBJECT = String.raw`(?:(?:a|an|the|some|more|new|failing)\s+)?(?:(?:u
 const DOC_OBJECT = String.raw`(?:(?:a|an|the|some|more|new|short)\s+)?(?:docstrings?|comments?|changelog|commit\s+messages?|readme|jsdoc|translations?|release\s+notes?|documentation|docs?|explanations?)(?![\w-])(?!\s+(?:and|plus|&)\s+)`;
 // "I need", "I want", "make" and "give me" also open sentences that ask for no
 // code ("I want to understand how ...", "make sure you explain ..."): they count
-// only when a code noun, an identifier, or "help writing", "it so" or "something
+// only when a code noun, an identifier, or "help writing", "it so", "it to" or "something
 // that" follows (the credential phrase or identifier is still required).
-const CODE_AHEAD = String.raw`(?=\s+(?:(?:help\s+(?:writing|implementing|with)|it\s+so|something\s+that)\b|(?:(?:a|an|the|new|this)\s+)?(?:[\w#+.-]+\s+)?(?:(?:function|method|helper|middleware|guard|handler|check|routine|script|class|module|hook|code|snippet|implementation|endpoint|route|validator|verifier)\b|[\`'"]*[A-Za-z_]\w*\()))`;
+const CODE_AHEAD = String.raw`(?=\s+(?:(?:help\s+(?:writing|implementing|with)|it\s+(?:so|to)|something\s+that)\b|(?:(?:a|an|the|new|this)\s+)?(?:[\w#+.-]+\s+)?(?:(?:function|method|helper|middleware|guard|handler|check|routine|script|class|module|hook|code|snippet|implementation|endpoint|route|validator|verifier)\b|[\`'"]*[A-Za-z_]\w*\()))`;
 const PLAIN_WRITE_VERBS = String.raw`(?:write|implement|create|build|add|modify|update|fix|refactor|generate|rewrite)`;
 const OPEN_WRITE_VERBS = String.raw`(?:make|i\s+(?:need|want)|give\s+me)`;
 // A write verb that is not a member (".write(" in code), not part of a longer

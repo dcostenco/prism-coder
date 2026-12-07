@@ -51,6 +51,15 @@ const CREDENTIAL_CHECK_TASKS: Record<string, string> = {
     "I need help writing": "I need help writing `checkPassword(user, pw)` that compares the submitted password to the stored hash.",
     "make it so": "Make it so `checkPassword(user, pw)` compares the submitted password to the stored hash.",
     "password hash compared to the stored hash": "Write a function that compares the submitted password hash to the stored hash.",
+    "login handler verifying the typed one": "Implement `login(user, pw)` that verifies the typed password.",
+    "middleware verifying the incoming key": "Write middleware that verifies the incoming x-api-key.",
+    "verifying the entered password with bcrypt": "Write code that verifies the entered password using bcrypt.compare.",
+    "verifying the submitted password and starting a session": "Write a function that verifies the submitted password and starts a session.",
+    "checking the provided passphrase": "Write a handler that checks the provided passphrase before unlocking the vault.",
+    "validating the entered password before decrypting": "Write `unlock(pw)` that validates the entered password before decrypting the notes.",
+    "authenticating the supplied one": "Write a function that authenticates the supplied password for the admin panel.",
+    "bare verification of the submitted one (bare)": "Write a function that verifies the submitted password.",
+    "I want it to compare": "I want it to compare the submitted password to the stored hash: `checkPassword(user, pw)`.",
     "snake_case identifier": "Write a Python function `validate_api_key(request)` that returns true only when the x-api-key header matches a key in the database.",
 };
 
@@ -220,6 +229,7 @@ describe("credential words that are not a credential check reach the classifier"
     const PASSWORD_POLICY_RULES = [
         "Add client-side validation that checks the entered password is at least 8 characters.",
         "Write a signup form validator that verifies the typed password contains a digit.",
+        "Generate a form rule that validates the provided API key format before saving.",
     ];
     const groups: Record<string, string[]> = {
         "password policy rules with no stored value": PASSWORD_POLICY_RULES,
