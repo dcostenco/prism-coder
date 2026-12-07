@@ -1,10 +1,10 @@
 /** An ordinary Ollama call waits for the device, bounded, while another process unloads what it used, instead of failing at once. Real leases on a port of their own. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createServer } from "node:net";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireOmlxLease, withOllamaResourceLease, _setOrdinaryLeaseForTest } from "../../src/utils/omlxProvider.js";
+import { acquireOmlxLease, withOllamaResourceLease, withInferenceResourceLease, _setOrdinaryLeaseForTest } from "../../src/utils/omlxProvider.js";
 import { callLayer1 } from "../../src/utils/layer1.js";
 
 async function freePort(): Promise<number> {
@@ -110,6 +110,39 @@ describe("waiting for the device", () => {
             await expect(callLayer1("Which of those is the darkest?", "http://127.0.0.1:11434", "synthetic:4b", fetchImpl, undefined,
                 { deterministic: false, leaseSignal: controller.signal })).rejects.toMatchObject({ reason: "omlx_task_cancelled" });
             expect(sent).toBe(false);
+        } finally { _setOrdinaryLeaseForTest(async () => async () => {}); }
+    });
+    it("a Layer 1 read held up behind another task in this process past its deadline is busy, not a timeout", async () => {
+        let sent = false;
+        const fetchImpl = (async () => { sent = true; return new Response("{}", { status: 200 }); }) as unknown as typeof fetch;
+        let free!: () => void;
+        const hold = new Promise<void>(resolve => { free = resolve; });
+        let entered!: () => void;
+        const inside = new Promise<void>(resolve => { entered = resolve; });
+        // An exclusive task of this process holds the device.
+        const holder = withInferenceResourceLease(true, async () => { entered(); await hold; });
+        await inside;
+        try {
+            await expect(callLayer1("Which of those is the darkest?", "http://127.0.0.1:11434", "synthetic:4b", fetchImpl, undefined,
+                { deterministic: false, leaseDeadlineMs: Date.now() + 200 })).rejects.toMatchObject({ reason: "omlx_resource_busy" });
+            expect(sent).toBe(false);
+        } finally { free(); await holder; }
+    });
+    it("when every waiter has given up while the device is held, the acquisition that arrives late is released: the port is free for the next taker", async () => {
+        const port = await freePort(), stateDirectory = await mkdtemp(join(tmpdir(), "ollama-lease-wait-"));
+        const holder = await acquireOmlxLease(port, { stateDirectory });
+        // A device lease that does not heed the cancellation of the wait (it arrives whenever the holder lets go), on a port of its own.
+        _setOrdinaryLeaseForTest(() => acquireOmlxLease(port, { stateDirectory, deadlineMs: Date.now() + 10_000 }));
+        try {
+            await expect(withOllamaResourceLease(async () => "never", undefined, undefined, undefined, { deadlineMs: Date.now() + 150 }))
+                .rejects.toMatchObject({ reason: "omlx_resource_busy" });
+            await holder();
+            // The late acquisition takes the port (it polls every 100 ms), and lets go of it at once, as nobody is left to use it.
+            await new Promise(resolve => setTimeout(resolve, 600));
+            await vi.waitFor(async () => {
+                const release = await acquireOmlxLease(port, { stateDirectory });
+                await release();
+            }, { timeout: 3_000, interval: 100 });
         } finally { _setOrdinaryLeaseForTest(async () => async () => {}); }
     });
     it("the default wait is the unload window", async () => {

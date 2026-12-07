@@ -1,4 +1,4 @@
-import { withInferenceResourceLease, withOllamaResourceLease } from "./omlxProvider.js";
+import { OmlxError, withInferenceResourceLease, withOllamaResourceLease } from "./omlxProvider.js";
 import { isCompleteOllamaChatResponse } from "./ollamaResponses.js";
 /**
  * Layer 1 semantic pre-classifier for prism_infer.
@@ -1195,8 +1195,16 @@ async function callLayer1Unleased(
 }
 
 /** Classifiers invoked outside prism_infer share its device resource gate. */
-export function callLayer1(...args: Parameters<typeof callLayer1Unleased>): ReturnType<typeof callLayer1Unleased> {
+export async function callLayer1(...args: Parameters<typeof callLayer1Unleased>): ReturnType<typeof callLayer1Unleased> {
     const { leaseDeadlineMs, leaseSignal } = args[5] ?? {};
-    return withInferenceResourceLease(false, () => withOllamaResourceLease(() => callLayer1Unleased(...args), undefined, undefined, undefined,
-        { deadlineMs: leaseDeadlineMs, signal: leaseSignal }), leaseDeadlineMs, leaseSignal);
+    let admitted = false;
+    try {
+        return await withInferenceResourceLease(false, () => { admitted = true; return withOllamaResourceLease(() => callLayer1Unleased(...args), undefined, undefined, undefined,
+            { deadlineMs: leaseDeadlineMs, signal: leaseSignal }); }, leaseDeadlineMs, leaseSignal);
+    } catch (error) {
+        // Running out of the read's own time before it was admitted (behind another task in this process) is the device being busy,
+        // as it is when the wait is for another process: not a timeout of the read.
+        if (!admitted && error instanceof OmlxError && error.reason === "omlx_task_deadline_exceeded") throw new OmlxError("omlx_resource_busy");
+        throw error;
+    }
 }

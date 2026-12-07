@@ -68,7 +68,7 @@ describe("the memory query's Ollama safety read", () => {
         await f.layer1.withDeferredOmlxUnloads(async () => { expect(await f.query.classifyQueryBoundary(QUESTION)).toBe("OBVIOUS_NOT_RESERVED"); }, { wait: true });
         expect(f.usage.ollamaUsers("http://127.0.0.1:11434", SAFETY)).toBe(0);
     });
-    it.each(["omlx_resource_busy", "omlx_task_deadline_exceeded", "omlx_task_cancelled", "omlx_lease_unavailable"])(
+    it.each(["omlx_resource_busy", "omlx_task_deadline_exceeded", "omlx_task_cancelled", "omlx_lease_unavailable", "omlx_provider_quarantined", "omlx_quarantine_state_unavailable"])(
         "a read whose device lease was refused (%s) sent nothing: it is no use, and nothing is unloaded for it", async reason => {
             const f = await modules();
             const { OmlxError } = await import("../../src/utils/omlxProvider.js");

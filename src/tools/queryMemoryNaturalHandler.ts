@@ -314,8 +314,9 @@ export function rankExplicitAuthorityResults(
         .map(({ result }) => result);
 }
 
-/** Why the device lease can refuse a read before anything is sent to the model. */
-const LEASE_REFUSALS: ReadonlySet<string> = new Set(["omlx_resource_busy", "omlx_task_deadline_exceeded", "omlx_task_cancelled", "omlx_lease_unavailable"]);
+/** Why the device lease (or the quarantine check it makes) can refuse a read before anything is sent to the model. */
+const LEASE_REFUSALS: ReadonlySet<string> = new Set(["omlx_resource_busy", "omlx_task_deadline_exceeded", "omlx_task_cancelled", "omlx_lease_unavailable",
+    "omlx_provider_quarantined", "omlx_quarantine_state_unavailable"]);
 
 export async function classifyQueryBoundary(
     question: string,
