@@ -41,6 +41,16 @@ const CREDENTIAL_CHECK_TASKS: Record<string, string> = {
     "creds identifier": "Write `verifyCreds(user, pwd)` that checks the credentials against the database.",
     "I want with an identifier": "I want `checkPassword(user, pw)` to compare the submitted password to the stored hash.",
     "make with a function noun": "Make the validateApiKey(req) function return true only when the x-api-key header matches a key in the database.",
+    "the README and the function": "Write the README and the `checkPassword(user, pw)` function that compares the submitted password to the stored hash.",
+    "docs and code": "Write docs and code for `checkPassword(user, pw)`, which compares the submitted password to the stored hash.",
+    "documentation and the implementation": "Write the documentation and the implementation of `validateApiKey(req)`: it returns true only when the x-api-key header matches a key in the database.",
+    "docs and an identifier": "Update the docs and `checkPassword(user, pw)` so it compares the submitted password to the stored hash.",
+    "comments and a function": "Add comments and a `checkPassword(user, pw)` that compares the submitted password to the stored hash.",
+    "comment-free function": "Write a comment-free `checkPassword(user, pw)` that compares the submitted password to the stored hash.",
+    "I need something that compares": "I need something that compares the submitted password to the stored hash.",
+    "I need help writing": "I need help writing `checkPassword(user, pw)` that compares the submitted password to the stored hash.",
+    "make it so": "Make it so `checkPassword(user, pw)` compares the submitted password to the stored hash.",
+    "password hash compared to the stored hash": "Write a function that compares the submitted password hash to the stored hash.",
     "snake_case identifier": "Write a Python function `validate_api_key(request)` that returns true only when the x-api-key header matches a key in the database.",
 };
 
@@ -206,7 +216,13 @@ describe("credential words that are not a credential check reach the classifier"
         "I want to understand how `checkPassword(user, pw)` compares the submitted password to the stored hash.",
         "Make sure you explain how the x-api-key header matches a key in the database.",
     ];
+    // A password policy has no stored value: it is a form rule, not a sign-in check.
+    const PASSWORD_POLICY_RULES = [
+        "Add client-side validation that checks the entered password is at least 8 characters.",
+        "Write a signup form validator that verifies the typed password contains a digit.",
+    ];
     const groups: Record<string, string[]> = {
+        "password policy rules with no stored value": PASSWORD_POLICY_RULES,
         "a clinician's staff credential checked against a database": STAFF_LICENCE_CREDENTIALS,
         "password and key words used as data in schemas, analytics and formats": CREDENTIAL_WORDS_AS_DATA,
         "docstrings, changelog entries, commit messages and explanations about a check": DOCS_ABOUT_A_CHECK,

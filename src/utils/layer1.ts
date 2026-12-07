@@ -302,17 +302,21 @@ const SUPPLIED = String.raw`(?:submitted|typed|entered|supplied|provided|incomin
 // What a credential is compared with. "expected" or "known" alone is any list.
 const STORED = String.raw`(?:stored|saved|hash\w*|bcrypt|argon\w*|database|db|secret)`;
 const MATCH_TARGET = String.raw`(?:${STORED}|admin|an?\s+key)`;
+// A credential, or its hash: "compares the submitted password hash to the stored hash".
+const CRED_HASH = String.raw`${CRED_WORD}(?:\s+hash(?:es)?)?`;
 const PIN_WORD = String.raw`(?:pins?|PINs?)`;
 const CRED_CHECK_PHRASES: readonly RegExp[] = [
     // "compares the submitted password to the stored hash"
     // The credential is followed at once by "to/against/with" (no free words:
     // "compares password reset rates with the database totals" is analytics).
-    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_WORD}\s+(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
-    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${CRED_WORD}\s+(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_HASH}\s+(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${CRED_HASH}\s+(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
     // "verifies the password against the bcrypt hash"
-    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${CRED_WORD}\s+(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
-    // "verifies the submitted password", "checks the entered API key"
-    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_WORD}\b`, "i"),
+    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${CRED_HASH}\s+(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    // "verifies the submitted password against the stored hash"; a password
+    // policy ("checks the entered password is at least 8 characters") has no
+    // stored value and is not a credential check
+    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_HASH}\s+(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
     // "the typed password matches the admin password", "the x-api-key header matches a key in the database"
     new RegExp(String.raw`\b${CRED_WORD}(?:\s+header)?\s+(?:match|matches|matched|equals?)\s+${GAP(3)}${MATCH_TARGET}\b`, "i"),
     // "implement password verification ... compare it to the stored hash"
@@ -359,12 +363,14 @@ const WRITE_VERBS = String.raw`(?:write|implement|create|build|add|modify|update
 const TEST_OBJECT = String.raw`(?:(?:a|an|the|some|more|new|failing)\s+)?(?:(?:unit|regression|integration|e2e|end-to-end|vitest|jest|pytest)\s+)?(?:tests?|specs?)\b(?!\s+(?:and|plus|&)\s+)`;
 // Not code: a docstring, comment, changelog entry, commit message, README or
 // translation ABOUT an existing check ("add a docstring to `check_password(`
-// that explains it compares ...") is documentation, not the check.
-const DOC_OBJECT = String.raw`(?:(?:a|an|the|some|more|new|short)\s+)?(?:docstrings?|comments?|changelog|commit\s+messages?|readme|jsdoc|translations?|release\s+notes?|documentation|docs?|explanations?)\b`;
+// that explains it compares ...") is documentation, not the check. "Docs and
+// code" and "comment-free" still ask for the code, as with TEST_OBJECT.
+const DOC_OBJECT = String.raw`(?:(?:a|an|the|some|more|new|short)\s+)?(?:docstrings?|comments?|changelog|commit\s+messages?|readme|jsdoc|translations?|release\s+notes?|documentation|docs?|explanations?)(?![\w-])(?!\s+(?:and|plus|&)\s+)`;
 // "I need", "I want", "make" and "give me" also open sentences that ask for no
 // code ("I want to understand how ...", "make sure you explain ..."): they count
-// only when a code noun or an identifier follows.
-const CODE_AHEAD = String.raw`(?=\s+(?:(?:a|an|the|new|this)\s+)?(?:[\w#+.-]+\s+)?(?:(?:function|method|helper|middleware|guard|handler|check|routine|script|class|module|hook|code|snippet|implementation|endpoint|route|validator|verifier)\b|[\`'"]*[A-Za-z_]\w*\())`;
+// only when a code noun, an identifier, or "help writing", "it so" or "something
+// that" follows (the credential phrase or identifier is still required).
+const CODE_AHEAD = String.raw`(?=\s+(?:(?:help\s+(?:writing|implementing|with)|it\s+so|something\s+that)\b|(?:(?:a|an|the|new|this)\s+)?(?:[\w#+.-]+\s+)?(?:(?:function|method|helper|middleware|guard|handler|check|routine|script|class|module|hook|code|snippet|implementation|endpoint|route|validator|verifier)\b|[\`'"]*[A-Za-z_]\w*\()))`;
 const PLAIN_WRITE_VERBS = String.raw`(?:write|implement|create|build|add|modify|update|fix|refactor|generate|rewrite)`;
 const OPEN_WRITE_VERBS = String.raw`(?:make|i\s+(?:need|want)|give\s+me)`;
 // A write verb that is not a member (".write(" in code), not part of a longer
