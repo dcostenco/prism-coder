@@ -457,18 +457,25 @@ install selects the classifier it has just downloaded.
 `omlx_classifier_not_advertised`. Prism never substitutes another model: choose another
 one, or make the model available again.
 
-**Automatic choice, once.** The first time Prism needs the classifier and none has been
-chosen, it reads the server's model list (a bounded, read-only call) and chooses from the
-registered models only, by one rule with no model ID in it: the model with the smallest
-known size among those listed with a known size and context window (a safety read is short
-and runs on every request, so the cheapest registered model), the lower model ID first on a
-tie. It writes the choice compare-and-set: it never overwrites a choice (even an empty
-one), never saves an environment override, and never runs inside an approved execution.
-It happens on inference, when a host task is prepared (before its binding is computed) and
+**Automatic choice, once, and only a qualified model.** The first time Prism needs the
+classifier and none has been chosen, it reads the server's model list (a bounded,
+read-only call) and chooses a model only when it is both registered on the server and
+qualified as a safety classifier in data: the classifier entries of the installer's
+download list. Size and name play no part: a small or general model nobody qualified must
+never become the safety gate on its own. When several qualify, the lower model ID wins.
+The choice is written compare-and-set: it never overwrites a choice (even an empty one),
+never saves an environment override, and never runs inside an approved execution. It
+happens on inference, when a host task is prepared (before its binding is computed) and
 after a dashboard save; the dashboard page itself never writes, so until one of those
-happens the page shows no safety model selected. With the server unreachable, or listing no
-model with a known size and context, nothing is chosen and oMLX calls refuse until you
-choose one.
+happens the page shows no safety model selected.
+
+**When no qualified model is registered, nothing is chosen** and every oMLX request is
+refused with `omlx_classifier_not_configured` and the step "Choose a safety model in
+Settings, Local AI, Models, Safety model". The rules floor alone never stands in for the
+classifier. You can still choose any registered model by hand: the page then warns that it
+is not qualified as a safety classifier, the choice is not blocked, and every result and
+the metrics ledger say so (`classifier_qualified: false`, header `classifier_qualified=false`,
+ledger column `classifier_qualified` = 0).
 
 `PRISM_OMLX_CLASSIFIER_MODEL` still wins, is fixed when the process starts, is
 shown read-only, and an invalid value refuses instead of falling back to the

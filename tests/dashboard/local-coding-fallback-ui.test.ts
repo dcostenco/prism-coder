@@ -41,7 +41,7 @@ function fixture(options: Options = {}) {
             managed: { supported: true, installed: true, models: [], freeDiskGB: 100, job: null, server: { connected: true } },
             fallbacks: { value: { coder: state.lists.coder, reviewer: state.lists.reviewer }, invalid: options.invalid === true, limit: options.limit ?? 3, primaries: { coder: PRIMARY, reviewer: PRIMARY } },
             tuning: { value: state.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: options.tuningInvalid === true },
-            classifier: { saved: state.saved, effective: options.locked ? CLASSIFIER : state.saved, registered: [PRIMARY, ...MODELS, CLASSIFIER], unavailable: false, locked: options.locked ?? null } });
+            classifier: { saved: state.saved, effective: options.locked ? CLASSIFIER : state.saved, registered: [PRIMARY, ...MODELS, CLASSIFIER], qualified: [CLASSIFIER], unavailable: false, locked: options.locked ?? null } });
     };
     dom.window.eval(localCodingScript());
     const doc = dom.window.document, w = dom.window as any;
@@ -184,8 +184,27 @@ describe("safety model", () => {
         await f.load();
         f.w.renderLocalClassifier({ canManage: true, classifier: { registered: [PRIMARY], saved: CLASSIFIER, unavailable: true, locked: null } });
         expect(f.el("local-classifier-detail").textContent).toContain("not listed by the server now");
-        f.w.renderLocalClassifier({ canManage: true, classifier: { registered: [PRIMARY, CLASSIFIER], saved: CLASSIFIER, unavailable: false, locked: null } });
+        f.w.renderLocalClassifier({ canManage: true, classifier: { registered: [PRIMARY, CLASSIFIER], qualified: [CLASSIFIER], saved: CLASSIFIER, unavailable: false, locked: null } });
         expect(f.el("local-classifier-detail").textContent).toBe("");
+    });
+    it("warns when the chosen model is not qualified as a safety classifier, and still lets it be saved", async () => {
+        const f = fixture({ saved: null });
+        await f.load();
+        const select = f.el("local-classifier-select") as HTMLSelectElement;
+        select.value = MODELS[0];
+        select.onchange!(new f.w.Event("change"));
+        expect(f.el("local-classifier-detail").textContent).toContain("not qualified as a safety classifier");
+        expect(f.el("local-classifier-detail").textContent).toContain("classifier_qualified=false");
+        await f.w.saveLocalClassifier({ preventDefault() {} });
+        expect(f.posts).toEqual([{ path: "/classifier-preference", body: { model: MODELS[0], revision: "a".repeat(64) } }]);
+        select.value = CLASSIFIER;
+        select.onchange!(new f.w.Event("change"));
+        expect(f.el("local-classifier-detail").textContent).toBe("");
+    });
+    it("shows the warning for a saved unqualified model as soon as the page loads", async () => {
+        const f = fixture({ saved: MODELS[1] });
+        await f.load();
+        expect(f.el("local-classifier-detail").textContent).toContain("not qualified as a safety classifier");
     });
     it("does not post an empty choice", async () => {
         const f = fixture({ saved: null });
@@ -237,7 +256,7 @@ describe("keep loaded", () => {
                 fallbacks: { value: { coder: [], reviewer: [] }, invalid: false, limit: 3, primaries: { coder: PRIMARY, reviewer: PRIMARY } },
                 keepLoaded: { value, invalid: false, default: false, limit: 64 },
                 tuning: { value: LOCAL_CODING_TUNING_DEFAULTS, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: false },
-                classifier: { saved: CLASSIFIER, effective: CLASSIFIER, registered: [PRIMARY, KEPT, CLASSIFIER], unavailable: false, locked: null } }) } as Response;
+                classifier: { saved: CLASSIFIER, effective: CLASSIFIER, registered: [PRIMARY, KEPT, CLASSIFIER], qualified: [CLASSIFIER], unavailable: false, locked: null } }) } as Response;
         }) as typeof fetch;
         dom.window.eval(localCodingScript());
         const w = dom.window as any, doc = dom.window.document;

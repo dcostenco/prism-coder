@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
 import type { InferDeps, PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { FREE_ENTITLEMENTS } from "../../src/utils/entitlements.js";
 
@@ -19,8 +20,8 @@ vi.mock("../../src/utils/localCodingSettings.js", async importOriginal => ({ ...
 vi.mock("../../src/utils/localImageSettings.js", async importOriginal => ({ ...await importOriginal<any>(), readLocalImageSettings: async () => ({}) }));
 vi.mock("../../src/utils/ddLogger.js", () => ({ ddLog: vi.fn() }));
 vi.mock("../../src/utils/inferenceMetrics.js", async importOriginal => ({ ...await importOriginal<any>(), recordInference: vi.fn(), formatInferenceMetrics: () => "" }));
-// The models the synthetic server lists: the safety model is chosen from these, once, when none is saved.
-const REGISTERED = [{ id: "synthetic-host-smallest", weightBytes: 2 * 1024 ** 3, contextTokens: 32_768 },
+// The models the synthetic server lists: the safety model is the one that is qualified in data, chosen once when none is saved.
+const REGISTERED = [{ id: OMLX_CLASSIFIER_CATALOGUE[0].id, weightBytes: 20 * 1024 ** 3, contextTokens: 32_768 },
     { id: PRIMARY, weightBytes: 9 * 1024 ** 3, contextTokens: 65_536 }];
 vi.mock("../../src/utils/omlxProvider.js", async importOriginal => ({ ...await importOriginal<any>(),
     inspectOmlxCodingModels: async () => REGISTERED,
@@ -158,7 +159,7 @@ describe("host-approved tasks", () => {
         const packet = body(await f.prismInferHandler({ ...ask(), local_backend: "omlx", local_model: PRIMARY }, f.deps));
         expect(packet.host_task.execution.local_fallback_models).toBeUndefined();
     });
-    it("with the classifier key absent, prepare then execute classifies with the smallest registered model", async () => {
+    it("with the classifier key absent, prepare then execute classifies with the registered model qualified in data", async () => {
         const f = await fixture();
 
         expect(await f.storage.getSetting(f.keys.OMLX_CLASSIFIER_MODEL_KEY, "", { fresh: true })).toBe("");

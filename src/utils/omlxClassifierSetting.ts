@@ -9,12 +9,19 @@ import { isLocalCodingModelId } from "./localCodingSettings.js";
 import { inApprovedExecution } from "./approvedExecutionScope.js";
 import { omlxClassifierPolicyConfigured } from "./omlxClassifierPolicy.js";
 import { inspectOmlxCodingModels } from "./omlxProvider.js";
+import { OMLX_CLASSIFIER_CATALOGUE } from "./omlxSetup.js";
 
 export const OMLX_CLASSIFIER_NOT_CONFIGURED = "omlx_classifier_not_configured";
 export const OMLX_CLASSIFIER_MODEL_INVALID = "omlx_classifier_model_invalid";
 // Operator configuration stays fixed until the host reloads, like its policy.
 const environmentOverride = process.env.PRISM_OMLX_CLASSIFIER_MODEL;
 const ABSENT = "\u0000classifier-absent";
+
+/** The models qualified to be the safety classifier, as data: the installer's classifier entries. Qualification is
+ * never inferred (not from size, not from a name); a model outside this list can still be chosen by hand, and is then
+ * flagged as unqualified wherever the choice is used. */
+export const qualifiedOmlxClassifierIds = (): readonly string[] => OMLX_CLASSIFIER_CATALOGUE.map(model => model.id);
+export const isQualifiedOmlxClassifier = (model: string | undefined): boolean => model !== undefined && qualifiedOmlxClassifierIds().includes(model);
 
 /** A model as the server lists it (the same observation the role and fallback selectors use). */
 export interface RegisteredOmlxModel { id: string; weightBytes?: number; contextTokens?: number }
@@ -37,18 +44,18 @@ export async function readSavedOmlxClassifier(): Promise<string | null> {
     return raw === ABSENT ? null : raw;
 }
 
-/** The automatic choice, from the registered models only: the model with the smallest known size among those the
- * server lists with a known size and context window (a safety read is short and runs on every request, so the
- * cheapest registered model), the lower model ID first on a tie. No model ID appears in this rule. */
-export function chooseRegisteredOmlxClassifier(models: readonly RegisteredOmlxModel[]): string | null {
-    const known = models.filter(model => isLocalCodingModelId(model.id) && Number.isSafeInteger(model.weightBytes) && model.weightBytes! > 0
-        && Number.isSafeInteger(model.contextTokens) && model.contextTokens! > 0);
-    known.sort((a, b) => a.weightBytes! - b.weightBytes! || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    return known[0]?.id ?? null;
+/** The automatic choice. Fail closed: only a model that is BOTH registered on the server AND qualified as a safety
+ * classifier in data (the installer's classifier entries) is ever chosen for the user. Size, name and position play no
+ * part: a small or general model that nobody qualified must never become the safety gate by default. Several qualified
+ * models: the lower model ID. None: nothing is chosen and oMLX requests are refused until one is chosen by hand. */
+export function chooseRegisteredOmlxClassifier(models: readonly RegisteredOmlxModel[], qualified: readonly string[] = qualifiedOmlxClassifierIds()): string | null {
+    const candidates = models.filter(model => isLocalCodingModelId(model.id) && qualified.includes(model.id)).map(model => model.id);
+    candidates.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    return candidates[0] ?? null;
 }
 
-/** Writes a registered model once, where none has been chosen: the key is absent and the server lists a model with
- * a known size and context (see chooseRegisteredOmlxClassifier). The list is read from the server, bounded and
+/** Writes a qualified, registered model once, where none has been chosen: the key is absent and the server lists a
+ * model the installer's data qualifies as a classifier (see chooseRegisteredOmlxClassifier). The list is read from the server, bounded and
  * read-only; an unreachable server chooses nothing. Compare-and-set: a chosen value is never overwritten. Never
  * persists an environment override and never runs inside an approved execution. Returns the saved value. */
 export async function migrateOmlxClassifierSetting(options: { registered?: () => Promise<readonly RegisteredOmlxModel[]> } = {}): Promise<string | null> {

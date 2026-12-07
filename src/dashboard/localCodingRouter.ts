@@ -10,7 +10,7 @@ import { getReclaimableMemoryBytes } from "../utils/availableMemory.js";
 import { readLocalImageSettings } from "../utils/localImageSettings.js";
 import { activateLocalAiSource, inspectLocalAiSource, localAiAssignments, localAiSnapshot, saveLocalAiModels, saveLocalAiImages, saveExecutionRoles,
     saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, saveLocalAiKeepLoaded, LocalAiConflict, LocalAiInputError, LocalAiLocked, type LocalAiSaveRevision } from "./localAiActions.js";
-import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierChange, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
+import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierChange, qualifiedOmlxClassifierIds, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_INPUT_MAX, LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, isOmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { configuredHostProfiles } from "../utils/executionRoles.js";
@@ -178,6 +178,8 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                 tuning: { value: snapshot.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS,
                     reserveFloorBytes: OMLX_RESERVE_FLOOR_BYTES, invalid: snapshot.tuningInvalid },
                 classifier: { saved: snapshot.classifier || null, effective: requiredClassifier, registered: discovered.omlx.map(model => model.id),
+                    // Qualification is data (the installer's classifier entries); any registered model can still be chosen by hand.
+                    qualified: qualifiedOmlxClassifierIds(),
                     // The saved (or fixed) model is not among those the server lists: reported, never replaced.
                     unavailable: (requiredClassifier ?? snapshot.classifier) ? discoveryErrors.omlx === null && !discovered.omlx.some(model => model.id === (requiredClassifier ?? snapshot.classifier)) : false,
                     locked: change.allowed ? null : change.reason, ...(classifier.reason ? { reason: classifier.reason } : {}) },

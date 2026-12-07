@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
 import type { InferDeps, PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { FREE_ENTITLEMENTS } from "../../src/utils/entitlements.js";
 import type { ContextFile } from "../../src/utils/contextFiles.js";
@@ -20,8 +21,8 @@ vi.mock("../../src/utils/localCodingSettings.js", async importOriginal => ({ ...
 vi.mock("../../src/utils/localImageSettings.js", async importOriginal => ({ ...await importOriginal<any>(), readLocalImageSettings: async () => ({}) }));
 vi.mock("../../src/utils/ddLogger.js", () => ({ ddLog: vi.fn() }));
 vi.mock("../../src/utils/inferenceMetrics.js", async importOriginal => ({ ...await importOriginal<any>(), recordInference: vi.fn(), formatInferenceMetrics: () => "" }));
-// The models the synthetic server lists: the safety model is the smallest of them, chosen once when none is saved.
-const REGISTERED = [{ id: "synthetic-files-smallest", weightBytes: 2 * 1024 ** 3, contextTokens: 32_768 }, { id: MODEL, weightBytes: 9 * 1024 ** 3, contextTokens: 65_536 }];
+// The models the synthetic server lists: the safety model is the one that is qualified in data, chosen once when none is saved.
+const REGISTERED = [{ id: OMLX_CLASSIFIER_CATALOGUE[0].id, weightBytes: 20 * 1024 ** 3, contextTokens: 32_768 }, { id: MODEL, weightBytes: 9 * 1024 ** 3, contextTokens: 65_536 }];
 vi.mock("../../src/utils/omlxProvider.js", async importOriginal => ({ ...await importOriginal<any>(),
     inspectOmlxCodingModels: async () => REGISTERED,
     withInferenceResourceLease: async (_uses: boolean, work: () => Promise<unknown>) => work(),

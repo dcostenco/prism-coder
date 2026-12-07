@@ -26,7 +26,7 @@ import { validateOmlxImageInput } from "../utils/omlxImages.js";
 import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, omlxGenerationStarted, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
 import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options, unloadServedOmlxModels } from "../utils/omlxLayer1.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, OMLX_CLASSIFIER_RESIDUAL, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
-import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
+import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, isQualifiedOmlxClassifier, migrateOmlxClassifierSetting, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
 import { fallbackCandidates, readLocalCodingFallbacks, readLocalCodingTuning, type StoredLocalCodingFallbacks,
     type StoredLocalCodingKeepLoaded, type StoredLocalCodingTuning } from "../utils/localCodingFallbacks.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, effectiveReserveBytes, type LocalCodingTuning } from "../utils/localCodingTuning.js";
@@ -664,6 +664,7 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
                 required: ["model", "reason"], additionalProperties: false,
             },
         },
+        classifier_qualified: { type: "boolean", enum: [false] },
         unload: { type: "string", enum: ["pending", "done"] },
         unloaded_after: { type: "boolean" },
         unload_reason: { type: "string" },
@@ -2350,6 +2351,8 @@ export interface PrismInferResult {
     fallback_attempts?: Array<{ model: string; reason: string }>;
     /** Whether the model that served this oMLX request was unloaded after it, under the request's device lease.
      *  Absent when nothing was considered (the runtime cannot unload, or no generation started). */
+    /** The safety model of this oMLX request is not qualified as a classifier in data: it was chosen by hand. Only ever false. */
+    classifier_qualified?: false;
     unload?: "pending" | "done";
     unloaded_after?: boolean;
     /** Why that model was not unloaded: `kept` (its keep-loaded setting), `pinned`, `busy`, `route_missing`,
@@ -3189,12 +3192,16 @@ const OMLX_FALLBACK_TRIGGERS: ReadonlySet<string> = new Set(["omlx_model_not_adv
     "omlx_not_admitted", "omlx_idle_unload_unsupported", "omlx_reclaim_victim_busy"]);
 /** The reasons the primary alone gets one bounded wait-and-retry for. */
 const OMLX_PRIMARY_RETRY_REASONS: ReadonlySet<string> = new Set(["omlx_reclaim_victim_busy", "omlx_not_admitted"]);
+/** What to do when no safety model is chosen. */
+const OMLX_CLASSIFIER_CHOOSE_STEP = "Choose a safety model in Settings \u2192 Local AI \u2192 Models \u2192 Safety model.";
 const OMLX_FALLBACK_BUDGET_EXHAUSTED = "omlx_fallback_budget_exhausted";
 /** What a fallback walk reports: every candidate refused (with its reason) and
  *  the primary it replaced. Absent unless a fallback list was in effect. */
 interface FallbackTrail { attempts: Array<{ model: string; reason: string }>; from?: { model: string; reason: string };
     /** The safety model of an oMLX request, once resolved: its read is a use like any other. */
-    classifierModel?: string }
+    classifierModel?: string;
+    /** Whether that model is qualified as a safety classifier in data; only ever set to false (a hand-chosen model). */
+    classifierQualified?: boolean }
 type OmlxAdmission = { target: OmlxTarget; refit: boolean; system?: string }
     | { reason: string; detection: boolean; budget?: NonNullable<PrismInferResult["context_budget"]> };
 
@@ -3202,8 +3209,8 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
     trail: FallbackTrail = { attempts: [] }): Promise<PrismInferResult> {
     const result = await runInferCore(args, deps, t0, temperature, image, cloudOnly, trail);
     // Untouched unless a fallback list was in effect and left a mark.
-    if (!trail.attempts.length && !trail.from) return result;
-    return { ...result, ...(trail.attempts.length ? { fallback_attempts: trail.attempts } : {}),
+    if (!trail.attempts.length && !trail.from && trail.classifierQualified !== false) return result;
+    return { ...result, ...(trail.classifierQualified === false ? { classifier_qualified: false } : {}), ...(trail.attempts.length ? { fallback_attempts: trail.attempts } : {}),
         ...(trail.from ? { fallback_from: trail.from } : {}) };
 }
 
@@ -3527,11 +3534,22 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // Resolved once per request and before any provider is contacted: an unset
         // classifier refuses here, so no candidate can reach generation without one.
         if (!image) {
-            try { classifierModelId = trail.classifierModel = await (deps.omlxClassifierModel ?? resolveOmlxClassifierModel)(); }
+            try {
+                classifierModelId = trail.classifierModel = await (deps.omlxClassifierModel ?? resolveOmlxClassifierModel)();
+                if (!isQualifiedOmlxClassifier(classifierModelId)) trail.classifierQualified = false;
+            }
             catch (error) {
                 const reason = error instanceof Error && error.message === OMLX_CLASSIFIER_NOT_CONFIGURED
                     ? OMLX_CLASSIFIER_NOT_CONFIGURED : OMLX_CLASSIFIER_MODEL_INVALID;
                 attempts.push({ tier: "layer1", reason });
+                // Nothing is chosen and nothing is guessed: no qualified safety model is registered or saved. The rules floor
+                // alone never stands in for it, and no model is picked by size.
+                if (reason === OMLX_CLASSIFIER_NOT_CONFIGURED) {
+                    if (wantReport) return { ...refusedResult(reason), next_step: OMLX_CLASSIFIER_CHOOSE_STEP };
+                    const refusal = new OmlxError(reason);
+                    refusal.message = `${reason}: ${OMLX_CLASSIFIER_CHOOSE_STEP}`;
+                    throw refusal;
+                }
                 if (wantReport) return refusedResult(reason);
                 throw new OmlxError(reason);
             }
@@ -5418,6 +5436,7 @@ export function inferResponseHeader(
         (result.clinical_sections ? ` ${formatClinicalSections(result.clinical_sections)}` : "") +
         (result.quality_gate_failed ? ` quality_gate_failed=true` : "") +
         (result.fallback_from ? ` fallback_from=${result.fallback_from.model}:${result.fallback_from.reason}` : "") +
+        (result.classifier_qualified === false ? " classifier_qualified=false" : "") +
         (result.unload === "pending" ? " unload=pending" : "") +
         (result.unloaded_after !== undefined ? ` unloaded_after=${result.unloaded_after}${result.unload_reason ? `:${result.unload_reason}` : ""}` : "") +
         (result.gate_outcome && result.gate_outcome.status !== "success"
@@ -5437,7 +5456,7 @@ export function inferResponseHeader(
 }
 
 const STRUCTURED_INFER_FIELDS = [
-    "selection", "host_handoff", "fallback_from", "fallback_attempts", "unload", "unloaded_after", "unload_reason", "unload_outcomes",
+    "selection", "host_handoff", "fallback_from", "fallback_attempts", "classifier_qualified", "unload", "unloaded_after", "unload_reason", "unload_outcomes",
     "output", "backend", "model_picked", "ram_free_mb", "latency_ms", "used_cloud",
     "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer", "refusal", "context_budget",
     "prompt_tokens", "completion_tokens", "quality_gate_failed", "entitlements_source", "output_origin",

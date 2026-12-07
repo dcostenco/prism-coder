@@ -70,6 +70,8 @@ export interface InferMetricRow {
     unload_outcomes?: string;
     /** How long the unloads after the request took, after its answer was returned. */
     unload_ms?: number;
+    /** 0 when the oMLX safety model was chosen by hand and is not qualified as a classifier; null otherwise. */
+    classifier_qualified?: number;
 }
 
 let client: ReturnType<typeof createClient> | null = null;
@@ -81,8 +83,8 @@ const LEDGER_UNAVAILABLE_ERROR = "Inference metrics ledger is unavailable";
 const INSERT_METRIC_SQL = `INSERT OR IGNORE INTO infer_metrics
     (ts, caller, mode, backend, model, used_cloud, gate_outcome,
      refusal_reason, prompt_tokens, completion_tokens, latency_ms, ram_free_mb,
-     source_event_id, history_turns, refusal_layer, layer1_second_read, fallback_from, unload_outcomes, unload_ms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+     source_event_id, history_turns, refusal_layer, layer1_second_read, fallback_from, unload_outcomes, unload_ms, classifier_qualified)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 function closeClient(context: string): void {
     const activeClient = client;
@@ -127,7 +129,8 @@ function ensureTable(): Promise<void> {
                     layer1_second_read TEXT,
                     fallback_from TEXT,
                     unload_outcomes TEXT,
-                    unload_ms INTEGER
+                    unload_ms INTEGER,
+                    classifier_qualified INTEGER
                 )`);
             // Existing ledgers predate external panel-spool ingestion. SQLite has
             // no ADD COLUMN IF NOT EXISTS, so use the repository's established
@@ -140,6 +143,7 @@ function ensureTable(): Promise<void> {
                 "fallback_from TEXT",
                 "unload_outcomes TEXT",
                 "unload_ms INTEGER",
+                "classifier_qualified INTEGER",
             ]) {
                 try {
                     await client.execute(`ALTER TABLE infer_metrics ADD COLUMN ${column}`);
@@ -231,7 +235,7 @@ function metricArgs(row: InferMetricRow): Array<string | number | null> {
         row.completion_tokens ?? null, row.latency_ms ?? null,
         row.ram_free_mb ?? null, row.source_event_id ?? null,
         row.history_turns ?? null, row.refusal_layer ?? null,
-        row.layer1_second_read ?? null, row.fallback_from ?? null, row.unload_outcomes ?? null, row.unload_ms ?? null,
+        row.layer1_second_read ?? null, row.fallback_from ?? null, row.unload_outcomes ?? null, row.unload_ms ?? null, row.classifier_qualified ?? null,
     ];
 }
 

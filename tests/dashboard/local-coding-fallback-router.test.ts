@@ -8,7 +8,11 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
+
 const GIB = 1024 ** 3;
+// A model the installer data qualifies as a safety classifier; the other synthetic models below are not.
+const QUALIFIED = OMLX_CLASSIFIER_CATALOGUE[0].id;
 const PRIMARY = "synthetic-router-primary";
 const CHOICES = ["synthetic-router-one", "synthetic-router-two", "synthetic-router-three"];
 const OLLAMA_ONLY = JSON.stringify({ backend: "ollama", source: "existing" });
@@ -70,14 +74,16 @@ describe("GET /api/local-coding carries the new records", () => {
         expect((await f.read()).revision).toBe(first.revision);
     });
     it("a save fills the absent choice afterwards, and the page then reads it", async () => {
+        inventory.push({ id: QUALIFIED, loaded: false, weightBytes: 9 * GIB, contextTokens: 32_768 });
         const f = await load({}, V2, true);
         const revision = (await f.read()).revision;
         expect((await f.post("/api/local-coding/tuning-preferences", { tuning: { maxFallbacks: 2 }, revision })).status).toBe(200);
-        // The registered model with the smallest known size; here every model has the same size, so the lowest ID.
-        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(CHOICES[0]);
-        expect((await f.read()).classifier).toMatchObject({ saved: CHOICES[0], unavailable: false });
+        // The only registered model that is qualified in data, however large; the smaller unqualified ones are never chosen.
+        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(QUALIFIED);
+        expect((await f.read()).classifier).toMatchObject({ saved: QUALIFIED, unavailable: false });
     });
     it("an image save returns the revision the next save needs, even where a later save would fill the safety model", async () => {
+        inventory.push({ id: QUALIFIED, loaded: false, weightBytes: 9 * GIB, contextTokens: 32_768 });
         const f = await load({}, V2, true);
         await f.read();
         const saved = await (await f.post("/api/local-coding/image-preferences", { backend: "omlx", models: { omlx: "synthetic-vision" } })).json();
@@ -85,10 +91,9 @@ describe("GET /api/local-coding carries the new records", () => {
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
         expect(saved.revision).toBe((await f.read()).revision);
         expect((await f.post("/api/local-coding/tuning-preferences", { tuning: { maxFallbacks: 2 }, revision: saved.revision })).status).toBe(200);
-        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(CHOICES[0]);
+        expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(QUALIFIED);
     });
-    it("a save with no registered model leaves it unset", async () => {
-        inventory = [];
+    it("a save with registered models but none qualified as a classifier leaves it unset, whatever their size", async () => {
         const f = await load();
         expect((await f.post("/api/local-coding/tuning-preferences", { tuning: { maxFallbacks: 2 }, revision: (await f.read()).revision })).status).toBe(200);
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
@@ -99,7 +104,7 @@ describe("GET /api/local-coding carries the new records", () => {
         const data = await f.read();
         expect(data.fallbacks).toMatchObject({ value: { coder: [CHOICES[1], CHOICES[0]] }, invalid: false, limit: 3, primaries: { coder: PRIMARY } });
         expect(data.tuning).toMatchObject({ value: keys.LOCAL_CODING_TUNING_DEFAULTS, bounds: keys.LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: false });
-        expect(data.classifier).toMatchObject({ locked: null, registered: [PRIMARY, ...CHOICES] });
+        expect(data.classifier).toMatchObject({ locked: null, registered: [PRIMARY, ...CHOICES], qualified: [QUALIFIED] });
         expect(JSON.stringify(data.classifier)).not.toContain("catalogue");
         expect(data.discovered.omlx).toHaveLength(4);
     });

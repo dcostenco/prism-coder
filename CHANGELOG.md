@@ -116,15 +116,17 @@ All notable changes to this project will be documented in this file.
 - The oMLX safety model is now a saved choice from the models the oMLX server has
   registered (its model list, the same source the roles, the fallback list and the
   Keep loaded list use), or the `PRISM_OMLX_CLASSIFIER_MODEL` environment override,
-  which wins and is shown read-only. The installer's download list decides no role.
-  Unset, every oMLX entry point refuses before any generation request
-  (`omlx_classifier_not_configured`; a memory question that needs a web lookup is
-  refused with `boundary_unavailable`). A saved model the server no longer lists is
-  reported as unavailable and is never replaced. A fresh managed install selects the
-  classifier it has just downloaded. When none is chosen, Prism chooses once, from the
-  registered models only, by one rule with no model ID in it: the smallest known size
-  among models listed with a known size and context window, the lower ID on a tie.
-  The write is compare-and-set and never overwrites a choice or saves an environment override.
+  which wins and is shown read-only. Any registered model can be chosen by hand; one
+  the installer's data does not qualify as a classifier is flagged with a warning, and
+  results and the ledger say `classifier_qualified: false`. A saved model the server no
+  longer lists is reported as unavailable and is never replaced. When none is chosen,
+  Prism chooses once, and only a model that is both registered and qualified as a
+  classifier in the installer's data (never by size or name; the lower ID on a tie).
+  With none qualified nothing is chosen and every oMLX request is refused with
+  `omlx_classifier_not_configured` and a step that says where to choose one; the rules
+  floor never stands in. A fresh managed install selects the classifier it has just
+  downloaded. The write is compare-and-set and never overwrites a choice or saves an
+  environment override.
   It happens on inference, host-task preparation and after a dashboard save; the
   dashboard page itself never writes. With no configured server, or without the
   classifier downloaded, choose it under Settings → Local AI → Models → Safety

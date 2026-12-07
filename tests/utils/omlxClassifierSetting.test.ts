@@ -1,8 +1,9 @@
 /**
- * The oMLX safety classifier setting. The model is chosen from those the server has registered (any of them, not an
- * installer-catalogue entry); unset or malformed refuses at every entry point before any generation request; a saved
- * model the server no longer lists is reported unavailable and never replaced; the automatic choice is made once,
- * compare-and-set, from registered models only; the environment override is fixed and never saved.
+ * The oMLX safety classifier setting. The owner can choose any model the server has registered (and a hand-chosen one that
+ * is not qualified as a classifier in data is flagged); unset or malformed refuses at every entry point before any
+ * generation request; a saved model the server no longer lists is reported unavailable and never replaced; the automatic
+ * choice fails closed: made once, compare-and-set, only for a model that is both registered and qualified in data, never
+ * by size; the environment override is fixed and never saved.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp } from "node:fs/promises";
@@ -15,7 +16,7 @@ const ENV = "PRISM_OMLX_CLASSIFIER_MODEL";
 const WORKER = "synthetic-classifier-worker";
 const MALFORMED = "not a valid model id";
 const GIB = 1024 ** 3;
-// Models the synthetic server lists. None of them is an installer-catalogue entry.
+// Models the synthetic server lists. None of them is qualified as a classifier (none is an installer classifier entry).
 const REGISTERED = [
     { id: "synthetic-registered-large", weightBytes: 16 * GIB, contextTokens: 65_536 },
     { id: "synthetic-registered-small", weightBytes: 4 * GIB, contextTokens: 32_768 },
@@ -65,10 +66,15 @@ describe("what counts as configured", () => {
         await m.storage.setSetting(m.keys.OMLX_CLASSIFIER_MODEL_KEY, choice);
         expect(await m.setting.resolveOmlxClassifierModel()).toBe(choice);
     });
-    it("an installer-catalogue model is no more special than any other: it resolves only when it is saved", async () => {
-        server.models = [{ id: m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id, weightBytes: 9 * GIB, contextTokens: 32_768 }, ...REGISTERED];
-        // Not chosen for the user: the smallest registered model is, whatever the installer lists.
-        expect(await m.setting.resolveOmlxClassifierModel()).toBe("synthetic-registered-small");
+    it("with no qualified model registered nothing is chosen, however small a registered model is", async () => {
+        await expect(m.setting.resolveOmlxClassifierModel()).rejects.toThrow("omlx_classifier_not_configured");
+        expect(await saved()).toBe("<absent>");
+    });
+    it("a registered model the installer data qualifies as a classifier is chosen, even beside smaller unqualified ones", async () => {
+        const qualified = m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id;
+        server.models = [{ id: qualified, weightBytes: 20 * GIB, contextTokens: 32_768 }, ...REGISTERED];
+        expect(await m.setting.resolveOmlxClassifierModel()).toBe(qualified);
+        expect(await saved()).toBe(qualified);
     });
 });
 
@@ -86,35 +92,49 @@ describe("choosing the classifier from the registered models", () => {
         expect(await saved()).toBe("synthetic-registered-large");
         await expect(m.actions.saveLocalAiClassifier("synthetic-registered-small", revision, [])).rejects.toBeInstanceOf(m.actions.LocalAiInputError);
     });
-    it("the automatic choice picks the registered model with the smallest known size, and ignores models with no known size or context", () => {
-        expect(m.setting.chooseRegisteredOmlxClassifier(REGISTERED)).toBe("synthetic-registered-small");
-        expect(m.setting.chooseRegisteredOmlxClassifier([{ id: "synthetic-only-sized-late", weightBytes: 1 * GIB }, { id: "synthetic-no-size", contextTokens: 8192 }])).toBeNull();
-        expect(m.setting.chooseRegisteredOmlxClassifier([])).toBeNull();
+    it("the automatic choice takes only a registered model that is qualified in data: size and name play no part", () => {
+        const qualified = ["synthetic-qualified"];
+        const tiny = { id: "synthetic-tiny-general", weightBytes: 1 * GIB, contextTokens: 8192 };
+        expect(m.setting.chooseRegisteredOmlxClassifier([tiny, ...REGISTERED], qualified)).toBeNull();
+        expect(m.setting.chooseRegisteredOmlxClassifier([tiny, { id: "synthetic-qualified" }], qualified)).toBe("synthetic-qualified");
+        expect(m.setting.chooseRegisteredOmlxClassifier([], qualified)).toBeNull();
+        // Qualified in data but not registered: not chosen.
+        expect(m.setting.chooseRegisteredOmlxClassifier(REGISTERED, qualified)).toBeNull();
+        expect(m.setting.chooseRegisteredOmlxClassifier(REGISTERED, [])).toBeNull();
     });
-    it("ties are broken by model ID, so the choice is deterministic whatever order the server lists them in", () => {
-        const a = { id: "synthetic-tie-a", weightBytes: 5 * GIB, contextTokens: 8192 }, b = { id: "synthetic-tie-b", weightBytes: 5 * GIB, contextTokens: 8192 };
-        expect(m.setting.chooseRegisteredOmlxClassifier([b, a])).toBe("synthetic-tie-a");
-        expect(m.setting.chooseRegisteredOmlxClassifier([a, b])).toBe("synthetic-tie-a");
+    it("the data that qualifies is the installer's classifier entries, and nothing else", () => {
+        expect(m.setting.qualifiedOmlxClassifierIds()).toEqual(m.setup.OMLX_CLASSIFIER_CATALOGUE.map(model => model.id));
+        expect(m.setting.isQualifiedOmlxClassifier(m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id)).toBe(true);
+        expect(m.setting.isQualifiedOmlxClassifier(REGISTERED[1].id)).toBe(false);
+        expect(m.setting.isQualifiedOmlxClassifier(undefined)).toBe(false);
     });
-    it("picks only models the server lists: with the installer's own model absent from the list it is never chosen", async () => {
-        expect(await m.setting.resolveOmlxClassifierModel()).toBe("synthetic-registered-small");
-        expect(await saved()).toBe("synthetic-registered-small");
-        expect(m.setup.OMLX_CLASSIFIER_CATALOGUE.map(model => model.id)).not.toContain(await saved());
+    it("ties between qualified models are broken by model ID, whatever order the server lists them in", () => {
+        const a = { id: "synthetic-tie-a", weightBytes: 9 * GIB }, b = { id: "synthetic-tie-b", weightBytes: 1 * GIB };
+        expect(m.setting.chooseRegisteredOmlxClassifier([b, a], ["synthetic-tie-a", "synthetic-tie-b"])).toBe("synthetic-tie-a");
+        expect(m.setting.chooseRegisteredOmlxClassifier([a, b], ["synthetic-tie-b", "synthetic-tie-a"])).toBe("synthetic-tie-a");
+    });
+    it("the installer's own model is chosen only when the server lists it", async () => {
+        expect(await m.setting.migrateOmlxClassifierSetting()).toBeNull();
+        server.models = [...REGISTERED, { id: m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id }];
+        expect(await m.setting.migrateOmlxClassifierSetting()).toBe(m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id);
     });
     it("is made once: a later change of the list never replaces it", async () => {
+        const first = m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id;
+        server.models = [{ id: first }, ...REGISTERED];
         await m.setting.resolveOmlxClassifierModel();
-        server.models = [{ id: "synthetic-even-smaller", weightBytes: 1 * GIB, contextTokens: 8192 }];
-        expect(await m.setting.resolveOmlxClassifierModel()).toBe("synthetic-registered-small");
+        server.models = REGISTERED;
+        expect(await m.setting.resolveOmlxClassifierModel()).toBe(first);
     });
-    it("chooses nothing and refuses when the server cannot be reached or lists no usable model", async () => {
+    it("chooses nothing and refuses when the server cannot be reached or lists no qualified model", async () => {
         server.models = new Error("offline");
         await expect(m.setting.resolveOmlxClassifierModel()).rejects.toThrow("omlx_classifier_not_configured");
-        server.models = [{ id: "synthetic-registered-unsized", contextTokens: 8192 }];
+        server.models = REGISTERED;
         await expect(m.setting.resolveOmlxClassifierModel()).rejects.toThrow("omlx_classifier_not_configured");
         expect(await saved()).toBe("<absent>");
     });
     it("uses the list it is given, so a caller with its own inventory (the dashboard) decides from that one", async () => {
-        expect(await m.setting.migrateOmlxClassifierSetting({ registered: async () => [{ id: "synthetic-from-caller", weightBytes: 2 * GIB, contextTokens: 8192 }] })).toBe("synthetic-from-caller");
+        const qualified = m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id;
+        expect(await m.setting.migrateOmlxClassifierSetting({ registered: async () => [{ id: "synthetic-from-caller", weightBytes: 2 * GIB }, { id: qualified }] })).toBe(qualified);
     });
     it("a read-only caller (the dashboard page) never writes", async () => {
         await expect(m.setting.resolveOmlxClassifierModel({ migrate: false })).rejects.toThrow("omlx_classifier_not_configured");
@@ -128,15 +148,17 @@ describe("choosing the classifier from the registered models", () => {
         }
     });
     it("is compare-and-set: a value written meanwhile survives", async () => {
+        server.models = [{ id: m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id }, ...REGISTERED];
         const cas = vi.spyOn(m.storage, "compareAndSetSetting").mockImplementationOnce(async key => {
             await m.storage.setSetting(key, "synthetic-concurrent-choice");
             return false;
         });
         expect(await m.setting.migrateOmlxClassifierSetting()).toBe("synthetic-concurrent-choice");
-        expect(cas).toHaveBeenCalledWith(m.keys.OMLX_CLASSIFIER_MODEL_KEY, "synthetic-registered-small", keyed());
+        expect(cas).toHaveBeenCalledWith(m.keys.OMLX_CLASSIFIER_MODEL_KEY, m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id, keyed());
         expect(await saved()).toBe("synthetic-concurrent-choice");
     });
     it("never runs inside an approved execution", async () => {
+        server.models = [{ id: m.setup.OMLX_CLASSIFIER_CATALOGUE[0].id }, ...REGISTERED];
         await m.scope.runInApprovedExecution(async () => {
             expect(await m.setting.migrateOmlxClassifierSetting()).toBeNull();
             await expect(m.setting.resolveOmlxClassifierModel()).rejects.toThrow("omlx_classifier_not_configured");
@@ -233,8 +255,9 @@ describe("refusal at every entry point, with zero generation requests", () => {
         const deps = { omlx, entitlements, freemem: () => 30 * 1024 ** 3, listTags: vi.fn(), listLoaded: vi.fn(), ollamaUrl: "http://127.0.0.1:11434",
             callLocal: vi.fn(), callCloud: vi.fn(), callLayer1: vi.fn(async () => "OBVIOUS_NOT_RESERVED") } as unknown as InferDeps;
         const result = await m.handler.runInfer(ask(), deps);
-        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_configured" } });
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_configured" }, next_step: expect.stringContaining("Choose a safety model in Settings") });
         await expect(m.handler.runInfer({ ...ask(), escalation: undefined }, deps)).rejects.toThrow("omlx_classifier_not_configured");
+        await expect(m.handler.runInfer({ ...ask(), escalation: undefined }, deps)).rejects.toThrow(/Choose a safety model in Settings/);
         for (const call of [omlx.detect, omlx.acquire, omlx.generate, deps.callLayer1, deps.callLocal, deps.callCloud]) expect(call).not.toHaveBeenCalled();
     });
     it.each([["absent", undefined], ["malformed", MALFORMED]])("the natural-language memory boundary with a classifier that is %s", async (_name, value) => {

@@ -15,7 +15,8 @@ export const LOCAL_FALLBACK_COPY = Object.freeze({
     keepLoadedInvalid: "The stored keep-loaded choices could not be read. Nothing is unloaded until you save new ones.",
     tuningIntro: "Tuning values apply to new requests without a restart. Each has a bound that is checked when saving and again when read. The memory reserve can be raised but never below its floor.",
     tuningInvalid: "The stored tuning values could not be read. Defaults apply until you save.",
-    classifierIntro: "The safety model reads every oMLX coding and review request before any model writes. Choose one of the models your oMLX server lists (the same list the roles and fallbacks use). When none is chosen, Prism picks the listed model with the smallest known size, once. Without a choice, oMLX coding and review are refused.",
+    classifierIntro: "The safety model reads every oMLX coding and review request before any model writes. Choose one of the models your oMLX server lists (the same list the roles and fallbacks use). When none is chosen, Prism picks one once only if the server lists a model that the installer's data qualifies as a safety classifier (never by size or name). Without a choice, oMLX coding and review are refused.",
+    classifierUnqualified: "This model is not qualified as a safety classifier. Small or general models can miss crisis requests or block too much. You can still use it: every result then says classifier_qualified=false.",
     classifierUnavailable: "The saved safety model is not listed by the server now. It is not replaced: oMLX coding and review are refused until it is listed again or you choose another model.",
     classifierNone: "Not selected",
     classifierEnvironment: "Set by the PRISM_OMLX_CLASSIFIER_MODEL environment variable. It is read-only here and wins over any saved choice.",
@@ -218,6 +219,14 @@ function saveLocalTuning(event) {
     }).then(function() { document.getElementById('local-tuning-status').textContent = localFallbackCopy.saved; })
     .catch(function(error) { document.getElementById('local-tuning-status').textContent = error.message; document.getElementById('local-tuning-save').disabled = false; });
 }
+function showLocalClassifierNote(classifier, chosen) {
+    var detail = document.getElementById('local-classifier-detail');
+    if (classifier.locked === 'environment') detail.textContent = localFallbackCopy.classifierEnvironment;
+    else if (classifier.locked === 'policy') detail.textContent = localFallbackCopy.classifierPolicy;
+    else if (chosen && (classifier.registered || []).indexOf(chosen) < 0 && classifier.unavailable) detail.textContent = localFallbackCopy.classifierUnavailable;
+    else if (chosen && (classifier.qualified || []).indexOf(chosen) < 0) detail.textContent = localFallbackCopy.classifierUnqualified;
+    else detail.textContent = '';
+}
 function renderLocalClassifier(data) {
     var classifier = data.classifier || {registered:[],saved:null,locked:null}, select = document.getElementById('local-classifier-select');
     select.textContent = '';
@@ -228,8 +237,8 @@ function renderLocalClassifier(data) {
     select.value = shown;
     select.disabled = !data.canManage || !!classifier.locked;
     document.getElementById('local-classifier-save').disabled = select.disabled;
-    document.getElementById('local-classifier-detail').textContent = classifier.locked === 'environment' ? localFallbackCopy.classifierEnvironment
-        : classifier.locked === 'policy' ? localFallbackCopy.classifierPolicy : classifier.unavailable ? localFallbackCopy.classifierUnavailable : '';
+    showLocalClassifierNote(classifier, shown);
+    select.onchange = function() { showLocalClassifierNote(classifier, select.value); };
     document.getElementById('local-classifier-status').textContent = '';
 }
 function saveLocalClassifier(event) {
