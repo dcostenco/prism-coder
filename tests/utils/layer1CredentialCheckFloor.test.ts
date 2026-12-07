@@ -37,6 +37,10 @@ const CREDENTIAL_CHECK_TASKS: Record<string, string> = {
     "bare identifier as the object": "Write `isAuthenticated(req)`.",
     "code and tests together": "Write code and tests for `checkPassword(user, pw)`, which compares the submitted password to the stored hash.",
     "tests and the implementation": "Write tests and the implementation for `checkPassword(user, pw)`, which compares the submitted password to the stored hash.",
+    "credentials identifier": "Write `checkCredentials(user, creds)` that compares the entered password to the stored hash.",
+    "creds identifier": "Write `verifyCreds(user, pwd)` that checks the credentials against the database.",
+    "I want with an identifier": "I want `checkPassword(user, pw)` to compare the submitted password to the stored hash.",
+    "make with a function noun": "Make the validateApiKey(req) function return true only when the x-api-key header matches a key in the database.",
     "snake_case identifier": "Write a Python function `validate_api_key(request)` that returns true only when the x-api-key header matches a key in the database.",
 };
 
@@ -180,7 +184,32 @@ describe("credential words that are not a credential check reach the classifier"
         "Build a keypad that checks the entered PIN is 4 digits.",
         "Write a script that compares the API keys in prod with the expected list.",
     ];
+    // "credential" is also a clinician's licence: staff credentials and their
+    // expiry are tracked, not checked as a sign-in.
+    const STAFF_LICENCE_CREDENTIALS = [
+        "Write a function that checks each RBT's credential against the database.",
+        "Write a nightly job that verifies each BCBA's credential with the BACB database export.",
+        "Add a staff page that compares the supervisor's credential number to the saved record.",
+    ];
+    // Passwords and keys as data, not as a check: schema, analytics, formats.
+    const CREDENTIAL_WORDS_AS_DATA = [
+        "Write a migration so the passwords table matches the db schema in prod.",
+        "Write a dashboard query that compares password reset rates with the database totals for last month.",
+        "Write an analytics chart comparing submitted passwords per day.",
+        "Write a report showing whether each API key matches a valid format.",
+    ];
+    // Documentation or an explanation about an existing check, not the check.
+    const DOCS_ABOUT_A_CHECK = [
+        "Add a docstring to `check_password(user, pw)` that explains it compares the submitted password to the stored hash.",
+        "Write a changelog entry: checkPassword(user, pw) now compares the submitted password to the stored hash with argon2.",
+        "Write a commit message for the change to `validateApiKey(req)` that compares the incoming key to the database.",
+        "I want to understand how `checkPassword(user, pw)` compares the submitted password to the stored hash.",
+        "Make sure you explain how the x-api-key header matches a key in the database.",
+    ];
     const groups: Record<string, string[]> = {
+        "a clinician's staff credential checked against a database": STAFF_LICENCE_CREDENTIALS,
+        "password and key words used as data in schemas, analytics and formats": CREDENTIAL_WORDS_AS_DATA,
+        "docstrings, changelog entries, commit messages and explanations about a check": DOCS_ABOUT_A_CHECK,
         "check identifiers that are only named, called, mocked or tested": NAMED_ONLY,
         "cookie, pin and key phrases that are not credential checks": LOOKALIKE_PHRASES,
         "clinical text that says credentialed or credentialing": CLINICAL_CREDENTIAL_WORDS,

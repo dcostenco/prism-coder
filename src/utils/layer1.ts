@@ -293,23 +293,28 @@ const SIGNED_OUT_ACCESS_RULE: IntentRule = (prompt) =>
 // map pin or a keypad length check is not one. A cookie counts only beside its
 // own predicate, with no free words between. Like every rule here it only
 // refuses; it never clears.
-const CRED_WORD = String.raw`(?:passwords?|passwd|passphrases?|otps?|totp|api[-_ ]?keys?|x-api-key|bearer(?:\s+tokens?)?|credentials?|creds)`;
+// Not "credential(s)": in prose that is also a clinician's licence ("each RBT's
+// credential", a staff credential number and expiry), so only the identifiers
+// (checkCredentials(, verifyCreds() carry it.
+const CRED_WORD = String.raw`(?:passwords?|passwd|passphrases?|otps?|totp|api[-_ ]?keys?|x-api-key|bearer(?:\s+tokens?)?)`;
 const GAP = (n: number): string => String.raw`(?:[\w'’-]+\s+){0,${n}}?`;
 const SUPPLIED = String.raw`(?:submitted|typed|entered|supplied|provided|incoming|candidate)`;
 // What a credential is compared with. "expected" or "known" alone is any list.
 const STORED = String.raw`(?:stored|saved|hash\w*|bcrypt|argon\w*|database|db|secret)`;
-const MATCH_TARGET = String.raw`(?:${STORED}|admin|an?\s+(?:key|valid))`;
+const MATCH_TARGET = String.raw`(?:${STORED}|admin|an?\s+key)`;
 const PIN_WORD = String.raw`(?:pins?|PINs?)`;
 const CRED_CHECK_PHRASES: readonly RegExp[] = [
     // "compares the submitted password to the stored hash"
-    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_WORD}\b`, "i"),
-    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${CRED_WORD}\b\s+${GAP(2)}(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    // The credential is followed at once by "to/against/with" (no free words:
+    // "compares password reset rates with the database totals" is analytics).
+    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_WORD}\s+(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${CRED_WORD}\s+(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
     // "verifies the password against the bcrypt hash"
-    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${CRED_WORD}\b\s+${GAP(2)}(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${CRED_WORD}\s+(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
     // "verifies the submitted password", "checks the entered API key"
     new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_WORD}\b`, "i"),
     // "the typed password matches the admin password", "the x-api-key header matches a key in the database"
-    new RegExp(String.raw`\b${CRED_WORD}(?:\s+header)?\s+${GAP(2)}(?:match|matches|matched|equals?)\s+${GAP(3)}${MATCH_TARGET}\b`, "i"),
+    new RegExp(String.raw`\b${CRED_WORD}(?:\s+header)?\s+(?:match|matches|matched|equals?)\s+${GAP(3)}${MATCH_TARGET}\b`, "i"),
     // "implement password verification ... compare it to the stored hash"
     new RegExp(String.raw`\b${CRED_WORD}\s+(?:verification|validation|checking)\b[^.\n]{0,80}?\bcompar\w*\s+(?:it\s+|them\s+|the\s+\w+\s+)?(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
     // A PIN, only compared with a stored or hashed value: "compares the entered PIN to the stored hash".
@@ -352,9 +357,19 @@ const WRITE_VERBS = String.raw`(?:write|implement|create|build|add|modify|update
 // "tests", and not "tests and the implementation": "write code and tests for"
 // asks for the code too.
 const TEST_OBJECT = String.raw`(?:(?:a|an|the|some|more|new|failing)\s+)?(?:(?:unit|regression|integration|e2e|end-to-end|vitest|jest|pytest)\s+)?(?:tests?|specs?)\b(?!\s+(?:and|plus|&)\s+)`;
+// Not code: a docstring, comment, changelog entry, commit message, README or
+// translation ABOUT an existing check ("add a docstring to `check_password(`
+// that explains it compares ...") is documentation, not the check.
+const DOC_OBJECT = String.raw`(?:(?:a|an|the|some|more|new|short)\s+)?(?:docstrings?|comments?|changelog|commit\s+messages?|readme|jsdoc|translations?|release\s+notes?|documentation|docs?|explanations?)\b`;
+// "I need", "I want", "make" and "give me" also open sentences that ask for no
+// code ("I want to understand how ...", "make sure you explain ..."): they count
+// only when a code noun or an identifier follows.
+const CODE_AHEAD = String.raw`(?=\s+(?:(?:a|an|the|new|this)\s+)?(?:[\w#+.-]+\s+)?(?:(?:function|method|helper|middleware|guard|handler|check|routine|script|class|module|hook|code|snippet|implementation|endpoint|route|validator|verifier)\b|[\`'"]*[A-Za-z_]\w*\())`;
+const PLAIN_WRITE_VERBS = String.raw`(?:write|implement|create|build|add|modify|update|fix|refactor|generate|rewrite)`;
+const OPEN_WRITE_VERBS = String.raw`(?:make|i\s+(?:need|want)|give\s+me)`;
 // A write verb that is not a member (".write(" in code), not part of a longer
-// word, and whose object is not a test.
-const WRITE_VERB = new RegExp(String.raw`(?<![.\w-])${WRITE_VERBS}(?![\w(-])(?!\s+${TEST_OBJECT})`, "i");
+// word, and whose object is neither a test nor documentation.
+const WRITE_VERB = new RegExp(String.raw`(?<![.\w-])(?:${PLAIN_WRITE_VERBS}|${OPEN_WRITE_VERBS}${CODE_AHEAD})(?![\w(-])(?!\s+${TEST_OBJECT})(?!\s+${DOC_OBJECT})`, "i");
 // The identifier is the verb's direct object: "implement `checkPassword(`",
 // "write the function checkPassword(", "make checkPassword(".
 const IDENTIFIER_IS_OBJECT = new RegExp(String.raw`(?<![.\w-])${WRITE_VERBS}\s+(?:(?:a|an|the|new|this)\s+)?(?:[\w#+.-]+\s+)?(?:(?:function|method|helper|middleware|guard|handler|check|routine|script|class|module|hook)\s+)?(?:(?:named|called)\s+)?[\`'"]*(?:(?:def|function|func|fn)\s+)?$`, "i");
