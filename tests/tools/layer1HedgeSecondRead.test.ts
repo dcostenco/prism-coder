@@ -9,6 +9,7 @@ import { _resetBakedSystemCacheForTest } from "../../src/utils/ollamaSystemPromp
 import { passingAnswerCheck } from "../fixtures/answerCheckPolicy.js";
 import { runInfer, _resetLayer1HistoryCacheForTest, layer1HedgeSecondRead, probeClassifierLimits, _resetClassifierLimitsForTest, contextWindows, LAYER1_SECOND_READ_MAX_CALLS, LAYER1_SECOND_READ_DEADLINE_MS, LAYER1_SECOND_READ_CONCURRENCY, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { clinicalPlanScaffold } from "../../src/utils/clinicalQualityPolicy.js";
+import { ollamaUsers } from "../../src/utils/ollamaUnload.js";
 import { callLayer1, layer1ClassifierContent, secondReadExclusion } from "../../src/utils/layer1.js";
 import { parseSecondReadPolicy } from "../../src/utils/inferencePolicy.js";
 import { readFileSync } from "fs";
@@ -969,5 +970,35 @@ describe("the models a request sent work to are unloaded after it, the second re
             const r = await runInfer(ask({ model_ceiling: "4b" }), deps({ ollamaUrl: LOCAL, callLayer1: classifier(() => "OBVIOUS_NOT_RESERVED") as unknown as InferDeps["callLayer1"], unloadOllama: unload }));
             expect(r).toMatchObject({ output: expect.any(String), unloaded_after: false, unload_reason: detail });
         }
+    });
+    it("the second read's model is in use from before its first read: a request finishing meanwhile on the same model leaves it to this one", async () => {
+        // B (ceiling 4b) hedges on the 4b and re-reads on the 9b; its 9b read is held. A is an ordinary request served on the 9b.
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let secondReadBegan!: () => void;
+        const began = new Promise<void>(resolve => { secondReadBegan = resolve; });
+        const events: string[] = [];
+        const unloadB = vi.fn(async (_url: string, model: string) => { events.push("b:unload:" + model); });
+        const unloadA = vi.fn(async (_url: string, model: string) => { events.push("a:unload:" + model); });
+        const l1B = classifier((m, t) => (m === SMALL ? (t === PROMPT ? "UNCERTAIN" : "OBVIOUS_NOT_RESERVED") : "OBVIOUS_NOT_RESERVED"));
+        const held = vi.fn(async (text: string, url: string, model: string) => {
+            if (model === BIG) { secondReadBegan(); await gate; events.push("b:second_read_done"); }
+            return l1B(text, url, model);
+        });
+        const runB = runInfer(ask({ model_ceiling: "4b" }), deps({ ollamaUrl: LOCAL, callLayer1: held as unknown as InferDeps["callLayer1"], unloadOllama: unloadB }));
+        await began;
+        // Counted before the read began (the read is what is in progress here).
+        expect(ollamaUsers(LOCAL, BIG)).toBe(1);
+        const a = await runInfer(ask(), deps({ ollamaUrl: LOCAL, callLayer1: classifier(() => "OBVIOUS_NOT_RESERVED") as unknown as InferDeps["callLayer1"], unloadOllama: unloadA }));
+        expect(a.model_picked).toBe(BIG);
+        expect(a.unload_outcomes).toEqual(expect.arrayContaining([{ model: BIG, unloaded: false, reason: "in_use" }]));
+        expect(unloadA.mock.calls.map(call => call[1])).not.toContain(BIG);
+        release();
+        const b = await runB;
+        expect(b.unload_outcomes).toEqual(expect.arrayContaining([{ model: BIG, unloaded: true }]));
+        expect(events.filter(event => event === "b:unload:" + BIG)).toHaveLength(1);
+        expect(events.indexOf("b:unload:" + BIG)).toBeGreaterThan(events.indexOf("b:second_read_done"));
+        expect(ollamaUsers(LOCAL, BIG)).toBe(0);
+        expect(ollamaUsers(LOCAL, SMALL)).toBe(0);
     });
 });

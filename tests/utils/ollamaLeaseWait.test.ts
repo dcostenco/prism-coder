@@ -25,13 +25,36 @@ describe("waiting for the device", () => {
         expect(await waiting).toBe("served");
         expect(ran).toBe(true);
     });
-    it("gives up with the deadline error when the holder never does, and runs nothing", async () => {
+    it("gives up as busy (not as a timeout) when the holder never does, and runs nothing", async () => {
         const port = await freePort(), stateDirectory = await mkdtemp(join(tmpdir(), "ollama-lease-wait-"));
         const holder = await acquireOmlxLease(port, { stateDirectory });
         let ran = false;
         const started = Date.now();
-        await expect(withOllamaResourceLease(async () => { ran = true; }, port, stateDirectory, 300)).rejects.toThrow("omlx_task_deadline_exceeded");
+        await expect(withOllamaResourceLease(async () => { ran = true; }, port, stateDirectory, 300)).rejects.toThrow("omlx_resource_busy");
         expect(ran).toBe(false);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        await holder();
+    });
+    it("never waits past the caller's own deadline, and says busy", async () => {
+        const port = await freePort(), stateDirectory = await mkdtemp(join(tmpdir(), "ollama-lease-wait-"));
+        const holder = await acquireOmlxLease(port, { stateDirectory });
+        let ran = false;
+        const started = Date.now();
+        // The default wait is 6 s; the caller has 300 ms.
+        await expect(withOllamaResourceLease(async () => { ran = true; }, port, stateDirectory, undefined, { deadlineMs: Date.now() + 300 }))
+            .rejects.toMatchObject({ reason: "omlx_resource_busy" });
+        expect(ran).toBe(false);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        await holder();
+    });
+    it("ends the wait when the caller cancels, as cancelled", async () => {
+        const port = await freePort(), stateDirectory = await mkdtemp(join(tmpdir(), "ollama-lease-wait-"));
+        const holder = await acquireOmlxLease(port, { stateDirectory });
+        const controller = new AbortController();
+        const started = Date.now();
+        const waiting = withOllamaResourceLease(async () => "never", port, stateDirectory, undefined, { signal: controller.signal });
+        setTimeout(() => controller.abort(), 200);
+        await expect(waiting).rejects.toMatchObject({ reason: "omlx_task_cancelled" });
         expect(Date.now() - started).toBeLessThan(2_000);
         await holder();
     });

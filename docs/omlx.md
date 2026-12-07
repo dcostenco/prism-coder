@@ -440,11 +440,15 @@ settles, a request that finishes while another still uses the model reports `in_
 the last user unloads it (unless kept loaded). A request that wants a model while an unload of it runs waits
 for the unload. oMLX requests hold the device exclusively, so they never overlap. The unload is sent only
 to Ollama on this machine (a loopback URL); for any other host every model is reported `remote` and
-nothing is sent. Another Prism process cannot overlap either (it needs the same device lease, and waits up
-to the unload window for it instead of failing), but it cannot be seen: a model another process left
+nothing is sent. The same place under any spelling (upper case, `localhost`, `127.0.0.1` or `::1`, a
+trailing slash) is one place for the count. The Layer 1 second read's model is counted from before its
+first read. A memory-query read whose device lease was refused sent nothing, so it is not a use.
+Another Prism process cannot overlap either (it needs the same device lease, and waits for it instead of
+failing: up to the unload window, and never past the request's own deadline or cancellation; running out
+of time there is reported as `omlx_resource_busy`, not as a timeout), but it cannot be seen: a model another process left
 warm is unloaded by this one all the same, and that is the residual risk. The unload's
-`unload_reason` names the model whose answer was served; when nothing generated it names the safety
-model. A memory query's Ollama safety read is unloaded once at the end of the query on the same rule.
+`unload_reason` names the model whose answer was served; when a generation started and failed it names
+the last model a generation was sent to; when nothing generated it names the safety model. A memory query's Ollama safety read is unloaded once at the end of the query on the same rule.
 
 ### Tuning
 

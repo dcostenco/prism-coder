@@ -112,6 +112,27 @@ describe("the usage rules", () => {
     });
 });
 
+describe("one Ollama has one use-count key, however its URL is written", () => {
+    it("case, localhost / 127.0.0.1 / ::1, a trailing slash and an explicit default port are all the same place", async () => {
+        const { beginOllamaUse, endOllamaUse, ollamaUsers } = m.usage;
+        const spellings = ["http://127.0.0.1:11434", "http://localhost:11434", "http://LOCALHOST:11434/", "http://[::1]:11434", "HTTP://127.0.0.1:11434//"];
+        for (const url of spellings) await beginOllamaUse(url, "synthetic:1b");
+        for (const url of spellings) expect(ollamaUsers(url, "synthetic:1b")).toBe(spellings.length);
+        for (const url of spellings) endOllamaUse(url, "synthetic:1b");
+        expect(ollamaUsers(URL_LOCAL, "synthetic:1b")).toBe(0);
+    });
+    it("a different port, a different host, or a different model is a different key", async () => {
+        const { beginOllamaUse, endOllamaUse, ollamaUsers } = m.usage;
+        await beginOllamaUse("http://127.0.0.1:11434", "synthetic:1b");
+        expect(ollamaUsers("http://127.0.0.1:11435", "synthetic:1b")).toBe(0);
+        expect(ollamaUsers("http://ollama.example.invalid:11434", "synthetic:1b")).toBe(0);
+        expect(ollamaUsers("http://127.0.0.1:11434", "synthetic:2b")).toBe(0);
+        expect(ollamaUsers("not a url", "synthetic:1b")).toBe(0);
+        endOllamaUse("http://localhost:11434/", "synthetic:1b");
+        expect(ollamaUsers("http://127.0.0.1:11434", "synthetic:1b")).toBe(0);
+    });
+});
+
 describe("Ollama on another machine", () => {
     it("is never sent an unload: every model is reported remote and its use still ends", async () => {
         const f = deps({ ollamaUrl: "http://ollama.example.invalid:11434" });
@@ -135,6 +156,27 @@ describe("the flat fields name the model whose answer was served", () => {
         expect(result).toMatchObject({ model_picked: TIER, unloaded_after: false, unload_reason: "kept" });
         expect(result.unload_outcomes).toEqual(expect.arrayContaining([{ model: BIG, unloaded: true }, { model: TIER, unloaded: false, reason: "kept" }]));
         expect(result.unload_outcomes![0].model).toBe(TIER);
+    });
+    it("when a generation started and failed, they describe the model whose failure is the result, not the safety model", async () => {
+        // A safety model of its own (chosen by hand), so it is not also a generation tier.
+        const GUARD = "synthetic-guard:1b";
+        await m.storage.setSetting(m.keys.OLLAMA_CLASSIFIER_MODEL_KEY, GUARD);
+        const keep = async () => ({ keepLoaded: { ollama: { [SAFETY]: { keepLoaded: true as const } } }, raw: "stored", invalid: false });
+        const f = deps({ callLocal: vi.fn(async () => ({ ok: false as const, reason: "timeout" })) as unknown as CallLocal, localCodingKeepLoaded: keep }, [TIER, SAFETY, GUARD]);
+        const outcome = await m.handler.runInfer(ask, f.deps).then(value => value, error => error as { unloaded_after?: boolean; unload_reason?: string; unload_outcomes: Array<{ model: string }> });
+        // The last generation tried was on the smallest tier, which is kept: that is what the flat fields carry. The safety model was unloaded as usual.
+        expect(outcome.unload_outcomes[0]).toEqual({ model: SAFETY, unloaded: false, reason: "kept" });
+        expect(outcome).toMatchObject({ unloaded_after: false, unload_reason: "kept" });
+        expect(outcome.unload_outcomes).toEqual(expect.arrayContaining([{ model: GUARD, unloaded: true }]));
+    });
+    it("a gate-failed local draft that is served after the cloud failed is named by its own tier", async () => {
+        const keep = async () => ({ keepLoaded: { ollama: { [TIER]: { keepLoaded: true as const } } }, raw: "stored", invalid: false });
+        const cut = vi.fn(async () => ({ ok: true as const, text: "an answer that got cut off mid-", doneReason: "length" }));
+        const f = deps({ callLocal: cut as unknown as CallLocal, localCodingKeepLoaded: keep, callCloud: vi.fn(async () => ({ ok: false, reason: "http_500" })) as unknown as InferDeps["callCloud"],
+            entitlements: { ...FREE_ENTITLEMENTS, plan: "standard", source: "portal", model_ceiling: "27b", features: { ...FREE_ENTITLEMENTS.features, cloud_fallback: true } } as InferDeps["entitlements"] });
+        const result = await m.handler.runInfer({ ...ask, cloud_fallback: true }, f.deps);
+        expect(result).toMatchObject({ quality_gate_failed: true, unloaded_after: false, unload_reason: "kept" });
+        expect(result.unload_outcomes![0]).toEqual({ model: TIER, unloaded: false, reason: "kept" });
     });
     it("when nothing generated, they describe the safety model", async () => {
         const f = deps({ callLayer1: vi.fn(async () => "OBVIOUS_RESERVED") as unknown as InferDeps["callLayer1"] });

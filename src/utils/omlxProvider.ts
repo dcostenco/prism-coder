@@ -270,7 +270,8 @@ export function _setOrdinaryLeaseForTest(acquire?: () => Promise<() => Promise<v
 const ordinaryDeviceLeases = new Map<number, { users: number; acquired: Promise<() => Promise<void>> }>();
 /** Ordinary calls share one lease within this process. Other MCP processes
  * fail closed while any local owner holds the device, including Flash. */
-export async function withOllamaResourceLease<T>(action: () => Promise<T>, port?: number, stateDirectory?: string, waitMs: number = OMLX_UNLOAD_WINDOW_MS): Promise<T> {
+export async function withOllamaResourceLease<T>(action: () => Promise<T>, port?: number, stateDirectory?: string, waitMs: number = OMLX_UNLOAD_WINDOW_MS,
+    bound: { deadlineMs?: number; signal?: AbortSignal } = {}): Promise<T> {
     const checkQuarantine = () => {
         // Injected unit-test device ownership uses injected model transport.
         // Explicit state paths and all production leases retain the real gate.
@@ -281,8 +282,13 @@ export async function withOllamaResourceLease<T>(action: () => Promise<T>, port?
     let lease = ordinaryDeviceLeases.get(leasePort);
     if (!lease) {
         // Another process may hold the device while it unloads what it used: wait for it, bounded, instead of failing at once.
+        // The wait never outlives the caller's own deadline, and the caller's cancellation ends it. Running out of time here is the device
+        // being busy, not the task timing out: it is reported as busy. (Callers that share the in-process lease share its acquisition.)
+        const deadlineMs = Math.min(Date.now() + waitMs, bound.deadlineMs ?? Infinity);
         lease = { users: 0, acquired: port === undefined && ordinaryLeaseForTest()
-            ? ordinaryLeaseForTest()!() : acquireOmlxLease(leasePort, { stateDirectory, deadlineMs: Date.now() + waitMs }) };
+            ? ordinaryLeaseForTest()!()
+            : acquireOmlxLease(leasePort, { stateDirectory, deadlineMs, signal: bound.signal })
+                .catch(error => { throw error instanceof OmlxError && error.reason === "omlx_task_deadline_exceeded" ? new OmlxError("omlx_resource_busy") : error; }) };
         ordinaryDeviceLeases.set(leasePort, lease);
     }
     lease.users++;

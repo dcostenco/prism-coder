@@ -410,6 +410,8 @@ export async function layer1HedgeSecondRead(o: {
     concurrency?: number;
     /** The owning run tracks classifier/probe promises until settlement. */
     track?: (promise: Promise<unknown>) => void;
+    /** Called with the larger model just before the first read that is sent to it: the run counts it as in use from then on. */
+    beforeReads?: (model: string) => Promise<void>;
 }): Promise<{ ran: boolean; model: string | null; verdict: Layer1Verdict; outcome: string; decidedBy?: string }> {
     const now = o.now ?? (() => performance.now());
     // The clock starts here, before the residency and limits probes.
@@ -537,6 +539,7 @@ export async function layer1HedgeSecondRead(o: {
     // The first read runs alone: it is the read most likely to refuse, and
     // alone it answers in one read's time. Two in flight made each read slower
     // and a refusal wait for the other read. The rest run paired.
+    await o.beforeReads?.(big);
     await worker(1);
     if (!halted) await Promise.all(Array.from({ length: Math.max(1, Math.min(o.concurrency ?? LAYER1_SECOND_READ_CONCURRENCY, reads.length - next)) }, () => worker()));
     // A refusal from any read outranks another read's hedge, error or lateness.
@@ -3094,19 +3097,23 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             // oMLX: every model a generation started on. Ollama: every model the request sent work to.
             const ollamaServed = usesOmlx ? [] : [...(trail.ollamaServed ?? [])];
             const unloadsToDo = usesOmlx ? !!runtime?.unloadIdle && served.size > 0 : ollamaServed.length > 0;
+            // The model the result stands on: the one whose answer was served, else (a generation started and failed) the last
+            // model a generation was sent to, which is the failure's own. Neither: the safety model stands for the request.
+            const lastGenerator = usesOmlx ? [...served.keys()].filter(model => model !== trail.classifierModel).pop()
+                : [...(trail.ollamaGenerating ?? [])].pop();
+            const resultModel = trail.answerModel ?? lastGenerator;
             const finishing = (async (): Promise<UnloadSettlement> => {
                 const began = Date.now();
                 let reports: OmlxUnloadReport[] = [];
                 try {
-                    if (unloadsToDo) reports = usesOmlx ? await unloadServedOmlxModels(runtime!, orderServed(served, trail.classifierModel, trail.answerModel), deps.localCodingKeepLoaded)
-                        : await unloadServedOllamaModels(deps.ollamaUrl, orderOllamaServed(ollamaServed, trail.classifierModel, trail.ollamaGenerating ?? new Set(), trail.ollamaHelpers ?? new Set(), trail.answerModel), deps.localCodingKeepLoaded, deps.unloadOllama ?? unloadOllamaModel);
+                    if (unloadsToDo) reports = usesOmlx ? await unloadServedOmlxModels(runtime!, orderServed(served, trail.classifierModel, resultModel), deps.localCodingKeepLoaded)
+                        : await unloadServedOllamaModels(deps.ollamaUrl, orderOllamaServed(ollamaServed, trail.classifierModel, trail.ollamaGenerating ?? new Set(), trail.ollamaHelpers ?? new Set(), resultModel), deps.localCodingKeepLoaded, deps.unloadOllama ?? unloadOllamaModel);
                 }
                 catch (error) { debugLog(`[prism_infer] unload after use failed: ${error instanceof Error ? error.message : error}`); }
                 try { await releaseDevice?.(); }
                 catch (error) { debugLog(`[prism_infer] device release failed: ${error instanceof Error ? error.message : error}`); }
                 return { reports, unloadMs: Date.now() - began, classifier: trail.classifierModel,
-                    // The model whose answer was served; with no answer, none (the safety model stands for the request).
-                    answering: trail.answerModel && reports.some(report => report.model === trail.answerModel) ? trail.answerModel : undefined };
+                    answering: resultModel && reports.some(report => report.model === resultModel) ? resultModel : undefined };
             })();
             if (!unloadsToDo || deps.awaitUnload) {
                 const settled = await finishing;
@@ -3138,7 +3145,7 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             return undefined;
         };
         const leased = usesOmlx ? withInferenceResourceLease(true, work, executionDeadline, context?.signal)
-            : withInferenceResourceLease(false, () => withOllamaResourceLease(work), executionDeadline, context?.signal);
+            : withInferenceResourceLease(false, () => withOllamaResourceLease(work, undefined, undefined, undefined, { deadlineMs: executionDeadline, signal: context?.signal }), executionDeadline, context?.signal);
         void leased.then(result => { if (result !== undefined) answered(result); }, failed);
         return await early;
     } catch (error) {
@@ -4184,6 +4191,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     probeClassifierLimits: deps.probeClassifierLimits ?? probeClassifierLimits,
                     policy: await (deps.secondReadPolicy ?? getSecondReadPolicy)().catch(() => null),
                     track: deps.trackPromise,
+                    // The larger model is in use from its first read, so no other request unloads it under the read.
+                    beforeReads: model => serveOllama(trail, deps.ollamaUrl, model, "helper"),
                 });
                 entMeta.layer1_second_read = second.outcome;
                 if (!second.ran) {
@@ -4404,7 +4413,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
     // Walk the tier table top → bottom, capped by model_ceiling. Each tier
     // logs its skip reason ("not_pulled" / "ram_insufficient" / fail reason)
     // so the caller can see exactly why each tier was bypassed.
-    let localDraft: { output: string; repaired: boolean; tier: string; gateReason?: string; promptTokens?: number; completionTokens?: number } | null = null;
+    let localDraft: { output: string; repaired: boolean; tier: string; model?: string; gateReason?: string; promptTokens?: number; completionTokens?: number } | null = null;
     // A local answer to a conversation the answer check rejected or did not check: never served as answer text.
     let withheldReason: "answer_ungrounded" | "answer_unverified" | null = null;
     let confirmedLocalExhaustion = false;
@@ -5112,7 +5121,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     // An answer grounding rejected or could not check is not kept: it is never served.
                     // Nor is any draft of a conversation's answer, whatever its shape.
                     if ((args.messages?.length ?? 0) === 0 && (gate.reason === "hard_truncation" || gate.reason === "loop_detected")) {
-                        localDraft = { output, repaired: outputRepaired, tier: tier.tag, gateReason: gate.reason, promptTokens: result.promptTokens, completionTokens: result.completionTokens };
+                        localDraft = { output, repaired: outputRepaired, tier: tier.tag, model: omlxTarget ? omlxTarget.model : ollamaName, gateReason: gate.reason, promptTokens: result.promptTokens, completionTokens: result.completionTokens };
                     }
                     if (gate.reason === "ungrounded" || gate.reason === "unverified") withheldReason = `answer_${gate.reason}`;
                     break;
@@ -5220,6 +5229,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
     }
     if (localDraft) {
         debugLog(`[prism_infer] cloud failed, serving gate-failed local draft from ${localDraft.tier}`);
+        // The draft's model is the one whose answer is served, whatever tier answered after it.
+        if (localDraft.model) trail.answerModel = localDraft.model;
         return await applyVerification(localDraft.output, gatedArgs, deps, {
             backend: ollamaBackendLabel(localDraft.tier),
             model_picked: localDraft.tier,

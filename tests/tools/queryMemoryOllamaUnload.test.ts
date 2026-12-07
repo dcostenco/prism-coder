@@ -68,4 +68,22 @@ describe("the memory query's Ollama safety read", () => {
         await f.layer1.withDeferredOmlxUnloads(async () => { expect(await f.query.classifyQueryBoundary(QUESTION)).toBe("OBVIOUS_NOT_RESERVED"); }, { wait: true });
         expect(f.usage.ollamaUsers("http://127.0.0.1:11434", SAFETY)).toBe(0);
     });
+    it.each(["omlx_resource_busy", "omlx_task_deadline_exceeded", "omlx_task_cancelled", "omlx_lease_unavailable"])(
+        "a read whose device lease was refused (%s) sent nothing: it is no use, and nothing is unloaded for it", async reason => {
+            const f = await modules();
+            const { OmlxError } = await import("../../src/utils/omlxProvider.js");
+            const { callLayer1 } = await import("../../src/utils/layer1.js");
+            vi.mocked(callLayer1).mockRejectedValue(new OmlxError(reason));
+            await f.layer1.withDeferredOmlxUnloads(async () => { await expect(f.query.classifyQueryBoundary(QUESTION)).rejects.toMatchObject({ reason }); }, { wait: true });
+            expect(f.usage.unloadOllamaModel).not.toHaveBeenCalled();
+            expect(f.usage.ollamaUsers("http://127.0.0.1:11434", SAFETY)).toBe(0);
+        });
+    it("a read that failed some other way may have reached the model: it ends as a read does, with its unload", async () => {
+        const f = await modules();
+        const { callLayer1 } = await import("../../src/utils/layer1.js");
+        vi.mocked(callLayer1).mockRejectedValue(new Error("transport"));
+        await f.layer1.withDeferredOmlxUnloads(async () => { await expect(f.query.classifyQueryBoundary(QUESTION)).rejects.toThrow("transport"); }, { wait: true });
+        expect(vi.mocked(f.usage.unloadOllamaModel)).toHaveBeenCalledTimes(1);
+        expect(f.usage.ollamaUsers("http://127.0.0.1:11434", SAFETY)).toBe(0);
+    });
 });

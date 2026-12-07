@@ -28,6 +28,8 @@ import {
 import { debugLog } from "../utils/logger.js";
 import { localCodingPreference } from "../utils/localCodingPreference.js";
 import { resolveOllamaClassifier } from "../utils/ollamaClassifierSetting.js";
+import { OmlxError } from "../utils/omlxProvider.js";
+import { endOllamaUse } from "../utils/ollamaUnload.js";
 import { beginOllamaBoundaryRead, classifyOmlxBoundary, finishOllamaBoundaryRead, withDeferredOmlxUnloads } from "../utils/omlxLayer1.js";
 import { getAvailableMemoryBytes } from "../utils/availableMemory.js";
 import { parseNLQuery } from "../utils/nlQuery.js";
@@ -312,6 +314,9 @@ export function rankExplicitAuthorityResults(
         .map(({ result }) => result);
 }
 
+/** Why the device lease can refuse a read before anything is sent to the model. */
+const LEASE_REFUSALS: ReadonlySet<string> = new Set(["omlx_resource_busy", "omlx_task_deadline_exceeded", "omlx_task_cancelled", "omlx_lease_unavailable"]);
+
 export async function classifyQueryBoundary(
     question: string,
 ): Promise<Layer1Verdict> {
@@ -341,8 +346,17 @@ export async function classifyQueryBoundary(
     if (!installed.has(model)) return "ERROR";
     // The read uses this model: no other request unloads it meanwhile, and it is unloaded after the query (unless kept loaded).
     await beginOllamaBoundaryRead(PRISM_LOCAL_LLM_URL, model);
-    try { return await callLayer1(question, PRISM_LOCAL_LLM_URL, model); }
-    finally { await finishOllamaBoundaryRead(PRISM_LOCAL_LLM_URL, model); }
+    let read: Layer1Verdict;
+    try { read = await callLayer1(question, PRISM_LOCAL_LLM_URL, model); }
+    catch (error) {
+        // A read the device lease refused sent nothing to the model: it is not a use, so there is nothing to unload. (Any other
+        // failure may have reached the model, and ends as a read does.)
+        if (error instanceof OmlxError && LEASE_REFUSALS.has(error.reason)) { endOllamaUse(PRISM_LOCAL_LLM_URL, model); throw error; }
+        await finishOllamaBoundaryRead(PRISM_LOCAL_LLM_URL, model);
+        throw error;
+    }
+    await finishOllamaBoundaryRead(PRISM_LOCAL_LLM_URL, model);
+    return read;
 }
 
 const DEFAULT_DEPS: QueryMemoryNaturalDeps = {

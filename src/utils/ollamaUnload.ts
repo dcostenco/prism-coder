@@ -9,7 +9,16 @@ import type { StoredLocalCodingKeepLoaded } from "./localCodingFallbacks.js";
 const users = new Map<string, number>();
 /** Unloads that are running, by model: a request that wants to use the model waits for it instead of meeting a half-unloaded one. */
 const unloading = new Map<string, Promise<unknown>>();
-const keyOf = (url: string, model: string) => `${url}\u0000${model}`;
+/** One key for one Ollama: the host in lower case, this machine under any of its names, no trailing slash. */
+function keyOf(url: string, model: string): string {
+    let place: string;
+    try {
+        const parsed = new URL(url);
+        const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+        place = `${parsed.protocol}//${["localhost", "127.0.0.1", "::1"].includes(host) ? "loopback" : host}:${parsed.port || (parsed.protocol === "https:" ? "443" : "80")}${parsed.pathname.replace(/\/+$/, "")}`;
+    } catch { place = url.trim().toLowerCase().replace(/\/+$/, ""); }
+    return `${place}\u0000${model}`;
+}
 /** How many requests of this process are using the model now. */
 export const ollamaUsers = (url: string, model: string): number => users.get(keyOf(url, model)) ?? 0;
 /** A request is about to send work to the model. Waits for an unload of it that is running. Call `endOllamaUse` once when the request settles. */

@@ -14,6 +14,12 @@ All notable changes to this project will be documented in this file.
   unreadable settings store is no choice for the Ollama safety model, and the dashboard writes
   the safety model only when it changes. Tests can no longer bind the machine-wide device lease
   port, and their injected lease survives a module reset.
+- Ollama unload, review follow-ups: the Layer 1 second read's model is counted as in use from
+  before its first read, so a request finishing meanwhile on that model leaves it to the second
+  read; the wait for the device lease is bounded by the request's own deadline and cancellation
+  (running out of time is `omlx_resource_busy`, not a timeout); the flat unload fields name the
+  last model a generation was sent to when it failed; a memory-query read whose lease was refused
+  is not counted as a use; and one Ollama is one use-count key however its URL is written.
 - The Ollama unload after a request now covers the helper models too: the larger model of the
   Layer 1 second read, when it ran, is unloaded after the model that answered, the safety model
   last, unless it is kept loaded (the answer check goes to the model that answered). When an
