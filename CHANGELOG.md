@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
+- The Ollama unload after a request now covers the helper models too: the larger model of the
+  Layer 1 second read, when it ran, is unloaded after the model that answered, the safety model
+  last, unless it is kept loaded (the answer check goes to the model that answered). When an
+  Ollama unload fails, `unload_reason` says why (`http_<status>`, `timeout`, `unconfirmed` or
+  `network`) instead of a bare failure.
 - Ollama models now follow the same keep-loaded rule as oMLX ones. After a request, every
   Ollama model it sent work to (the generating model and the safety model's read) is
   unloaded with a generate request carrying `keep_alive: 0`, in the background after the

@@ -15,6 +15,8 @@ let m: { handler: typeof import("../../src/tools/prismInferHandler.js"); storage
 beforeEach(async () => {
     vi.resetModules();
     vi.stubEnv("PRISM_CONFIG_PATH", join(await mkdtemp(join(tmpdir(), "ollama-keep-loaded-")), "config.db"));
+    // A fresh module has no test lease: the machine-wide device lease must not decide a test (another test file may hold it).
+    (await import("../../src/utils/omlxProvider.js"))._setOrdinaryLeaseForTest(async () => async () => {});
     m = { handler: await import("../../src/tools/prismInferHandler.js"), storage: await import("../../src/storage/configStorage.js"), keys: await import("../../src/utils/localCodingTuning.js") };
 });
 afterEach(() => { m.storage.closeConfigStorage(); vi.unstubAllEnvs(); });

@@ -135,6 +135,17 @@ describe("oMLX transport and resource protection", () => {
         const failure = vi.fn(async () => new Response(FAKE_KEY, { status: 500 })) as unknown as typeof fetch;
         await expect(unloadOllamaModel("http://127.0.0.1:11434", "any-model", failure)).rejects.toThrow("omlx_ollama_unload_failed");
     });
+    it("says why an unload failed, without relaying what the server sent: a status, a timeout, an unconfirmed acknowledgement or the network", async () => {
+        const why = async (fetchImpl: typeof fetch) => (await unloadOllamaModel("http://127.0.0.1:11434", "any-model", fetchImpl).catch(error => error)) as Error & { detail?: string };
+        expect((await why(vi.fn(async () => new Response(FAKE_KEY, { status: 500 })) as unknown as typeof fetch)).detail).toBe("http_500");
+        expect((await why(vi.fn(async () => new Response(FAKE_KEY, { status: 404 })) as unknown as typeof fetch)).detail).toBe("http_404");
+        expect((await why(vi.fn(async () => new Response(JSON.stringify({ done: false }))) as unknown as typeof fetch)).detail).toBe("unconfirmed");
+        expect((await why(vi.fn(async () => { throw Object.assign(new Error("slow"), { name: "TimeoutError" }); }) as unknown as typeof fetch)).detail).toBe("timeout");
+        expect((await why(vi.fn(async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch)).detail).toBe("network");
+        const error = await why(vi.fn(async () => new Response(FAKE_KEY, { status: 500 })) as unknown as typeof fetch);
+        expect(error.message).toBe("omlx_ollama_unload_failed");
+        expect(JSON.stringify(error.detail)).not.toContain(FAKE_KEY);
+    });
     it.each([{}, { done: false }, { done: true, done_reason: "stop" }, { done: true, error: FAKE_KEY }, "malformed"])("rejects an invalid unload acknowledgment without relaying its body", async payload => {
         const fetchImpl = vi.fn(async () => new Response(typeof payload === "string" ? payload : JSON.stringify(payload))) as unknown as typeof fetch;
         const error = await unloadOllamaModel("http://127.0.0.1:11434", "any-model", fetchImpl).catch(error => error);
