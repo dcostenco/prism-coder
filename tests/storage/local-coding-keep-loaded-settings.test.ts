@@ -122,6 +122,42 @@ describe("models are chosen from those the server lists", () => {
     });
 });
 
+describe("Ollama models, under their own namespace", () => {
+    const installed = [{ id: "synthetic-ollama-a:7b" }, { id: "synthetic-ollama-b:7b" }];
+    const saveBoth = async (value: unknown, ollama = installed) => actions.saveLocalAiKeepLoaded(value, (await actions.localAiSnapshot()).revision, listed, ollama);
+    it("keeps the two backends apart in one record, and a save of one never changes the other", async () => {
+        await saveBoth({ omlx: { [ONE]: { keepLoaded: true } }, ollama: { "synthetic-ollama-a:7b": { keepLoaded: true } } });
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ omlx: { [ONE]: { keepLoaded: true } }, ollama: { "synthetic-ollama-a:7b": { keepLoaded: true } } });
+        await saveBoth({ ollama: { "synthetic-ollama-b:7b": { keepLoaded: true } } });
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ omlx: { [ONE]: { keepLoaded: true } },
+            ollama: { "synthetic-ollama-a:7b": { keepLoaded: true }, "synthetic-ollama-b:7b": { keepLoaded: true } } });
+        await saveBoth({ omlx: { [ONE]: { keepLoaded: false } } });
+        const stored = await records.readLocalCodingKeepLoaded();
+        expect(records.keepsLoaded(stored, ONE, "omlx")).toBe(false);
+        expect(records.keepsLoaded(stored, "synthetic-ollama-a:7b", "ollama")).toBe(true);
+        // The same name on the other backend is another model.
+        expect(records.keepsLoaded(stored, "synthetic-ollama-a:7b", "omlx")).toBe(false);
+        expect(records.keepsLoaded(stored, ONE, "ollama")).toBe(false);
+    });
+    it("the default is the same: an Ollama model with no entry is unloaded, and a record that cannot be read keeps none", async () => {
+        const empty = await records.readLocalCodingKeepLoaded();
+        expect(records.keepsLoaded(empty, "synthetic-ollama-a:7b", "ollama")).toBe(false);
+        await storage.setSetting(keys.LOCAL_CODING_KEEP_LOADED_KEY, "{broken");
+        expect(records.keepsLoaded(await records.readLocalCodingKeepLoaded(), "synthetic-ollama-a:7b", "ollama")).toBe(false);
+    });
+    it("a model Ollama does not list as installed cannot be newly kept loaded; one kept earlier can be released", async () => {
+        await expect(saveBoth({ ollama: { "synthetic-not-installed:1b": { keepLoaded: true } } })).rejects.toBeInstanceOf(actions.LocalAiInputError);
+        await storage.setSetting(keys.LOCAL_CODING_KEEP_LOADED_KEY, '{"ollama":{"synthetic-gone:1b":{"keepLoaded":true}}}');
+        await saveBoth({ ollama: { "synthetic-gone:1b": { keepLoaded: false } } }, []);
+        expect(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).toBe("{}");
+    });
+    it("the cap on models kept loaded applies to each backend, and an unknown backend is refused", async () => {
+        const many = Object.fromEntries(Array.from({ length: keys.LOCAL_CODING_KEEP_LOADED_STORED_MAX + 1 }, (_v, i) => ["synthetic-ollama-" + i + ":1b", { keepLoaded: true }]));
+        await expect(saveBoth({ ollama: many }, Object.keys(many).map(id => ({ id })))).rejects.toBeInstanceOf(actions.LocalAiInputError);
+        await expect(saveBoth({ llamacpp: { x: { keepLoaded: true } } })).rejects.toBeInstanceOf(actions.LocalAiInputError);
+    });
+});
+
 describe("a stored value that cannot be read", () => {
     it("keeps the page usable, is shown as invalid, keeps no model at use, and a save repairs it", async () => {
         await storage.setSetting(keys.LOCAL_CODING_KEEP_LOADED_KEY, "{not json");

@@ -2458,6 +2458,8 @@ export interface InferDeps {
     omlxClassifierModel?: () => Promise<string>;
     /** Injectable read of whether the oMLX server is the managed one; production reads the saved source. */
     omlxSourceManaged?: () => Promise<boolean>;
+    /** Injectable Ollama unload (a generate request with keep_alive 0); production sends it. */
+    unloadOllama?: typeof unloadOllamaModel;
     /** Injectable read of the Ollama safety classifier choice; production reads the saved choice. */
     ollamaClassifier?: (installed: ReadonlySet<string>) => Promise<OllamaClassifierChoice>;
     /** Internal: the tuning and notes resolved for this request's oMLX walk. */
@@ -3080,11 +3082,16 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
             // loaded, then release the device. When nothing was served the release is all there is. Otherwise the
             // answer goes out first and this finishes in the background, still holding the lease (so no other local
             // job starts mid-unload), unless a caller or test asked to wait for the outcome.
-            const unloadsToDo = !!runtime?.unloadIdle && served.size > 0;
+            // oMLX: every model a generation started on. Ollama: every model the request sent work to.
+            const ollamaServed = usesOmlx ? [] : [...(trail.ollamaServed ?? [])];
+            const unloadsToDo = usesOmlx ? !!runtime?.unloadIdle && served.size > 0 : ollamaServed.length > 0;
             const finishing = (async (): Promise<UnloadSettlement> => {
                 const began = Date.now();
                 let reports: OmlxUnloadReport[] = [];
-                try { if (unloadsToDo) reports = await unloadServedOmlxModels(runtime!, orderServed(served, trail.classifierModel), deps.localCodingKeepLoaded); }
+                try {
+                    if (unloadsToDo) reports = usesOmlx ? await unloadServedOmlxModels(runtime!, orderServed(served, trail.classifierModel), deps.localCodingKeepLoaded)
+                        : await unloadServedOllamaModels(deps.ollamaUrl, orderOllamaServed(ollamaServed, trail.classifierModel), deps.localCodingKeepLoaded, deps.unloadOllama ?? unloadOllamaModel);
+                }
                 catch (error) { debugLog(`[prism_infer] unload after use failed: ${error instanceof Error ? error.message : error}`); }
                 try { await releaseDevice?.(); }
                 catch (error) { debugLog(`[prism_infer] device release failed: ${error instanceof Error ? error.message : error}`); }
@@ -3105,15 +3112,23 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
         }
     };
     try {
-        if (!usesOmlx) return await withInferenceResourceLease(false, () => withOllamaResourceLease(ownedAction), executionDeadline, context?.signal);
         // The answer is returned as soon as the request has it; the lease is held until the unloads and the release
         // that follow it are done.
         let answered!: (value: PrismInferResult) => void, failed!: (error: unknown) => void;
         const early = new Promise<PrismInferResult>((resolve, reject) => { answered = resolve; failed = reject; });
-        void withInferenceResourceLease(true, async () => {
-            try { answered(await ownedAction()); } catch (error) { failed(error); }
-            await held.cleanup?.catch(() => undefined);
-        }, executionDeadline, context?.signal).catch(failed);
+        const work = async (): Promise<PrismInferResult | undefined> => {
+            let result: PrismInferResult;
+            try { result = await ownedAction(); }
+            catch (error) { if (!held.cleanup) throw error; failed(error); await held.cleanup.catch(() => undefined); return undefined; }
+            // Nothing left to do under the lease: the answer is returned through it, as it always was.
+            if (!held.cleanup) return result;
+            answered(result);
+            await held.cleanup.catch(() => undefined);
+            return undefined;
+        };
+        const leased = usesOmlx ? withInferenceResourceLease(true, work, executionDeadline, context?.signal)
+            : withInferenceResourceLease(false, () => withOllamaResourceLease(work), executionDeadline, context?.signal);
+        void leased.then(result => { if (result !== undefined) answered(result); }, failed);
         return await early;
     } catch (error) {
         requireActive(context);
@@ -3130,6 +3145,25 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     }
 }
 
+/** The order the served Ollama models are unloaded in: the one that answered first, the safety model last. */
+function orderOllamaServed(served: readonly string[], classifier: string | undefined): string[] {
+    const others = served.filter(model => model !== classifier), answering = others[others.length - 1];
+    return [...(answering === undefined ? [] : [answering]), ...others.slice(0, -1), ...served.filter(model => model === classifier)];
+}
+/** Unload what an Ollama request served unless its keep-loaded setting keeps it, through the same rule, budgets and
+ *  reports as oMLX: only the request is Ollama's (`keep_alive: 0`). Never throws. */
+async function unloadServedOllamaModels(url: string, models: readonly string[], read: InferDeps["localCodingKeepLoaded"],
+    unload: typeof unloadOllamaModel): Promise<OmlxUnloadReport[]> {
+    const runtime = { unloadIdle: async (target: OmlxTarget, deadlineMs: number) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([unload(url, target.model), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new OmlxError("timeout")), Math.max(0, deadlineMs - Date.now())); })]);
+            return { unloaded: true };
+        } catch (error) { return { unloaded: false, reason: error instanceof OmlxError && error.reason === "timeout" ? "timeout" : "failed" }; }
+        finally { clearTimeout(timer); }
+    } };
+    return unloadServedOmlxModels(runtime, models.map(model => ({ url, model, contextTokens: 0 }) as OmlxTarget), read, "ollama");
+}
 /** What the unloads after one request came to, once they are done. */
 export interface UnloadSettlement { reports: OmlxUnloadReport[]; unloadMs: number; classifier: string | undefined }
 const unloadSettlements = new WeakMap<object, Promise<UnloadSettlement>>();
@@ -3218,7 +3252,9 @@ interface FallbackTrail { attempts: Array<{ model: string; reason: string }>; fr
     /** The safety model of an oMLX request, once resolved: its read is a use like any other. */
     classifierModel?: string;
     /** Whether that model is qualified as a safety classifier in data; only ever set to false (a hand-chosen model). */
-    classifierQualified?: boolean }
+    classifierQualified?: boolean;
+    /** The Ollama models this request sent work to (the safety model's read included), in order. */
+    ollamaServed?: Set<string> }
 type OmlxAdmission = { target: OmlxTarget; refit: boolean; system?: string }
     | { reason: string; detection: boolean; budget?: NonNullable<PrismInferResult["context_budget"]> };
 
@@ -3912,6 +3948,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         if (ollamaClassifier?.chosen && !ollamaClassifier.qualified) trail.classifierQualified = false;
         const l1Model = omlxL1Fetch ? image ? generationTarget!.model : textClassifierModel! : ollamaClassifier!.model;
         const classifierAbsent = requireConfirmedExhaustion && !omlxTarget && !installed.has(l1Model);
+        if (!omlxL1Fetch && !omlxTarget && installed.has(l1Model)) { (trail.ollamaServed ??= new Set()).add(l1Model); trail.classifierModel = l1Model; }
         secondReadModel = null;
         // The classifier must be able to SEE what it is classifying. Ollama
         // accepts `images` on a text-only model and silently ignores them
@@ -4693,6 +4730,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             const callFirst = () => (omlxTarget && fallbackActive ? runLocal : callLocal)(
                 deps.ollamaUrl, ollamaName, args.prompt, effectiveSystem, tierTokens, temperature, timeout, enableThink, resolvedImages, ...historyArgs(args),
             );
+            // The call is made: this model is one the request served (an unload of one that never loaded is a no-op).
+            if (!omlxTarget) (trail.ollamaServed ??= new Set()).add(ollamaName);
             let result = await callFirst();
             if (omlxTarget && fallbackActive) result = await settleFirstCall(result, callFirst);
             // Think-only retry: model burned all tokens on <think>, empty content.

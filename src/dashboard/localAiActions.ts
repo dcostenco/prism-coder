@@ -8,7 +8,7 @@ import { inspectOmlx, inspectOmlxControl } from "../utils/omlxProvider.js";
 import { EXECUTION_ROLES_KEY, parseExecutionAssignments, configuredHostProfiles } from "../utils/executionRoles.js";
 import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_KEEP_LOADED_KEY, LOCAL_CODING_TUNING_KEY, OLLAMA_CLASSIFIER_MODEL_KEY, OMLX_CLASSIFIER_MODEL_KEY, parseLocalCodingTuning, resolveLocalCodingTuning,
     type LocalCodingTuning } from "../utils/localCodingTuning.js";
-import { parseLocalCodingFallbacks, parseLocalCodingKeepLoaded, withoutPrimary, type LocalCodingFallbacks, type LocalCodingKeepLoaded } from "../utils/localCodingFallbacks.js";
+import { KEEP_LOADED_BACKENDS, parseLocalCodingFallbacks, parseLocalCodingKeepLoaded, withoutPrimary, type KeepLoadedBackend, type LocalCodingFallbacks, type LocalCodingKeepLoaded } from "../utils/localCodingFallbacks.js";
 import { omlxClassifierChange } from "../utils/omlxClassifierSetting.js";
 import { LOCAL_CODING_ROLES, isLocalCodingModelId } from "../utils/localCodingSettings.js";
 import type { LocalCodingModelObservation } from "../utils/ollamaCodingModels.js";
@@ -117,18 +117,24 @@ export async function saveLocalAiTuning(value: unknown, revision: unknown) {
 /** Which models stay loaded after a request they served. A save names the models it changes and merges them onto the
  *  stored record: `true` keeps a model loaded, `false` returns it to the default (unloaded after each request).
  *  A stored record that cannot be read is replaced. */
-export async function saveLocalAiKeepLoaded(value: unknown, revision: unknown, inventory: readonly LocalCodingModelObservation[]) {
+export async function saveLocalAiKeepLoaded(value: unknown, revision: unknown, inventory: readonly LocalCodingModelObservation[],
+    ollamaInventory: readonly { id: string }[] = []) {
     // Validation only: the parse drops `false`, and a save needs to know which models to release.
     try { parseLocalCodingKeepLoaded(value); } catch { throw inputError("Keep-loaded choices must name valid model IDs, each with a true or false keepLoaded."); }
     const snapshot = await localAiSnapshot();
-    const merged: Record<string, { keepLoaded: true }> = { ...(snapshot.keepLoaded.omlx ?? {}) };
-    for (const [id, entry] of Object.entries((value as { omlx?: Record<string, { keepLoaded: boolean }> }).omlx ?? {})) {
-        // A model is chosen from those the server lists; one already kept that the server no longer lists can still be released.
-        if (entry.keepLoaded && !merged[id] && !inventory.some(model => model.id === id)) throw inputError("Choose models the oMLX server lists.");
-        if (entry.keepLoaded) merged[id] = { keepLoaded: true }; else delete merged[id];
+    const merged: Record<string, Record<string, { keepLoaded: true }>> = {};
+    const listed: Record<KeepLoadedBackend, readonly { id: string }[]> = { omlx: inventory, ollama: ollamaInventory };
+    for (const backend of KEEP_LOADED_BACKENDS) {
+        merged[backend] = { ...(snapshot.keepLoaded[backend] ?? {}) };
+        for (const [id, entry] of Object.entries((value as Record<string, Record<string, { keepLoaded: boolean }> | undefined>)[backend] ?? {})) {
+            // A model is chosen from those the server (or Ollama) lists; one already kept that is no longer listed can still be released.
+            if (entry.keepLoaded && !merged[backend][id] && !listed[backend].some(model => model.id === id))
+                throw inputError(backend === "omlx" ? "Choose models the oMLX server lists." : "Choose models Ollama lists as installed.");
+            if (entry.keepLoaded) merged[backend][id] = { keepLoaded: true }; else delete merged[backend][id];
+        }
     }
     let record: LocalCodingKeepLoaded;
-    try { record = parseLocalCodingKeepLoaded({ omlx: merged }); } catch { throw inputError("Too many models are kept loaded."); }
+    try { record = parseLocalCodingKeepLoaded(merged); } catch { throw inputError("Too many models are kept loaded."); }
     await saveFamilyRecord(LOCAL_CODING_KEEP_LOADED_KEY, JSON.stringify(record), revision, snapshot);
 }
 /** The Layer 1 classifier on Ollama: a model Ollama reports as installed (checked here), any of them. */

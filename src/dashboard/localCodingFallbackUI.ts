@@ -10,7 +10,7 @@ export const LOCAL_FALLBACK_COPY = Object.freeze({
     saving: "Saving…",
     saved: "Saved. No models were loaded.",
     invalid: "The stored fallback list could not be read. It is ignored until you save a new one.",
-    keepLoadedIntro: "After a request, Prism asks the server to unload each model that request served, whatever its role: the saved coder or reviewer, a fallback, or the safety model that read the request. Tick Keep loaded to leave a model in memory instead. A model the server has pinned is never unloaded, and a model that another request is using is left as it is. The result of the request does not change either way.",
+    keepLoadedIntro: "After a request, Prism unloads each model that request served, whatever its role: the saved coder or reviewer, a fallback, or the safety model that read the request. This applies to oMLX and to Ollama alike, so an Ollama model is loaded again from disk for the next request unless you tick Keep loaded for it. Tick Keep loaded to leave a model in memory instead. A model the server has pinned is never unloaded, and a model that another request is using is left as it is. The result of the request does not change either way.",
     keepLoadedEmpty: "No models to choose from. Models the server lists, and the ones saved above, appear here.",
     keepLoadedInvalid: "The stored keep-loaded choices could not be read, so no model is kept loaded: every model is unloaded after each request until you save new choices.",
     tuningIntro: "Tuning values apply to new requests without a restart. Each has a bound that is checked when saving and again when read. The memory reserve can be raised but never below its floor.",
@@ -54,7 +54,10 @@ export function localCodingFallbackPanelHTML(): string {
       <h3 class="setting-section" id="local-keep-loaded-title">Keep loaded</h3>
       <p class="setting-desc">${LOCAL_FALLBACK_COPY.keepLoadedIntro}</p>
       <form id="local-keep-loaded-form" onsubmit="saveLocalKeepLoaded(event)" style="display:grid;gap:10px;margin-top:14px">
+        <div class="setting-label">oMLX models</div>
         <div id="local-keep-loaded-list" style="display:grid;gap:8px"></div>
+        <div class="setting-label">Ollama models (installed)</div>
+        <div id="local-keep-loaded-ollama-list" style="display:grid;gap:8px"></div>
         <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-keep-loaded-save" type="submit" disabled>Save keep loaded</button></div>
         <p class="setting-desc" id="local-keep-loaded-status" aria-live="polite"></p>
       </form></section>
@@ -176,38 +179,51 @@ function localKeepLoadedModels(data) {
     Object.keys((data.keepLoaded && data.keepLoaded.value) || {}).forEach(add);
     return ids;
 }
-function renderLocalKeepLoaded(data) {
-    var kept = (data.keepLoaded && data.keepLoaded.value) || {}, list = document.getElementById('local-keep-loaded-list'), ids = localKeepLoadedModels(data);
-    var listed = {};
-    ((data.discovered && data.discovered.omlx) || []).forEach(function(model) { listed[model.id] = true; });
-    var serverAnswered = !(data.discoveryErrors && data.discoveryErrors.omlx);
+function localKeepLoadedOllamaModels(data) {
+    var ids = [], seen = {};
+    function add(id) { if (id && !seen[id]) { seen[id] = true; ids.push(id); } }
+    ((data.discovered && data.discovered.ollama) || []).forEach(function(model) { add(model.id); });
+    add(data.ollamaClassifier && data.ollamaClassifier.saved);
+    Object.keys((data.keepLoaded && data.keepLoaded.ollama) || {}).forEach(add);
+    return ids;
+}
+function renderKeepLoadedList(listId, backend, ids, kept, listed, serverAnswered, canManage, offset) {
+    var list = document.getElementById(listId);
     list.textContent = '';
     ids.forEach(function(id, index) {
         var label = document.createElement('label'), box = document.createElement('input'), text = document.createElement('span');
         var isKept = !!(kept[id] && kept[id].keepLoaded), unlisted = serverAnswered && !listed[id];
         label.style.display = 'flex'; label.style.gap = '8px'; label.style.alignItems = 'center'; label.className = 'setting-label';
-        box.type = 'checkbox'; box.id = 'local-keep-loaded-' + index; box.setAttribute('data-model', id);
+        box.type = 'checkbox'; box.id = 'local-keep-loaded-' + (offset + index); box.setAttribute('data-model', id); box.setAttribute('data-backend', backend);
         box.checked = isKept;
-        // A model the server does not list cannot be newly kept loaded (the save refuses it); one already kept can still be released.
-        box.disabled = !data.canManage || (unlisted && !isKept);
-        text.textContent = id + ' \u2014 Keep loaded' + (unlisted ? ' (not listed by the server' + (isKept ? '; untick to release' : '; cannot be kept loaded') + ')' : '');
+        // A model that is not listed cannot be newly kept loaded (the save refuses it); one already kept can still be released.
+        box.disabled = !canManage || (unlisted && !isKept);
+        text.textContent = id + ' \u2014 Keep loaded' + (unlisted ? ' (not ' + (backend === 'ollama' ? 'installed' : 'listed by the server') + (isKept ? '; untick to release' : '; cannot be kept loaded') + ')' : '');
         text.style.overflowWrap = 'anywhere';
         label.appendChild(box); label.appendChild(text); list.appendChild(label);
     });
-    document.getElementById('local-keep-loaded-save').disabled = !data.canManage || !ids.length;
-    document.getElementById('local-keep-loaded-status').textContent = data.keepLoaded && data.keepLoaded.invalid ? localFallbackCopy.keepLoadedInvalid
-        : !ids.length ? localFallbackCopy.keepLoadedEmpty : '';
+}
+function renderLocalKeepLoaded(data) {
+    var keep = data.keepLoaded || {value:{},ollama:{}}, ids = localKeepLoadedModels(data), ollamaIds = localKeepLoadedOllamaModels(data);
+    var listed = {}, ollamaListed = {};
+    ((data.discovered && data.discovered.omlx) || []).forEach(function(model) { listed[model.id] = true; });
+    ((data.discovered && data.discovered.ollama) || []).forEach(function(model) { ollamaListed[model.id] = true; });
+    renderKeepLoadedList('local-keep-loaded-list', 'omlx', ids, keep.value || {}, listed, !(data.discoveryErrors && data.discoveryErrors.omlx), !!data.canManage, 0);
+    renderKeepLoadedList('local-keep-loaded-ollama-list', 'ollama', ollamaIds, keep.ollama || {}, ollamaListed, !(data.discoveryErrors && data.discoveryErrors.ollama), !!data.canManage, ids.length);
+    document.getElementById('local-keep-loaded-save').disabled = !data.canManage || !(ids.length + ollamaIds.length);
+    document.getElementById('local-keep-loaded-status').textContent = keep.invalid ? localFallbackCopy.keepLoadedInvalid
+        : !(ids.length + ollamaIds.length) ? localFallbackCopy.keepLoadedEmpty : '';
 }
 function saveLocalKeepLoaded(event) {
     event.preventDefault();
-    var models = {};
-    Array.prototype.forEach.call(document.querySelectorAll('#local-keep-loaded-list input[type=checkbox]'), function(box) {
+    var models = {omlx:{},ollama:{}};
+    Array.prototype.forEach.call(document.querySelectorAll('#local-keep-loaded-form input[type=checkbox]'), function(box) {
         if (box.disabled && !box.checked) return;
-        models[box.getAttribute('data-model')] = {keepLoaded:box.checked};
+        models[box.getAttribute('data-backend') || 'omlx'][box.getAttribute('data-model')] = {keepLoaded:box.checked};
     });
     document.getElementById('local-keep-loaded-save').disabled = true;
     document.getElementById('local-keep-loaded-status').textContent = localFallbackCopy.saving;
-    return localCodingRequest('/keep-loaded-preferences', {keepLoaded:{omlx:models},revision:localCodingRevision}).then(function() {
+    return localCodingRequest('/keep-loaded-preferences', {keepLoaded:models,revision:localCodingRevision}).then(function() {
         return loadLocalCoding(true);
     }).then(function() { document.getElementById('local-keep-loaded-status').textContent = localFallbackCopy.saved; })
     .catch(function(error) { document.getElementById('local-keep-loaded-status').textContent = error.message; document.getElementById('local-keep-loaded-save').disabled = false; });

@@ -417,6 +417,21 @@ model once, after its last step. The keep-loaded record is not part of a host-ap
 task's approval binding: it cannot change what the task outputs, and it is read when the
 unload happens.
 
+### Ollama models follow the same rule
+
+An Ollama model is unloaded after each request it served unless Keep loaded is ticked for
+it: **an Ollama model is therefore loaded again from disk for the next request** (Ollama's own
+five-minute keep-alive no longer keeps it warm). The unload is Ollama's own (a generate request with
+`keep_alive: 0`), sent in the background after the answer while the request still holds its lease,
+and is reported like the oMLX one (`unload`, `unloaded_after`, `unload_reason`, `unload_outcomes`).
+It covers the model that generated and the Layer 1 safety model's read; a model Ollama is already
+unloading, or that is not loaded, is a no-op. The record is the same setting, under its own
+namespace: `{"ollama": {"<installed model>": {"keepLoaded": true}}}` (dashboard Keep loaded, Ollama
+models). A model must be one Ollama lists as installed to be newly kept loaded; a record that cannot be
+read keeps nothing. A failed unload never changes the answer (`failed`, or `timeout`).
+Other helper models an Ollama request may call (such as the answer check's verifier) are not
+tracked and keep Ollama's own keep-alive.
+
 ### Tuning
 
 | Setting | Default | Bounds |

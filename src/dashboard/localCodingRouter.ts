@@ -176,7 +176,7 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                 revision: snapshot.revision, assignments: snapshot.assignments,
                 fallbacks: { value: snapshot.fallbacks.omlx ?? {}, invalid: snapshot.fallbacksInvalid,
                     limit: snapshot.tuning.maxFallbacks, primaries: { coder: primary("coder"), reviewer: primary("reviewer") } },
-                keepLoaded: { value: snapshot.keepLoaded.omlx ?? {}, invalid: snapshot.keepLoadedInvalid, default: LOCAL_CODING_KEEP_LOADED_DEFAULT,
+                keepLoaded: { value: snapshot.keepLoaded.omlx ?? {}, ollama: snapshot.keepLoaded.ollama ?? {}, invalid: snapshot.keepLoadedInvalid, default: LOCAL_CODING_KEEP_LOADED_DEFAULT,
                     limit: LOCAL_CODING_KEEP_LOADED_STORED_MAX },
                 ollamaClassifier: { saved: snapshot.ollamaClassifier || null, registered: discovered.ollama.map(model => model.id),
                     qualified: ollamaCatalogueTags("classifier"),
@@ -224,7 +224,7 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                 || !Object.hasOwn(value, field)) throw new LocalAiInputError("This action accepts only its own fields and a revision.");
             if (field === "fallbacks") await deps.saveFallbacks(value.fallbacks, value.revision, await deps.omlxModels().catch(() => []));
             else if (field === "tuning") await deps.saveTuning(value.tuning, value.revision);
-            else if (field === "keepLoaded") await deps.saveKeepLoaded(value.keepLoaded, value.revision, await deps.omlxModels().catch(() => []));
+            else if (field === "keepLoaded") await deps.saveKeepLoaded(value.keepLoaded, value.revision, await deps.omlxModels().catch(() => []), await deps.ollamaModels().catch(() => []));
             else if (ollamaClassifier) await deps.saveOllamaClassifier(value.model, value.revision, await deps.ollamaModels().catch(() => []));
             else await deps.saveClassifier(value.model, value.revision, await deps.omlxModels().catch(() => []));
             return done({ saved: true });

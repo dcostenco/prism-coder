@@ -266,11 +266,23 @@ describe("POST /api/local-coding/classifier-preference", () => {
     });
 });
 
+describe("the keep-loaded route, Ollama side", () => {
+    it("reports and saves the Ollama models under their own namespace, refusing one that is not installed", async () => {
+        ollamaInventory = [{ id: "synthetic-ollama-a:7b", loaded: false }];
+        const f = await load({}, OLLAMA_ONLY);
+        expect((await f.read()).keepLoaded).toMatchObject({ value: {}, ollama: {} });
+        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { ollama: { "synthetic-not-installed:1b": { keepLoaded: true } } }, revision: (await f.read()).revision })).status).toBe(400);
+        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { ollama: { "synthetic-ollama-a:7b": { keepLoaded: true } } }, revision: (await f.read()).revision })).status).toBe(200);
+        expect((await f.read()).keepLoaded).toMatchObject({ value: {}, ollama: { "synthetic-ollama-a:7b": { keepLoaded: true } } });
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ ollama: { "synthetic-ollama-a:7b": { keepLoaded: true } } });
+    });
+});
+
 describe("the keep-loaded route", () => {
     it("reports the default (off) and the limit, then saves, merges and reloads through the route", async () => {
         const f = await load();
         const first = await f.read();
-        expect(first.keepLoaded).toEqual({ value: {}, invalid: false, default: false, limit: keys.LOCAL_CODING_KEEP_LOADED_STORED_MAX });
+        expect(first.keepLoaded).toEqual({ value: {}, ollama: {}, invalid: false, default: false, limit: keys.LOCAL_CODING_KEEP_LOADED_STORED_MAX });
         const reply = await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: true } } }, revision: first.revision });
         expect(reply.status).toBe(200);
         const second = await f.read();

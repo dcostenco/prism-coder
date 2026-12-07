@@ -275,6 +275,8 @@ function makeBaseDeps(overrides: Partial<InferDeps> = {}): InferDeps {
         callCloud: async () => ({ ok: true, output: "cloud response", backend: "synalux" }),
         callLayer1: async () => "OBVIOUS_NOT_RESERVED" as Layer1Verdict,
         ollamaUrl: "http://localhost:11434",
+        // The unload after an Ollama answer is waited for and not sent: these tests count the requests the walk itself makes.
+        awaitUnload: true, unloadOllama: async () => {},
         entitlements: {
             plan: "pro",
             max_tokens: 4096,

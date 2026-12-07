@@ -313,6 +313,22 @@ describe("keep loaded", () => {
         const post = p.posts.find(entry => entry.path === "/keep-loaded-preferences")!;
         expect(post.body.keepLoaded.omlx).toEqual({ [PRIMARY]: { keepLoaded: false }, [KEPT]: { keepLoaded: false }, "synthetic-page-gone": { keepLoaded: false } });
     });
+    it("lists the installed Ollama models in their own list, with their own state and reasons, and saves them under the Ollama namespace", async () => {
+        const p = page();
+        await p.load();
+        p.w.renderLocalKeepLoaded({ canManage: true, discovered: { omlx: [], ollama: [{ id: "synthetic-ollama-a:7b" }] }, discoveryErrors: {}, ollamaClassifier: { saved: "synthetic-ollama-gone:1b" },
+            keepLoaded: { value: {}, ollama: { "synthetic-ollama-kept:3b": { keepLoaded: true } } } });
+        const boxes = [...p.doc.querySelectorAll<HTMLInputElement>("#local-keep-loaded-ollama-list input[type=checkbox]")];
+        expect(boxes.map(box => box.getAttribute("data-model"))).toEqual(["synthetic-ollama-a:7b", "synthetic-ollama-gone:1b", "synthetic-ollama-kept:3b"]);
+        expect(boxes.map(box => box.disabled)).toEqual([false, true, false]);
+        expect(boxes[1].parentElement!.textContent).toContain("not installed; cannot be kept loaded");
+        expect(boxes[2].parentElement!.textContent).toContain("untick to release");
+        boxes[0].checked = true;
+        await p.save();
+        const post = p.posts.find(entry => entry.path === "/keep-loaded-preferences")!;
+        expect(post.body.keepLoaded.ollama).toEqual({ "synthetic-ollama-a:7b": { keepLoaded: true }, "synthetic-ollama-kept:3b": { keepLoaded: true } });
+        expect(p.doc.getElementById("local-keep-loaded-title")!.parentElement!.textContent).toContain("loaded again from disk");
+    });
     it("says plainly that an unreadable record unloads every model", () => {
         expect(localCodingScript()).toContain("every model is unloaded after each request");
     });
@@ -331,7 +347,7 @@ describe("keep loaded", () => {
         p.boxes().find(box => box.getAttribute("data-model") === KEPT)!.checked = false;
         await p.save();
         const post = p.posts.find(entry => entry.path === "/keep-loaded-preferences")!;
-        expect(post.body).toEqual({ keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: true }, [KEPT]: { keepLoaded: false } } }, revision: "a".repeat(64) });
+        expect(post.body).toEqual({ keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: true }, [KEPT]: { keepLoaded: false } }, ollama: {} }, revision: "a".repeat(64) });
         expect(p.boxes().filter(box => box.checked).map(box => box.getAttribute("data-model"))).toEqual([PRIMARY]);
         expect(p.doc.getElementById("local-keep-loaded-status")!.textContent).toBe("Saved. No models were loaded.");
     });

@@ -74,7 +74,9 @@ export function fallbackCandidates(stored: StoredLocalCodingFallbacks, role: Loc
 }
 
 /** Models that stay loaded after a request they served. Every other model is unloaded (see LOCAL_CODING_KEEP_LOADED_DEFAULT). */
-export type LocalCodingKeepLoaded = { omlx?: Record<string, { keepLoaded: true }> };
+export type KeepLoadedBackend = "omlx" | "ollama";
+export const KEEP_LOADED_BACKENDS: readonly KeepLoadedBackend[] = ["omlx", "ollama"];
+export type LocalCodingKeepLoaded = { [backend in KeepLoadedBackend]?: Record<string, { keepLoaded: true }> };
 export class LocalCodingKeepLoadedError extends Error {
     constructor() { super("local_coding_keep_loaded_invalid"); this.name = "LocalCodingKeepLoadedError"; }
 }
@@ -83,7 +85,7 @@ export class LocalCodingKeepLoadedError extends Error {
 export function parseLocalCodingKeepLoaded(value: unknown): LocalCodingKeepLoaded {
     const input = plain(value), result: LocalCodingKeepLoaded = {};
     for (const backend of Object.keys(input)) {
-        if (backend !== "omlx") throw new LocalCodingKeepLoadedError();
+        if (!(KEEP_LOADED_BACKENDS as readonly string[]).includes(backend)) throw new LocalCodingKeepLoadedError();
         const models = plain(input[backend]);
         // Only `true` entries are kept, so only they count against the stored cap; the input itself is bounded separately
         // (a page lists every model the server has, almost all of them unticked).
@@ -95,7 +97,7 @@ export function parseLocalCodingKeepLoaded(value: unknown): LocalCodingKeepLoade
             if (entry.keepLoaded) kept[id] = { keepLoaded: true };
         }
         if (Object.keys(kept).length > LOCAL_CODING_KEEP_LOADED_STORED_MAX) throw new LocalCodingKeepLoadedError();
-        if (Object.keys(kept).length) result.omlx = kept;
+        if (Object.keys(kept).length) result[backend as KeepLoadedBackend] = kept;
     }
     return result;
 }
@@ -109,5 +111,5 @@ export async function readLocalCodingKeepLoaded(): Promise<StoredLocalCodingKeep
 }
 /** Whether one model stays loaded after a request it served: only when the record validly says so. A record that
  * cannot be read enables nothing (callers report it as unreadable); a pinned model is protected by the server. */
-export const keepsLoaded = (stored: Pick<StoredLocalCodingKeepLoaded, "keepLoaded" | "invalid">, model: string): boolean =>
-    !stored.invalid && (stored.keepLoaded.omlx?.[model]?.keepLoaded ?? LOCAL_CODING_KEEP_LOADED_DEFAULT);
+export const keepsLoaded = (stored: Pick<StoredLocalCodingKeepLoaded, "keepLoaded" | "invalid">, model: string, backend: KeepLoadedBackend = "omlx"): boolean =>
+    !stored.invalid && (stored.keepLoaded[backend]?.[model]?.keepLoaded ?? LOCAL_CODING_KEEP_LOADED_DEFAULT);

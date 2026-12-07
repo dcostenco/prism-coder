@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
+- Ollama models now follow the same keep-loaded rule as oMLX ones. After a request, every
+  Ollama model it sent work to (the generating model and the safety model's read) is
+  unloaded with a generate request carrying `keep_alive: 0`, in the background after the
+  answer and under the request's lease, unless "Keep loaded" is ticked for it
+  (`{"ollama": {...}}` in `local_coding_keep_loaded_v1`, under the dashboard's Keep loaded,
+  Ollama models). **An Ollama model is therefore loaded from disk again for each request
+  unless it is kept loaded**; Ollama's own keep-alive no longer keeps it warm. The result,
+  header and ledger report it like the oMLX unload, and a failed unload never changes the
+  answer. A model must be installed to be newly kept loaded, and an unreadable record keeps
+  nothing.
 - The Layer 1 safety classifier on Ollama is now a choice too: any model Ollama reports
   as installed can be chosen under Settings, Local AI, Models, Ollama safety model (setting
   `ollama_classifier_model_v1`). One the installer's data does not qualify as a classifier

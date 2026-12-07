@@ -52,7 +52,7 @@ function deps(overrides: Partial<InferDeps> = {}): InferDeps {
         probeTemplateOverhead: async () => 64,
         callLocal: vi.fn(async (_u: unknown, model: string) => ({ ok: true as const, text: `The answer, from ${model}.`, doneReason: "stop" })),
         callCloud: vi.fn(async () => ({ ok: false as const, reason: "no_cloud" })),
-        ollamaUrl: "http://x",
+        ollamaUrl: "http://x", awaitUnload: true, unloadOllama: async () => {},   // the unload after an Ollama answer is not part of what is measured here
         ...passingAnswerCheck,   // the answer check has its own tests (answerCheck.test.ts); here it passes
         secondReadPolicy: async () => SYNTHETIC,
         ...overrides,

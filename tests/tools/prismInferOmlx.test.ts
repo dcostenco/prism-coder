@@ -50,7 +50,8 @@ function fixture() {
         unload: vi.fn(async model => { events.push("unload:" + model); loaded.delete(model); }),
         generate: vi.fn(async () => { events.push("generate"); return { ok: true as const, text: OUTPUT, doneReason: "stop", promptTokens: 31, completionTokens: 12 }; }),
     };
-    const deps: InferDeps = { omlx, entitlements: ENT, freemem: () => 30 * 1024 ** 3,
+    // The unloads after an Ollama answer are waited for here (these tests read the lease and the device), and are not sent.
+    const deps: InferDeps = { omlx, entitlements: ENT, freemem: () => 30 * 1024 ** 3, awaitUnload: true, unloadOllama: vi.fn(async () => {}),
         listTags: vi.fn(async () => new Set(["prism-coder:27b", "prism-coder:9b", "prism-coder:4b", "prism-coder:2b"])),
         listLoaded: vi.fn(async () => new Set(loaded)), ollamaUrl: "http://127.0.0.1:11434",
         callLayer1: vi.fn(async () => { events.push("classify"); return "OBVIOUS_NOT_RESERVED"; }),

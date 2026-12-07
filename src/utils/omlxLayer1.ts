@@ -7,7 +7,7 @@ import { hasOmlxClassifierPolicyAuthority, readOmlxClassifierPolicy } from "./om
 import { checkInputSafety } from "./safetyGate.js";
 import { resolveOmlxClassifierModel } from "./omlxClassifierSetting.js";
 import { LOCAL_CODING_TUNING_DEFAULTS } from "./localCodingTuning.js";
-import { keepsLoaded, readLocalCodingKeepLoaded, readLocalCodingTuning, type StoredLocalCodingKeepLoaded } from "./localCodingFallbacks.js";
+import { keepsLoaded, readLocalCodingKeepLoaded, readLocalCodingTuning, type KeepLoadedBackend, type StoredLocalCodingKeepLoaded } from "./localCodingFallbacks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { BackgroundTaskRegistry } from "./backgroundTasks.js";
 import { debugLog } from "./logger.js";
@@ -75,12 +75,12 @@ export function observeOmlxGenerations(runtime: OmlxRuntime): { runtime: OmlxRun
 
 /** Apply every served model's keep-loaded setting, in the order given. A record that cannot be read enables nothing:
  *  the models are unloaded and each report says the setting was unreadable. Never throws. */
-export async function unloadServedOmlxModels(runtime: OmlxRuntime, served: Iterable<OmlxTarget>,
-    read: () => Promise<StoredLocalCodingKeepLoaded> = readLocalCodingKeepLoaded): Promise<OmlxUnloadReport[]> {
+export async function unloadServedOmlxModels(runtime: Pick<OmlxRuntime, "unloadIdle">, served: Iterable<OmlxTarget>,
+    read: () => Promise<StoredLocalCodingKeepLoaded> = readLocalCodingKeepLoaded, backend: KeepLoadedBackend = "omlx"): Promise<OmlxUnloadReport[]> {
     let stored: StoredLocalCodingKeepLoaded;
     try { stored = await read(); }
     catch { stored = { keepLoaded: {}, raw: "", invalid: true }; }
-    return unloadAfterUse(runtime, served, model => keepsLoaded(stored, model), { settingUnreadable: stored.invalid }).catch(() => []);
+    return unloadAfterUse(runtime, served, model => keepsLoaded(stored, model, backend), { settingUnreadable: stored.invalid }).catch(() => []);
 }
 
 /** The safety reads of one composite request (a memory query reads the boundary, then may infer). Their unloads are
