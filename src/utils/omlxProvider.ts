@@ -267,9 +267,29 @@ const ordinaryLeaseForTest = (): OrdinaryLeaseForTest | undefined => testLeaseHo
 export function _setOrdinaryLeaseForTest(acquire?: () => Promise<() => Promise<void>>): void {
     testLeaseHolder.__prismOrdinaryLeaseForTest = acquire;
 }
-const ordinaryDeviceLeases = new Map<number, { users: number; acquired: Promise<() => Promise<void>> }>();
+type OrdinaryLease = { users: number; acquired: Promise<() => Promise<void>>; settled: boolean; cancel: AbortController };
+const ordinaryDeviceLeases = new Map<number, OrdinaryLease>();
+/** The promise, or the caller's own limit first: its deadline (the device is busy) or its cancellation. Never touches the promise. */
+async function boundedWait<T>(promise: Promise<T>, deadlineMs: number | undefined, signal: AbortSignal | undefined): Promise<T> {
+    if (signal?.aborted) throw new OmlxError("omlx_task_cancelled");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+        return await Promise.race([promise, new Promise<never>((_resolve, reject) => {
+            onAbort = () => reject(new OmlxError("omlx_task_cancelled"));
+            signal?.addEventListener("abort", onAbort, { once: true });
+            if (deadlineMs !== undefined && Number.isFinite(deadlineMs)) timer = setTimeout(() => reject(new OmlxError("omlx_resource_busy")), Math.max(0, deadlineMs - Date.now()));
+        })]);
+    } finally {
+        clearTimeout(timer);
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+    }
+}
 /** Ordinary calls share one lease within this process. Other MCP processes
- * fail closed while any local owner holds the device, including Flash. */
+ * fail closed while any local owner holds the device, including Flash.
+ * The wait for another process to let go is each caller's own: it ends at that caller's deadline (the shorter of `waitMs` and
+ * `bound.deadlineMs`, reported as busy: the device is busy, the task did not time out) or cancellation, without ending the
+ * others'. The acquisition itself is given up only when every caller waiting for it has left. */
 export async function withOllamaResourceLease<T>(action: () => Promise<T>, port?: number, stateDirectory?: string, waitMs: number = OMLX_UNLOAD_WINDOW_MS,
     bound: { deadlineMs?: number; signal?: AbortSignal } = {}): Promise<T> {
     const checkQuarantine = () => {
@@ -282,22 +302,32 @@ export async function withOllamaResourceLease<T>(action: () => Promise<T>, port?
     let lease = ordinaryDeviceLeases.get(leasePort);
     if (!lease) {
         // Another process may hold the device while it unloads what it used: wait for it, bounded, instead of failing at once.
-        // The wait never outlives the caller's own deadline, and the caller's cancellation ends it. Running out of time here is the device
-        // being busy, not the task timing out: it is reported as busy. (Callers that share the in-process lease share its acquisition.)
-        const deadlineMs = Math.min(Date.now() + waitMs, bound.deadlineMs ?? Infinity);
-        lease = { users: 0, acquired: port === undefined && ordinaryLeaseForTest()
+        const cancel = new AbortController();
+        const acquired = port === undefined && ordinaryLeaseForTest()
             ? ordinaryLeaseForTest()!()
-            : acquireOmlxLease(leasePort, { stateDirectory, deadlineMs, signal: bound.signal })
-                .catch(error => { throw error instanceof OmlxError && error.reason === "omlx_task_deadline_exceeded" ? new OmlxError("omlx_resource_busy") : error; }) };
+            : acquireOmlxLease(leasePort, { stateDirectory, deadlineMs: Date.now() + waitMs, signal: cancel.signal })
+                .catch(error => { throw error instanceof OmlxError && error.reason === "omlx_task_deadline_exceeded" ? new OmlxError("omlx_resource_busy") : error; });
+        const entry: OrdinaryLease = { users: 0, acquired, settled: false, cancel };
+        acquired.then(() => { entry.settled = true; }, () => { entry.settled = true; });
+        lease = entry;
         ordinaryDeviceLeases.set(leasePort, lease);
     }
     lease.users++;
-    try { await lease.acquired; checkQuarantine(); return await action(); }
+    try {
+        await boundedWait(lease.acquired, Math.min(Date.now() + waitMs, bound.deadlineMs ?? Infinity), bound.signal);
+        checkQuarantine(); return await action();
+    }
     finally {
         if (--lease.users === 0) {
             ordinaryDeviceLeases.delete(leasePort);
-            const release = await lease.acquired.catch(() => undefined);
-            await release?.();
+            if (!lease.settled) {
+                // Everyone waiting for it has left: stop waiting, and let go of it if it arrives anyway.
+                lease.cancel.abort();
+                void lease.acquired.then(release => release(), () => undefined);
+            } else {
+                const release = await lease.acquired.catch(() => undefined);
+                await release?.();
+            }
         }
     }
 }

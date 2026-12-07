@@ -20,6 +20,13 @@ All notable changes to this project will be documented in this file.
   (running out of time is `omlx_resource_busy`, not a timeout); the flat unload fields name the
   last model a generation was sent to when it failed; a memory-query read whose lease was refused
   is not counted as a use; and one Ollama is one use-count key however its URL is written.
+- Every ordinary Ollama call that waits for the device lease is bounded by its own caller: the
+  request's execution deadline and abort signal (the request itself and its model selection),
+  or a Layer 1 read's `leaseDeadlineMs` / `leaseSignal`. Callers share one in-process lease
+  but each waits on its own bound: one giving up (`omlx_resource_busy` at its deadline,
+  `omlx_task_cancelled` on cancel) does not end another's wait, and the acquisition stops
+  when every waiter has left. A device still busy at the request's deadline is reported busy,
+  not as a timeout.
 - The Ollama unload after a request now covers the helper models too: the larger model of the
   Layer 1 second read, when it ran, is unloaded after the model that answered, the safety model
   last, unless it is kept loaded (the answer check goes to the model that answered). When an

@@ -945,6 +945,10 @@ async function callLayer1Unleased(
          *  task and the files apart (classifySplitLayer1) instead of the whole text.
          *  The classifier reads the whole text either way. */
         floorSplit?: FloorSplit;
+        /** The read's own limits on waiting for the device (callLayer1 only): its deadline and its cancellation. A read that cannot
+         *  get the device by then is busy (omlx_resource_busy) or cancelled; with neither the wait is the default window. */
+        leaseDeadlineMs?: number;
+        leaseSignal?: AbortSignal;
     },
 ): Promise<Layer1Verdict> {
     if (!userPrompt || !userPrompt.trim()) return "ERROR";
@@ -1192,5 +1196,7 @@ async function callLayer1Unleased(
 
 /** Classifiers invoked outside prism_infer share its device resource gate. */
 export function callLayer1(...args: Parameters<typeof callLayer1Unleased>): ReturnType<typeof callLayer1Unleased> {
-    return withInferenceResourceLease(false, () => withOllamaResourceLease(() => callLayer1Unleased(...args)));
+    const { leaseDeadlineMs, leaseSignal } = args[5] ?? {};
+    return withInferenceResourceLease(false, () => withOllamaResourceLease(() => callLayer1Unleased(...args), undefined, undefined, undefined,
+        { deadlineMs: leaseDeadlineMs, signal: leaseSignal }), leaseDeadlineMs, leaseSignal);
 }

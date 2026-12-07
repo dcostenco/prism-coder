@@ -2869,10 +2869,12 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
                         return selected;
                     };
                     model = backend === "ollama"
-                        ? await withInferenceResourceLease(false, () => withOllamaResourceLease(choose), localDeadline) : await choose();
+                        ? await withInferenceResourceLease(false, () => withOllamaResourceLease(choose, undefined, undefined, undefined, { deadlineMs: localDeadline, signal: context?.signal }), localDeadline, context?.signal) : await choose();
                     if (!isLocalCodingModelId(model)) throw new Error("local_coding_model_unavailable");
                     if (backend === "ollama" && budget !== undefined) args = { ...args, timeout_ms: Math.max(1, started + budget - Date.now()) };
                 } catch (error) {
+                    // A device that stayed busy past the request's deadline is busy, not a timeout of the task.
+                    if (error instanceof OmlxError && error.reason === "omlx_resource_busy") throw error;
                     requireBudget();
                     if (!selectionAdmitted || error instanceof OmlxError) throw error;
                     const reason = error instanceof Error && /^(local_coding_(selection_timeout|model_unavailable)|omlx_model_ceiling)$/.test(error.message)
@@ -3252,7 +3254,8 @@ async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, imag
 
     return args.local_backend === "omlx" || image || cloudOnly
         ? runInferAfterInputSafety(args, deps, t0, temperature, image, cloudOnly, trail)
-        : withOllamaResourceLease(() => runInferAfterInputSafety(args, deps, t0, temperature, undefined, false, trail));
+        : withOllamaResourceLease(() => runInferAfterInputSafety(args, deps, t0, temperature, undefined, false, trail), undefined, undefined, undefined,
+            { deadlineMs: deps.executionDeadlineMs, signal: deps.executionSignal });
 }
 
 /** Refusals before any generation started that may move a saved-role request on

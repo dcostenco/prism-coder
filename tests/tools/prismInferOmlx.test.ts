@@ -709,6 +709,28 @@ describe("trusted bridge execution context", () => {
             expect(f.deps.callCloud).not.toHaveBeenCalled();
         } finally { clock.mockRestore(); }
     });
+    it.each([["a model the request names", true], ["a model the request has to choose first", false]])(
+        "RH a device another process holds past the request's deadline is busy, not a timeout: %s", async (_label, named) => {
+        const f = fixture(), id = "vendor/worker:exact";
+        f.deps.listTags = async () => new Set([id]);
+        if (!named) {
+            f.deps.codingPreference = async () => ({ saved: "ollama", effective: "ollama", configured: true, envOverride: null });
+            f.deps.codingModel = vi.fn(async () => id);
+        }
+        f.deps.selectedOllamaModel = async () => ({ tag: id, ctxTokens: 32768, weightsGb: 1, minFreeGb: 3 });
+        // The device lease never comes (as when another process holds it): the wait ends at the request's own deadline.
+        _setOrdinaryLeaseForTest(() => new Promise(() => undefined));
+        const began = Date.now();
+        try {
+            const outcome = await runInfer(ask({ local_backend: "ollama", ...(named ? { local_model: id } : {}), timeout_ms: 400 }), f.deps, { requiredLocalBackend: "ollama" })
+                .then(value => value, error => error as Error & { reason?: string });
+            expect(outcome).toBeInstanceOf(OmlxError);
+            expect(outcome).toMatchObject({ reason: "omlx_resource_busy" });
+            expect((outcome as Error).message).not.toContain("timeout");
+            expect(Date.now() - began).toBeLessThan(3000);
+            expect(f.deps.callLocal).not.toHaveBeenCalled(); expect(f.deps.callCloud).not.toHaveBeenCalled();
+        } finally { _setOrdinaryLeaseForTest(async () => async () => {}); }
+    });
     it("RH Ollama expiration cannot dispatch another worker attempt", async () => {
         const f = fixture(), id = "vendor/worker:exact";
         let now = 1000;
