@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
+- The Layer 1 safety classifier on Ollama is now a choice too: any model Ollama reports
+  as installed can be chosen under Settings, Local AI, Models, Ollama safety model (setting
+  `ollama_classifier_model_v1`). One the installer's data does not qualify as a classifier
+  is flagged (`classifier_qualified: false`) and warned about. When nothing is chosen the
+  installed shipped classifier is chosen once, compare-and-set, on a dashboard save, and is used exactly as before; with none installed the call proceeds as it
+  always did with that model missing. A choice that is not installed is reported
+  (`ollama_classifier_unavailable`) and never replaced.
 - No model name drives behaviour in the Ollama code any more. The shipped tiers, the Layer
   1 classifier, the second-read model and the background default are data (the installer's
   Ollama entries, `src/utils/ollamaCatalogue.ts`); the memory, context, thinking and timeout

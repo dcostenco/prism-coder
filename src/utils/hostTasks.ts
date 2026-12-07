@@ -10,7 +10,7 @@ import { PRISM_LOCAL_LLM_URL, PRISM_USER_ID } from "../config.js";
 import { getSetting } from "../storage/configStorage.js";
 import { readLocalCodingSettings } from "./localCodingSettings.js";
 import { readLocalImageSettings } from "./localImageSettings.js";
-import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
+import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OLLAMA_CLASSIFIER_MODEL_KEY, OMLX_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
 import { migrateOmlxClassifierSetting } from "./omlxClassifierSetting.js";
 import { runInApprovedExecution } from "./approvedExecutionScope.js";
 import { configuredHostProfiles, readExecutionAssignments } from "./executionRoles.js";
@@ -98,6 +98,7 @@ async function environmentDigest(id: string): Promise<string> {
         fallbacks: await getSetting(LOCAL_CODING_FALLBACKS_KEY, "", { fresh: true }),
         tuning: await getSetting(LOCAL_CODING_TUNING_KEY, "", { fresh: true }),
         classifier: await getSetting(OMLX_CLASSIFIER_MODEL_KEY, "", { fresh: true }),
+        ollamaClassifier: await getSetting(OLLAMA_CLASSIFIER_MODEL_KEY, "", { fresh: true }),
     };
     const environment = canonical({ codeBinding: codeDigest, configPath, directory, user: PRISM_USER_ID, ollamaUrl: PRISM_LOCAL_LLM_URL,
         account, boot: bootBinding, coding: await readLocalCodingSettings(), fallbackBinding, images: await readLocalImageSettings(),

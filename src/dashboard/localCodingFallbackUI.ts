@@ -17,6 +17,8 @@ export const LOCAL_FALLBACK_COPY = Object.freeze({
     tuningInvalid: "The stored tuning values could not be read. Defaults apply until you save.",
     classifierIntro: "The safety model reads every oMLX coding and review request before any model writes. Choose one of the models your oMLX server lists (the same list the roles and fallbacks use). When none is chosen, Prism picks one once only if the server lists a model that the installer's data qualifies as a safety classifier (never by size or name). Without a choice, oMLX coding and review are refused.",
     classifierUnqualified: "This model is not qualified as a safety classifier. Small or general models can miss crisis requests or block too much. You can still use it: every result then says classifier_qualified=false.",
+    ollamaClassifierIntro: "The safety model reads every Ollama coding request before any model writes. Choose one of the models Ollama lists as installed. When none is chosen, the installed shipped classifier is used, as before.",
+    ollamaClassifierUnavailable: "The saved Ollama safety model is not installed now. It is not replaced: the request proceeds as it does when that model is missing.",
     classifierUnavailable: "The saved safety model is not listed by the server now. It is not replaced: oMLX coding and review are refused until it is listed again or you choose another model.",
     classifierNone: "Not selected",
     classifierEnvironment: "Set by the PRISM_OMLX_CLASSIFIER_MODEL environment variable. It is read-only here and wins over any saved choice.",
@@ -74,6 +76,16 @@ export function localCodingFallbackPanelHTML(): string {
         <p class="setting-desc" id="local-classifier-detail" style="margin:0;overflow-wrap:anywhere" role="status"></p>
         <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-classifier-save" type="submit" disabled>Save safety model</button></div>
         <p class="setting-desc" id="local-classifier-status" aria-live="polite"></p>
+      </form></section>
+      <section aria-labelledby="local-ollama-classifier-title" style="margin-top:24px">
+      <h3 class="setting-section" id="local-ollama-classifier-title">Ollama safety model</h3>
+      <p class="setting-desc">${LOCAL_FALLBACK_COPY.ollamaClassifierIntro}</p>
+      <form id="local-ollama-classifier-form" onsubmit="saveLocalOllamaClassifier(event)" style="display:grid;gap:12px;margin-top:14px">
+        <label class="setting-label" for="local-ollama-classifier-select">Ollama safety model</label>
+        <select class="setting-select" id="local-ollama-classifier-select" style="width:100%;max-width:100%" disabled></select>
+        <p class="setting-desc" id="local-ollama-classifier-detail" style="margin:0;overflow-wrap:anywhere" role="status"></p>
+        <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-ollama-classifier-save" type="submit" disabled>Save Ollama safety model</button></div>
+        <p class="setting-desc" id="local-ollama-classifier-status" aria-live="polite"></p>
       </form></section>`;
 }
 
@@ -252,6 +264,37 @@ function saveLocalClassifier(event) {
     }).then(function() { document.getElementById('local-classifier-status').textContent = localFallbackCopy.saved; })
     .catch(function(error) { document.getElementById('local-classifier-status').textContent = error.message; document.getElementById('local-classifier-save').disabled = false; });
 }
+function showOllamaClassifierNote(classifier, chosen) {
+    var detail = document.getElementById('local-ollama-classifier-detail');
+    if (chosen && (classifier.registered || []).indexOf(chosen) < 0 && classifier.unavailable) detail.textContent = localFallbackCopy.ollamaClassifierUnavailable;
+    else if (chosen && (classifier.qualified || []).every(function(tag) { return chosen !== tag && chosen.slice(-(tag.length + 1)) !== '/' + tag; })) detail.textContent = localFallbackCopy.classifierUnqualified;
+    else detail.textContent = '';
+}
+function renderLocalOllamaClassifier(data) {
+    var classifier = data.ollamaClassifier || {registered:[],qualified:[],saved:null}, select = document.getElementById('local-ollama-classifier-select');
+    select.textContent = '';
+    var blank = document.createElement('option'); blank.value = ''; blank.textContent = localFallbackCopy.classifierNone; select.appendChild(blank);
+    (classifier.registered || []).forEach(function(id) { var option = document.createElement('option'); option.value = id; option.textContent = id; select.appendChild(option); });
+    var shown = classifier.saved || '';
+    if (shown && (classifier.registered || []).indexOf(shown) < 0) { var other = document.createElement('option'); other.value = shown; other.textContent = shown + ' (not installed)'; select.appendChild(other); }
+    select.value = shown;
+    select.disabled = !data.canManage;
+    document.getElementById('local-ollama-classifier-save').disabled = select.disabled;
+    showOllamaClassifierNote(classifier, shown);
+    select.onchange = function() { showOllamaClassifierNote(classifier, select.value); };
+    document.getElementById('local-ollama-classifier-status').textContent = '';
+}
+function saveLocalOllamaClassifier(event) {
+    event.preventDefault();
+    var model = document.getElementById('local-ollama-classifier-select').value;
+    if (!model) { document.getElementById('local-ollama-classifier-status').textContent = localFallbackCopy.ollamaClassifierIntro; return Promise.resolve(); }
+    document.getElementById('local-ollama-classifier-save').disabled = true;
+    document.getElementById('local-ollama-classifier-status').textContent = localFallbackCopy.saving;
+    return localCodingRequest('/ollama-classifier-preference', {model:model,revision:localCodingRevision}).then(function() {
+        return loadLocalCoding(true);
+    }).then(function() { document.getElementById('local-ollama-classifier-status').textContent = localFallbackCopy.saved; })
+    .catch(function(error) { document.getElementById('local-ollama-classifier-status').textContent = error.message; document.getElementById('local-ollama-classifier-save').disabled = false; });
+}
 function renderLocalFallbackPanel(data) {
     var fallbacks = data.fallbacks || {value:{},limit:0,primaries:{}}, omlxLists = fallbacks.value || {};
     localFallbackState = {lists:{coder:(omlxLists.coder || []).slice(),reviewer:(omlxLists.reviewer || []).slice()},primaries:fallbacks.primaries || {},
@@ -261,6 +304,7 @@ function renderLocalFallbackPanel(data) {
     renderLocalKeepLoaded(data);
     renderLocalTuning(data);
     renderLocalClassifier(data);
+    renderLocalOllamaClassifier(data);
 }
 `;
 }

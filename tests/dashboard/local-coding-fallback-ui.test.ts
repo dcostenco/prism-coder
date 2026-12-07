@@ -236,6 +236,33 @@ describe("the texts that used to promise refusal", () => {
     });
 });
 
+describe("Ollama safety model", () => {
+    it("lists the installed models, warns for one the data does not qualify, and saves", async () => {
+        const f = fixture({ saved: null });
+        await f.load();
+        const data = { canManage: true, ollamaClassifier: { registered: ["synthetic-a:1b", "prism-coder:4b"], qualified: ["prism-coder:4b"], saved: null, unavailable: false } };
+        f.w.renderLocalOllamaClassifier(data);
+        const select = f.el("local-ollama-classifier-select") as HTMLSelectElement;
+        expect([...select.options].map(option => option.value)).toEqual(["", "synthetic-a:1b", "prism-coder:4b"]);
+        select.value = "synthetic-a:1b"; select.onchange!(new f.w.Event("change"));
+        expect(f.el("local-ollama-classifier-detail").textContent).toContain("not qualified");
+        select.value = "prism-coder:4b"; select.onchange!(new f.w.Event("change"));
+        expect(f.el("local-ollama-classifier-detail").textContent).toBe("");
+        select.value = "synthetic-a:1b";
+        await f.w.saveLocalOllamaClassifier({ preventDefault() {} });
+        expect(f.posts).toContainEqual({ path: "/ollama-classifier-preference", body: { model: "synthetic-a:1b", revision: "a".repeat(64) } });
+    });
+    it("a saved model that is no longer installed is kept, marked and explained", async () => {
+        const f = fixture({ saved: null });
+        await f.load();
+        f.w.renderLocalOllamaClassifier({ canManage: true, ollamaClassifier: { registered: ["prism-coder:4b"], qualified: ["prism-coder:4b"], saved: "synthetic-gone:1b", unavailable: true } });
+        const select = f.el("local-ollama-classifier-select") as HTMLSelectElement;
+        expect(select.value).toBe("synthetic-gone:1b");
+        expect([...select.options].find(option => option.value === "synthetic-gone:1b")!.textContent).toContain("not installed");
+        expect(f.el("local-ollama-classifier-detail").textContent).toContain("not installed now");
+    });
+});
+
 describe("keep loaded", () => {
     const KEPT = "synthetic-page-kept";
     function page(kept: Record<string, { keepLoaded: boolean }> = {}) {

@@ -9,10 +9,12 @@ import { isLocalCodingModelId } from "../utils/localCodingSettings.js";
 import { getReclaimableMemoryBytes } from "../utils/availableMemory.js";
 import { readLocalImageSettings } from "../utils/localImageSettings.js";
 import { activateLocalAiSource, inspectLocalAiSource, localAiAssignments, localAiSnapshot, saveLocalAiModels, saveLocalAiImages, saveExecutionRoles,
-    saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, saveLocalAiKeepLoaded, LocalAiConflict, LocalAiInputError, LocalAiLocked, type LocalAiSaveRevision } from "./localAiActions.js";
+    saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, saveLocalAiOllamaClassifier, saveLocalAiKeepLoaded, LocalAiConflict, LocalAiInputError, LocalAiLocked, type LocalAiSaveRevision } from "./localAiActions.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierChange, qualifiedOmlxClassifierIds, resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_INPUT_MAX, LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, isOmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
+import { migrateOllamaClassifierSetting } from "../utils/ollamaClassifierSetting.js";
+import { ollamaCatalogueTags } from "../utils/ollamaCatalogue.js";
 import { configuredHostProfiles } from "../utils/executionRoles.js";
 import { getEntitlements } from "../utils/entitlements.js";
 
@@ -38,6 +40,7 @@ export interface LocalCodingRouterDeps {
     saveTuning: typeof saveLocalAiTuning;
     saveClassifier: typeof saveLocalAiClassifier;
     saveKeepLoaded: typeof saveLocalAiKeepLoaded;
+    saveOllamaClassifier: typeof saveLocalAiOllamaClassifier;
     classifierModel: typeof resolveOmlxClassifierModel;
     migrateClassifier: typeof migrateOmlxClassifierSetting;
     hostProfiles: typeof configuredHostProfiles;
@@ -65,7 +68,7 @@ const defaults: LocalCodingRouterDeps = { setup: omlxSetup, settings: readLocalC
     omlxModels: inspectOmlxCodingModels, ollamaModels: inspectOllamaCodingModels, availableMemory: getReclaimableMemoryBytes,
     snapshot: localAiSnapshot, inspectSource: inspectLocalAiSource, activateSource: activateLocalAiSource, saveModels: saveLocalAiModels,
     saveRoles: saveExecutionRoles, hostProfiles: configuredHostProfiles,
-    saveFallbacks: saveLocalAiFallbacks, saveTuning: saveLocalAiTuning, saveClassifier: saveLocalAiClassifier, saveKeepLoaded: saveLocalAiKeepLoaded, classifierModel: resolveOmlxClassifierModel, migrateClassifier: migrateOmlxClassifierSetting,
+    saveFallbacks: saveLocalAiFallbacks, saveTuning: saveLocalAiTuning, saveClassifier: saveLocalAiClassifier, saveKeepLoaded: saveLocalAiKeepLoaded, saveOllamaClassifier: saveLocalAiOllamaClassifier, classifierModel: resolveOmlxClassifierModel, migrateClassifier: migrateOmlxClassifierSetting,
     cloudStatus: async () => { const e = await getEntitlements(); return e.source === "fallback_free" ? "unknown" : e.features.cloud_fallback ? "entitled" : "not_in_plan"; },
     infer: async args => (await import("../tools/prismInferHandler.js")).prismInferHandler(args),
     imageSettings: readLocalImageSettings, saveImageSettings: saveLocalAiImages,
@@ -175,6 +178,9 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                     limit: snapshot.tuning.maxFallbacks, primaries: { coder: primary("coder"), reviewer: primary("reviewer") } },
                 keepLoaded: { value: snapshot.keepLoaded.omlx ?? {}, invalid: snapshot.keepLoadedInvalid, default: LOCAL_CODING_KEEP_LOADED_DEFAULT,
                     limit: LOCAL_CODING_KEEP_LOADED_STORED_MAX },
+                ollamaClassifier: { saved: snapshot.ollamaClassifier || null, registered: discovered.ollama.map(model => model.id),
+                    qualified: ollamaCatalogueTags("classifier"),
+                    unavailable: !!snapshot.ollamaClassifier && discoveryErrors.ollama === null && !discovered.ollama.some(model => model.id === snapshot.ollamaClassifier) },
                 tuning: { value: snapshot.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS,
                     reserveFloorBytes: OMLX_RESERVE_FLOOR_BYTES, invalid: snapshot.tuningInvalid },
                 classifier: { saved: snapshot.classifier || null, effective: requiredClassifier, registered: discovered.omlx.map(model => model.id),
@@ -195,7 +201,9 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
         // reading the page never writes, and the coding, role, fallback, tuning and
         // connection forms reload after saving. An image save is the exception: its form
         // adopts the revision the save returns, so that route never migrates.
-        const done = async (value: unknown) => { await deps.migrateClassifier({ registered: () => deps.omlxModels() }).catch(() => null); json(res, 200, value); return true; };
+        const done = async (value: unknown) => {
+            await deps.migrateClassifier({ registered: () => deps.omlxModels() }).catch(() => null);
+            await migrateOllamaClassifierSetting(async () => new Set((await deps.ollamaModels()).map(model => model.id))).catch(() => null); json(res, 200, value); return true; };
         const origin = req.headers.origin;
         let sameOrigin = !origin;
         try { if (origin) sameOrigin = new URL(origin).host === req.headers.host; } catch { sameOrigin = false; }
@@ -203,7 +211,7 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
             json(res, 403, { error: "Open this dashboard on this Mac to change local coding setup." }); return true;
         }
         const family = ["/api/local-coding/fallback-preferences", "/api/local-coding/tuning-preferences", "/api/local-coding/classifier-preference",
-            "/api/local-coding/keep-loaded-preferences"].includes(url.pathname);
+            "/api/local-coding/keep-loaded-preferences", "/api/local-coding/ollama-classifier-preference"].includes(url.pathname);
         const body = await readBody(req, url.pathname === "/api/local-coding/image-preferences" || family,
             url.pathname === "/api/local-coding/fallback-preferences" ? MAX_FALLBACK_BODY_BYTES
             : url.pathname === "/api/local-coding/keep-loaded-preferences" ? MAX_KEEP_LOADED_BODY_BYTES : MAX_BODY_BYTES);
@@ -211,11 +219,13 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
             const value = body as Record<string, unknown>;
             const field = url.pathname.endsWith("fallback-preferences") ? "fallbacks" : url.pathname.endsWith("tuning-preferences") ? "tuning"
                 : url.pathname.endsWith("keep-loaded-preferences") ? "keepLoaded" : "model";
+            const ollamaClassifier = url.pathname.endsWith("ollama-classifier-preference");
             if (!value || Array.isArray(value) || typeof value !== "object" || Object.keys(value).some(key => key !== field && key !== "revision")
                 || !Object.hasOwn(value, field)) throw new LocalAiInputError("This action accepts only its own fields and a revision.");
             if (field === "fallbacks") await deps.saveFallbacks(value.fallbacks, value.revision, await deps.omlxModels().catch(() => []));
             else if (field === "tuning") await deps.saveTuning(value.tuning, value.revision);
             else if (field === "keepLoaded") await deps.saveKeepLoaded(value.keepLoaded, value.revision, await deps.omlxModels().catch(() => []));
+            else if (ollamaClassifier) await deps.saveOllamaClassifier(value.model, value.revision, await deps.ollamaModels().catch(() => []));
             else await deps.saveClassifier(value.model, value.revision, await deps.omlxModels().catch(() => []));
             return done({ saved: true });
         }

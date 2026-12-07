@@ -34,6 +34,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { pickLocalModel, fmtGb, MODEL_TIERS, resolveOllamaName } from "../utils/modelPicker.js";
 import { ollamaCatalogueEntry, ollamaCatalogueTag } from "../utils/ollamaCatalogue.js";
+import { resolveOllamaClassifier, type OllamaClassifierChoice } from "../utils/ollamaClassifierSetting.js";
 import { ollamaSizeClassSpec } from "../utils/ollamaSizeClasses.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
 import { getAvailableMemoryBytes } from "../utils/availableMemory.js";
@@ -2454,6 +2455,8 @@ export interface InferDeps {
      *  first and finishing them in the background. For tests and callers that need the outcome. */
     awaitUnload?: boolean;
     omlxClassifierModel?: () => Promise<string>;
+    /** Injectable read of the Ollama safety classifier choice; production reads the saved choice. */
+    ollamaClassifier?: (installed: ReadonlySet<string>) => Promise<OllamaClassifierChoice>;
     /** Internal: the tuning and notes resolved for this request's oMLX walk. */
     omlxPlan?: { tuning: LocalCodingTuning; notes?: ReadonlyArray<{ tier: string; reason: string }> };
     freemem: () => number;
@@ -3877,7 +3880,12 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     } : {}),
                 })
             : baseL1;
-        const l1Model = omlxL1Fetch ? image ? generationTarget!.model : textClassifierModel! : resolveOllamaName(ollamaCatalogueTag("classifier") ?? "", installed);
+        // On Ollama the classifier is the owner's choice among the installed models, else the installed qualified one, else
+        // the shipped tag exactly as before. A choice that is not installed is reported and never replaced.
+        const ollamaClassifier = omlxL1Fetch ? undefined : await (deps.ollamaClassifier ?? resolveOllamaClassifier)(installed);
+        if (ollamaClassifier?.unavailable) attempts.push({ tier: "layer1", reason: "ollama_classifier_unavailable" });
+        if (ollamaClassifier?.chosen && !ollamaClassifier.qualified) trail.classifierQualified = false;
+        const l1Model = omlxL1Fetch ? image ? generationTarget!.model : textClassifierModel! : ollamaClassifier!.model;
         const classifierAbsent = requireConfirmedExhaustion && !omlxTarget && !installed.has(l1Model);
         secondReadModel = null;
         // The classifier must be able to SEE what it is classifying. Ollama

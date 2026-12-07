@@ -6,7 +6,7 @@ import { LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, parseLocalCo
 import { LOCAL_IMAGE_SETTING_KEY, parseLocalImageSettings } from "../utils/localImageSettings.js";
 import { inspectOmlx, inspectOmlxControl } from "../utils/omlxProvider.js";
 import { EXECUTION_ROLES_KEY, parseExecutionAssignments, configuredHostProfiles } from "../utils/executionRoles.js";
-import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_KEEP_LOADED_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, parseLocalCodingTuning, resolveLocalCodingTuning,
+import { LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_KEEP_LOADED_KEY, LOCAL_CODING_TUNING_KEY, OLLAMA_CLASSIFIER_MODEL_KEY, OMLX_CLASSIFIER_MODEL_KEY, parseLocalCodingTuning, resolveLocalCodingTuning,
     type LocalCodingTuning } from "../utils/localCodingTuning.js";
 import { parseLocalCodingFallbacks, parseLocalCodingKeepLoaded, withoutPrimary, type LocalCodingFallbacks, type LocalCodingKeepLoaded } from "../utils/localCodingFallbacks.js";
 import { omlxClassifierChange } from "../utils/omlxClassifierSetting.js";
@@ -26,7 +26,7 @@ export class LocalAiInputError extends Error {}
 export class LocalAiLocked extends Error {}
 export async function localAiSnapshot() {
     const keys = [LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, LOCAL_IMAGE_SETTING_KEY, EXECUTION_ROLES_KEY,
-        LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, LOCAL_CODING_KEEP_LOADED_KEY];
+        LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, LOCAL_CODING_KEEP_LOADED_KEY, OLLAMA_CLASSIFIER_MODEL_KEY];
     const raw = await Promise.all(keys.map(key => getSetting(key, ABSENT, { fresh: true })));
     const expected = Object.fromEntries(keys.map((key, index) => [key, raw[index] === ABSENT ? null : raw[index]]));
     const current = raw[0] !== ABSENT && raw[0] ? raw[0] : raw[1] !== ABSENT ? raw[1] : "";
@@ -43,7 +43,8 @@ export async function localAiSnapshot() {
     const classifier = raw[6] === ABSENT ? null : raw[6];
     let keepLoaded: LocalCodingKeepLoaded = {}, keepLoadedInvalid = false;
     try { if (stored(7)) keepLoaded = parseLocalCodingKeepLoaded(JSON.parse(stored(7))); } catch { keepLoadedInvalid = true; }
-    return { settings, image, assignments, fallbacks, fallbacksInvalid, tuning, tuningInvalid, classifier, keepLoaded, keepLoadedInvalid,
+    const ollamaClassifier = raw[8] === ABSENT ? null : raw[8];
+    return { settings, image, assignments, fallbacks, fallbacksInvalid, tuning, tuningInvalid, classifier, ollamaClassifier, keepLoaded, keepLoadedInvalid,
         expected, revision: localAiRevision(expected) };
 }
 /** Advance a known image-only snapshot, without borrowing another form's newer state. */
@@ -129,6 +130,11 @@ export async function saveLocalAiKeepLoaded(value: unknown, revision: unknown, i
     let record: LocalCodingKeepLoaded;
     try { record = parseLocalCodingKeepLoaded({ omlx: merged }); } catch { throw inputError("Too many models are kept loaded."); }
     await saveFamilyRecord(LOCAL_CODING_KEEP_LOADED_KEY, JSON.stringify(record), revision, snapshot);
+}
+/** The Layer 1 classifier on Ollama: a model Ollama reports as installed (checked here), any of them. */
+export async function saveLocalAiOllamaClassifier(value: unknown, revision: unknown, inventory: readonly { id: string }[]) {
+    if (!isLocalCodingModelId(value) || !inventory.some(model => model.id === value)) throw inputError("Choose a model Ollama lists as installed.");
+    await saveFamilyRecord(OLLAMA_CLASSIFIER_MODEL_KEY, value, revision);
 }
 /** The safety classifier: a model the server has registered (checked here against its model list, not in the page),
  *  unless the operator fixed it. */

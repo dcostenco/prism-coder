@@ -21,6 +21,7 @@ const servers: Server[] = [];
 let storage: typeof import("../../src/storage/configStorage.js");
 let keys: typeof import("../../src/utils/localCodingTuning.js");
 let setup: typeof import("../../src/utils/omlxSetup.js");
+let ollamaInventory: Array<{ id: string; loaded: boolean }> = [];
 let inventory: Array<{ id: string; loaded: boolean; weightBytes?: number; contextTokens?: number }>;
 
 async function load(env: Record<string, string | undefined> = {}, coding = V2, serverHome = false) {
@@ -42,7 +43,7 @@ async function load(env: Record<string, string | undefined> = {}, coding = V2, s
     const { handleLocalCodingRoutes } = await import("../../src/dashboard/localCodingRouter.js");
     const server = createServer((req, res) => {
         void handleLocalCodingRoutes(new URL(req.url!, "http://127.0.0.1"), req, res, {
-            omlxModels: async () => inventory as never, ollamaModels: async () => [], availableMemory: () => 20 * GIB,
+            omlxModels: async () => inventory as never, ollamaModels: async () => ollamaInventory as never, availableMemory: () => 20 * GIB,
             setup: { status: async () => ({ supported: true, installed: false, memoryGB: 48, freeDiskGB: 100, requirements: { memoryGB: 32, freeDiskGB: 40 }, models: [], job: null, server: { connected: false, models: [] } }),
                 install: vi.fn(), start: vi.fn() } as never,
             hostProfiles: async () => [], cloudStatus: async () => "unknown",
@@ -58,6 +59,7 @@ async function load(env: Record<string, string | undefined> = {}, coding = V2, s
 }
 const raw = (key: string) => storage.getSetting(key, "<absent>", { fresh: true });
 beforeEach(() => {
+    ollamaInventory = [];
     inventory = [PRIMARY, ...CHOICES].map(id => ({ id, loaded: false, weightBytes: 4 * GIB, contextTokens: 32_768 }));
 });
 afterEach(async () => {
@@ -289,5 +291,34 @@ describe("the keep-loaded route", () => {
         expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: {} }, revision, extra: 1 })).status).toBe(400);
         expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: {} }, revision }, "https://untrusted.invalid")).status).toBe(403);
         expect(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).toBe("<absent>");
+    });
+});
+
+describe("the Ollama safety model route", () => {
+    const SHIPPED = "prism-coder:4b", OTHER = "synthetic-owner-picked:7b";
+    it("reports the installed models, the data that qualifies, and whether a saved one is unavailable", async () => {
+        ollamaInventory = [{ id: OTHER, loaded: false }, { id: SHIPPED, loaded: false }];
+        const f = await load({}, OLLAMA_ONLY);
+        expect((await f.read()).ollamaClassifier).toEqual({ saved: null, registered: [OTHER, SHIPPED], qualified: [SHIPPED], unavailable: false });
+        await storage.setSetting(keys.OLLAMA_CLASSIFIER_MODEL_KEY, "synthetic-gone:1b");
+        expect((await f.read()).ollamaClassifier).toMatchObject({ saved: "synthetic-gone:1b", unavailable: true });
+    });
+    it("saves any installed model, and refuses one that is not installed with 400", async () => {
+        ollamaInventory = [{ id: OTHER, loaded: false }];
+        const f = await load({}, OLLAMA_ONLY);
+        expect((await f.post("/api/local-coding/ollama-classifier-preference", { model: "synthetic-not-installed:1b", revision: (await f.read()).revision })).status).toBe(400);
+        expect(await raw(keys.OLLAMA_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
+        expect((await f.post("/api/local-coding/ollama-classifier-preference", { model: OTHER, revision: (await f.read()).revision })).status).toBe(200);
+        expect(await raw(keys.OLLAMA_CLASSIFIER_MODEL_KEY)).toBe(OTHER);
+        expect((await f.post("/api/local-coding/ollama-classifier-preference", { model: OTHER, revision: "stale" })).status).toBe(409);
+    });
+    it("a save fills the absent choice once with the installed shipped classifier, and never over a choice", async () => {
+        ollamaInventory = [{ id: SHIPPED, loaded: false }, { id: OTHER, loaded: false }];
+        const f = await load({}, OLLAMA_ONLY);
+        expect((await f.post("/api/local-coding/tuning-preferences", { tuning: { maxFallbacks: 2 }, revision: (await f.read()).revision })).status).toBe(200);
+        expect(await raw(keys.OLLAMA_CLASSIFIER_MODEL_KEY)).toBe(SHIPPED);
+        await f.post("/api/local-coding/ollama-classifier-preference", { model: OTHER, revision: (await f.read()).revision });
+        await f.post("/api/local-coding/tuning-preferences", { tuning: { maxFallbacks: 3 }, revision: (await f.read()).revision });
+        expect(await raw(keys.OLLAMA_CLASSIFIER_MODEL_KEY)).toBe(OTHER);
     });
 });
