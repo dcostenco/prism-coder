@@ -27,6 +27,7 @@ import {
 } from "../utils/layer1.js";
 import { debugLog } from "../utils/logger.js";
 import { localCodingPreference } from "../utils/localCodingPreference.js";
+import { ollamaCatalogueTag } from "../utils/ollamaCatalogue.js";
 import { classifyOmlxBoundary, withDeferredOmlxUnloads } from "../utils/omlxLayer1.js";
 import { getAvailableMemoryBytes } from "../utils/availableMemory.js";
 import { resolveOllamaName } from "../utils/modelPicker.js";
@@ -71,7 +72,7 @@ const ROUTINE_QUERY_COMPLEXITY = 4;
 const CODING_QUERY_COMPLEXITY = 5;
 const GROUNDED_VERIFIER_TIMEOUT_MS = 10_000;
 const GROUNDED_MAX_OUTPUT_TOKENS = 512;
-const LAYER1_MODEL = "prism-coder:4b";
+const LAYER1_MODEL = ollamaCatalogueTag("classifier") ?? "";
 
 const CODING_LANGUAGE_PATTERN =
     /(?:```|`[^`]+`|\b(?:code|coding|program(?:ming)?|typescript|javascript|node(?:\.js)?|python|java|swift|kotlin|rust|go(?:lang)?|react|next\.?js|sql|postgres(?:ql)?|c#|csharp|c\+\+|cpp|ruby|php|bash|zsh|powershell|shell|html|css|scss|compiler|parser|regex|sdk)\b)/i;

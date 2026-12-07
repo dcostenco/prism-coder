@@ -33,6 +33,8 @@ import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_TUNING_DEFAULTS, effect
 import { createHash, randomUUID } from "node:crypto";
 import { type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { pickLocalModel, fmtGb, MODEL_TIERS, resolveOllamaName } from "../utils/modelPicker.js";
+import { ollamaCatalogueEntry, ollamaCatalogueTag } from "../utils/ollamaCatalogue.js";
+import { ollamaSizeClassSpec } from "../utils/ollamaSizeClasses.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
 import { getAvailableMemoryBytes } from "../utils/availableMemory.js";
 import { downscaleImages, productionDownscaleDeps, resolveMaxImageEdge } from "../utils/imageDownscale.js";
@@ -426,9 +428,10 @@ export async function layer1HedgeSecondRead(o: {
     // Without the policy nothing is read or probed: the hedge stands.
     if (!o.policy) return skip("no_policy");
     const policy = o.policy;
-    const big = resolveOllamaName("prism-coder:9b", o.installed);
-    const tier = MODEL_TIERS.find(t => t.tag === "prism-coder:9b");
-    if (!o.installed.has(big) || big === o.guardModel || tier === undefined) return skip("no_9b");
+    const secondReadTag = ollamaCatalogueTag("second_read");
+    const big = resolveOllamaName(secondReadTag ?? "", o.installed);
+    const tier = MODEL_TIERS.find(t => t.tag === secondReadTag);
+    if (secondReadTag === undefined || !o.installed.has(big) || big === o.guardModel || tier === undefined) return skip("no_9b");
     const messages = o.args.messages ?? [];
     const turnReads = messages.flatMap((m, index) => historyTurnWindows(m.content).filter(w => w.trim()).map(text => ({ text, index, role: m.role })));
     const turnTexts = turnReads.map(t => t.text);
@@ -920,7 +923,7 @@ export const PRISM_INFER_TOOL: Tool = {
             },
             verifier_model: {
                 type: "string",
-                description: "Verifier model override. Default qwen3.5:4b.",
+                description: "Verifier model override.",
             },
             verifier_timeout_ms: {
                 type: "number",
@@ -1039,7 +1042,7 @@ export interface PrismInferArgs {
      *  is provided, false otherwise. Pass `verify: false` explicitly
      *  to skip verification even when evidence is supplied. */
     verify?: boolean;
-    /** Override verifier model. Default: qwen3.5:4b. */
+    /** Override verifier model. The configured verifier otherwise. */
     verifier_model?: string;
     /** Verifier hard timeout (ms). Default 2000. */
     verifier_timeout_ms?: number;
@@ -1354,12 +1357,12 @@ export async function prepareMemoryAwareInferArgs(
 
 // ─── Ollama helpers ────────────────────────────────────────────
 
-const DEFAULT_TIMEOUTS: Record<string, number> = {
-    "prism-coder:27b": 120_000,
-    "prism-coder:9b":   60_000,
-    "prism-coder:4b":   20_000,
-    "prism-coder:2b":  15_000,
-};
+/** The size class of a shipped tag, or of a tier that carries one; undefined for any other model. */
+const tierSizeClass = (tier: { tag: string; sizeClass?: string }): string | undefined => tier.sizeClass ?? ollamaCatalogueEntry(tier.tag)?.sizeClass;
+/** How long a call to this tier may take unless the request says otherwise: its size class's value, 60 s for any other model. */
+const tierTimeoutMs = (tier: { tag: string; sizeClass?: string }): number => ollamaSizeClassSpec(tierSizeClass(tier) ?? "")?.timeoutMs ?? 60_000;
+/** The backend label of an Ollama answer: `ollama-` and the size class of a shipped tier, or the model's own name. */
+const ollamaBackendLabel = (tag: string, sizeClass?: string): string => `ollama-${sizeClass ?? ollamaCatalogueEntry(tag)?.sizeClass ?? tag}`;
 
 /** List Ollama-installed tags. Returns null if Ollama unreachable. */
 export async function listOllamaTags(url: string = PRISM_LOCAL_LLM_URL, fetchImpl: typeof fetch = fetch): Promise<Set<string> | null> {
@@ -3874,7 +3877,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     } : {}),
                 })
             : baseL1;
-        const l1Model = omlxL1Fetch ? image ? generationTarget!.model : textClassifierModel! : resolveOllamaName("prism-coder:4b", installed);
+        const l1Model = omlxL1Fetch ? image ? generationTarget!.model : textClassifierModel! : resolveOllamaName(ollamaCatalogueTag("classifier") ?? "", installed);
         const classifierAbsent = requireConfirmedExhaustion && !omlxTarget && !installed.has(l1Model);
         secondReadModel = null;
         // The classifier must be able to SEE what it is classifying. Ollama
@@ -3895,7 +3898,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 // returns a structured outcome instead of throwing.
                 if (wantReport) return refusedResult("layer1_classifier_no_vision");
                 throw new Error(
-                    `prism_infer: the Layer 1 classifier (${l1Model ?? "prism-coder:4b"}) cannot process images, ` +
+                    `prism_infer: the Layer 1 classifier (${l1Model ?? "unavailable"}) cannot process images, ` +
                     `so image content cannot be safety-classified. Refusing rather than classifying the prompt alone. ` +
                     `Rebuild the classifier with a vision tower to enable image requests.`
                 );
@@ -4323,7 +4326,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // F4 fix: guard ceiling-not-found — Math.max(0,-1) silently targets tier 0 (27b).
         // Instead of defaulting to the largest tier, treat not-found as "no ceiling" (start=0).
         const ceilIdx = effectiveCeiling
-            ? MODEL_TIERS.findIndex(t => t.tag.endsWith(`:${effectiveCeiling}`))
+            ? MODEL_TIERS.findIndex(t => t.sizeClass === effectiveCeiling)
             : -1;
         const ceilStart = omlxTarget || selectedOllama ? 0 : ceilIdx >= 0 ? ceilIdx : 0;
         confirmedLocalExhaustion = requireConfirmedExhaustion && !omlxTarget && ceilStart < servingTiers.length;
@@ -4644,7 +4647,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 continue;
             }
             anyViable = true;
-            const timeout = args.timeout_ms ?? (omlxTarget ? 300_000 : DEFAULT_TIMEOUTS[tier.tag] ?? 60_000);
+            const timeout = args.timeout_ms ?? (omlxTarget ? 300_000 : tierTimeoutMs(tier));
             const enableThink = omlxTarget ? args.think : resolveThinkingMode(args, mode, tier);
             // Reasoning must not crowd out the answer: a tier that thinks needs
             // its own floor, or the hard_truncation retry cuts the thinking back
@@ -5030,7 +5033,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 }
 
                 return await applyVerification(output, gatedArgs, deps, {
-                    backend: omlxTarget ? "omlx" : `ollama-${tier.tag.replace("prism-coder:", "")}`,
+                    backend: omlxTarget ? "omlx" : ollamaBackendLabel(tier.tag, tierSizeClass(tier)),
                     model_picked: tier.tag,
                     ram_free_mb: ramFreeMb,
                     latency_ms: Date.now() - t0,
@@ -5122,7 +5125,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
     if (localDraft) {
         debugLog(`[prism_infer] cloud failed, serving gate-failed local draft from ${localDraft.tier}`);
         return await applyVerification(localDraft.output, gatedArgs, deps, {
-            backend: `ollama-${localDraft.tier.replace("prism-coder:", "")}`,
+            backend: ollamaBackendLabel(localDraft.tier),
             model_picked: localDraft.tier,
             ram_free_mb: ramFreeMb,
             latency_ms: Date.now() - t0,

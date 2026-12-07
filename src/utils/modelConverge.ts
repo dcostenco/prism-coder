@@ -1,3 +1,5 @@
+import { OLLAMA_LOCAL_FAMILY, OLLAMA_REGISTRY_NAMESPACE } from "./ollamaCatalogue.js";
+import { OLLAMA_SIZE_CLASSES, type OllamaSizeClass } from "./ollamaSizeClasses.js";
 /**
  * Model convergence for `prism connect` — the missing half of self-update.
  *
@@ -31,10 +33,9 @@
  *    one tier failing — report and continue. A machine with stale models
  *    and fresh config beats a machine with neither.
  */
-
-export const MODEL_NAMESPACE = "dcostenco/prism-coder";
-export const LOCAL_PREFIX = "prism-coder";
-export const CONVERGE_TIERS = ["2b", "4b", "9b", "27b"] as const;
+export const MODEL_NAMESPACE = OLLAMA_REGISTRY_NAMESPACE;
+export const LOCAL_PREFIX = OLLAMA_LOCAL_FAMILY;
+export const CONVERGE_TIERS = [...OLLAMA_SIZE_CLASSES].map(spec => spec.sizeClass).reverse() as readonly OllamaSizeClass[];
 
 export interface TagInfo {
     name: string;

@@ -1,3 +1,4 @@
+import { ollamaCatalogueTag } from "./utils/ollamaCatalogue.js";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -495,7 +496,7 @@ export const PRISM_LOCAL_LLM_ENABLED =
 
 /** Ollama model tag to use for local LLM calls. */
 export const PRISM_LOCAL_LLM_MODEL =
-  (process.env.PRISM_LOCAL_LLM_MODEL || "prism-coder:9b").trim();
+  (process.env.PRISM_LOCAL_LLM_MODEL || ollamaCatalogueTag("default") || "").trim();
 
 /** Numeric loopback avoids queuing local health probes behind getaddrinfo work.
  * Explicit overrides still support custom hostnames and IPv6-only listeners. */

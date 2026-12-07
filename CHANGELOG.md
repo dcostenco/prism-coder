@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
+- No model name drives behaviour in the Ollama code any more. The shipped tiers, the Layer
+  1 classifier, the second-read model and the background default are data (the installer's
+  Ollama entries, `src/utils/ollamaCatalogue.ts`); the memory, context, thinking and timeout
+  values come from a size class (`ollamaSizeClasses.ts`), which is read from the
+  parameter size Ollama reports. The values are exactly the ones the tiers had, proved by
+  a test table, so no existing model behaves differently. A source check now covers every
+  source file.
 - oMLX models are now unloaded after a request that started their generation, whatever
   their role: the saved coder or reviewer, a fallback model, and the safety model's
   read. The answer is returned first; the unloads (and the release of the device) finish

@@ -1699,7 +1699,7 @@ export const SESSION_TASK_ROUTE_TOOL: Tool = {
   name: "session_task_route",
   description:
     "Analyze a coding task and recommend whether it should be handled by the host " +
-    "cloud model or delegated to Prism's local memory-aware worker (Qwen3). " +
+    "cloud model or delegated to Prism's local memory-aware worker. " +
     "The `claw` target value is retained for API compatibility.\n\n" +
     "**How to use:**\n" +
     "1. Call this tool before delegating a bounded subtask\n" +
