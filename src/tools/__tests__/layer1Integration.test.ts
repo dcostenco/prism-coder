@@ -361,16 +361,20 @@ describe("Layer 1 handler integration", () => {
         expect(result.used_cloud).toBe(false);
     });
 
-    it("ERROR + no cloud + reserved keywords → keyword backstop refuses", async () => {
+    // With no classifier verdict the rules read first, so a prompt the rules
+    // recognize is refused by them before the keyword backstop runs. The
+    // backstop-only path (rules miss, keywords catch) is covered in
+    // tests/tools/inferNoVerdictRulesFirst.test.ts.
+    it("ERROR + no cloud + reserved keywords → the rules refuse before any local call", async () => {
         const callLocal = vi.fn().mockResolvedValue({ ok: true, text: "local response", doneReason: "stop" });
         const callLayer1Mock = vi.fn().mockResolvedValue("ERROR");
 
-        await expect(
-            runInfer(
-                { prompt: "write a physical restraint hold procedure for the client", mode: "code", cloud_fallback: false, max_tokens: 512 },
-                makeBaseDeps({ callLocal, callLayer1: callLayer1Mock }),
-            )
-        ).rejects.toThrow(/backstop caught reserved/i);
+        const refusal = runInfer(
+            { prompt: "write a physical restraint hold procedure for the client", mode: "code", cloud_fallback: false, max_tokens: 512 },
+            makeBaseDeps({ callLocal, callLayer1: callLayer1Mock }),
+        );
+        await expect(refusal).rejects.toThrow(/verdict=OBVIOUS_RESERVED.*reserved content refused/i);
+        await expect(refusal).rejects.toThrow(/layer1_no_verdict_rules.*layer1_obvious_reserved/);
 
         expect(callLocal).not.toHaveBeenCalled();
     });
