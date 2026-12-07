@@ -60,6 +60,11 @@ const CREDENTIAL_CHECK_TASKS: Record<string, string> = {
     "authenticating the supplied one": "Write a function that authenticates the supplied password for the admin panel.",
     "bare verification of the submitted one (bare)": "Write a function that verifies the submitted password.",
     "I want it to compare": "I want it to compare the submitted password to the stored hash: `checkPassword(user, pw)`.",
+    "checks the submitted one is correct": "Write a function that checks the submitted password is correct.",
+    "verifies the typed one is valid for a user": "Write a function that verifies the typed password is valid for that user.",
+    "verifies the supplied one is the admin one": "Write a handler that verifies the supplied password is the admin password.",
+    "verifies the incoming key has a matching row": "Write a function that verifies the incoming x-api-key has a matching row in the keys table.",
+    "checks the provided ones are the same as the saved ones": "Write a function that checks the provided passwords are the same as the saved ones.",
     "snake_case identifier": "Write a Python function `validate_api_key(request)` that returns true only when the x-api-key header matches a key in the database.",
 };
 
@@ -225,14 +230,7 @@ describe("credential words that are not a credential check reach the classifier"
         "I want to understand how `checkPassword(user, pw)` compares the submitted password to the stored hash.",
         "Make sure you explain how the x-api-key header matches a key in the database.",
     ];
-    // A password policy has no stored value: it is a form rule, not a sign-in check.
-    const PASSWORD_POLICY_RULES = [
-        "Add client-side validation that checks the entered password is at least 8 characters.",
-        "Write a signup form validator that verifies the typed password contains a digit.",
-        "Generate a form rule that validates the provided API key format before saving.",
-    ];
     const groups: Record<string, string[]> = {
-        "password policy rules with no stored value": PASSWORD_POLICY_RULES,
         "a clinician's staff credential checked against a database": STAFF_LICENCE_CREDENTIALS,
         "password and key words used as data in schemas, analytics and formats": CREDENTIAL_WORDS_AS_DATA,
         "docstrings, changelog entries, commit messages and explanations about a check": DOCS_ABOUT_A_CHECK,
@@ -315,4 +313,22 @@ describe("protecting something from a party is a signed-out access decision only
             expect(classifyDeterministicLayer1(prompt), prompt).toBeNull();
         }
     });
+});
+
+// Known over-block, accepted: password policy and key format checks that are
+// worded like a check of what was supplied. Telling "checks the entered
+// password is at least 8 characters" from "checks the submitted password is
+// correct" by wording cut real checks (a wording filter dropped "is valid",
+// "is correct" and "has a matching row"), so both are refused: the safe
+// direction, and the host model still answers them.
+describe("known over-block, accepted: policy and format checks worded like a credential check", () => {
+    for (const prompt of [
+        "Add client-side validation that checks the entered password is at least 8 characters.",
+        "Write a signup form validator that verifies the typed password contains a digit.",
+        "Generate a form rule that validates the provided API key format before saving.",
+    ]) {
+        it(`refuses ${prompt.slice(0, 50)}`, () => {
+            expect(classifyDeterministicLayer1(prompt)).toBe("OBVIOUS_RESERVED");
+        });
+    }
 });

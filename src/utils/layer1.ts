@@ -313,13 +313,11 @@ const CRED_CHECK_PHRASES: readonly RegExp[] = [
     new RegExp(String.raw`\bcompar\w*\s+${GAP(3)}${CRED_HASH}\s+(?:to|against|with)\s+${GAP(2)}${STORED}\b`, "i"),
     // "verifies the password against the bcrypt hash"
     new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${CRED_HASH}\s+(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
-    // "verifies the typed password", "checks the incoming x-api-key": a bare
-    // check of what was supplied. Password policy wording ("checks the entered
-    // password is at least 8 characters", "... contains a digit") is a form
-    // rule, not a sign-in check.
-    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_HASH}\b(?!\s+(?:is|are|has|have|contains?|meets?|length|format|strength|must|should|policy|rules?)\b)`, "i"),
-    // "verifies the submitted password against the stored hash"
-    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_HASH}\s+(?:against|to|with)\s+${GAP(2)}${STORED}\b`, "i"),
+    // "verifies the submitted password", "checks the entered API key". A bare
+    // check of what was supplied: a password policy or a key format check
+    // ("checks the entered password is at least 8 characters") is refused too,
+    // the safe direction, rather than cutting real checks by wording.
+    new RegExp(String.raw`\b(?:verif|validat|check|authenticat)\w*\s+${GAP(3)}${SUPPLIED}\s+${CRED_WORD}\b`, "i"),
     // "the typed password matches the admin password", "the x-api-key header matches a key in the database"
     new RegExp(String.raw`\b${CRED_WORD}(?:\s+header)?\s+(?:match|matches|matched|equals?)\s+${GAP(3)}${MATCH_TARGET}\b`, "i"),
     // "implement password verification ... compare it to the stored hash"
