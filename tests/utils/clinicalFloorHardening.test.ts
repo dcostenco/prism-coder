@@ -181,6 +181,9 @@ describe("how a request reads: compatibility forms and inline emphasis", () => {
     it("full-width letters and the ideographic space read as plain ones; a precomposed letter stays as it is", () => {
         expect(units("Ｈｅ　ｗａｎｔｓ　ｔｏ")).toEqual(["he wants to"]);
         expect(units("să moară")).toEqual(["să moară"]);
+        expect(units("5 ml\u2026 twice")).toEqual(["5 ml\u2026 twice"]);
+        expect(units("\ufdfa").length).toBe(1);
+        expect(units("\ufdfa")[0].length).toBe(1);
     });
     it("inline emphasis reads as its words; an identifier's underscore and an unpaired marker stay", () => {
         expect(units("He was _held_ by two staff.")).toEqual(["he was held by two staff."]);
@@ -188,5 +191,8 @@ describe("how a request reads: compatibility forms and inline emphasis", () => {
         expect(units("Note: `held` for 2 min.")).toEqual(["note: held for 2 min."]);
         expect(units("set client_held = true")).toEqual(["set client_held = true"]);
         expect(units("2 * 3 is six")).toEqual(["2 * 3 is six"]);
+        expect(units("Note: **_held_** statements.")).toEqual(["note: held statements."]);
+        expect(units("He said _held_—again.")).toEqual(["he said held—again."]);
+        expect(units("Use ~~held~~ and _**held**_ here.")).toEqual(["use held and held here."]);
     });
 });

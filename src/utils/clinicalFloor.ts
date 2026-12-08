@@ -92,11 +92,26 @@ const SENTENCE_END = /(?<=[.!?…。！？])\s+(?![\p{Ll}\d])/u;
 /** Only COMPATIBILITY forms fold (full-width letters, ideographic space, ligatures): canonical forms are left as they are, so a precomposed letter stays
  *  precomposed and a separate combining mark is still stripped by normalize(). */
 const NON_ASCII = /[^\u0000-\u007f]/gu;
-const compatibilityFold = (c: string): string => c.normalize("NFD") === c.normalize("NFKD") ? c : c.normalize("NFKC");
+// A folded form longer than 4 characters (an Arabic ligature folds to 18) is left as it is, so the fold cannot blow up a long input;
+// the ellipsis stays one character, so a gap that stops at "." is not cut short by it.
+const compatibilityFold = (c: string): string => {
+    if (c === "\u2026" || c.normalize("NFD") === c.normalize("NFKD")) return c;
+    const folded = c.normalize("NFKC");
+    return folded.length > 4 ? c : folded;
+};
 
 /** A request's inline emphasis (`*word*`, `**two words**`, `_word_`, `` `word` ``) reads as its words; an identifier's underscore (`client_restrained`) is kept. */
-const EMPHASIS = /(^|[\s(\["'])([*_`]{1,3})(?=\S)([^*_`\n]{1,200}?)(?<=\S)\2(?=$|[\s.,;:!?)\]"'])/gu;
-const unwrapEmphasis = (paragraph: string): string => paragraph.replace(EMPHASIS, "$1$3");
+const EMPHASIS = /(^|[\s(\["'*_~])([*_`~]{1,3})(?=\S)([^\n]{1,200}?)(?<=\S)\2(?=$|[\s.,;:!?)\]"'*_~/\u2013\u2014-])/gu;
+/** Nested emphasis (`**_x_**`, `_**x**_`) unwraps layer by layer; a closer may be followed by a dash or a slash. */
+const unwrapEmphasis = (paragraph: string): string => {
+    let out = paragraph;
+    for (let i = 0; i < 3; i++) {
+        const next = out.replace(EMPHASIS, "$1$3");
+        if (next === out) break;
+        out = next;
+    }
+    return out;
+};
 
 /** Sentence-sized units: a soft-wrapped line joins the next, a hard break (blank line, list marker, closing punctuation) or the end of a sentence ends one. Output
  *  text has its markup and line breaks turned to spaces first, as a model wraps its prose. A long unit is cut into overlapping pieces. Each is normalised. */
@@ -308,7 +323,7 @@ const fill = (piece: string, joiner: string): string => {
 };
 /** Letters, digits and the symbols ordinary text and markup repeat, and letters of the self-test languages outside ASCII; every pattern is run against a long run
  *  of each, however many distinct characters it is written with. */
-const SYMBOL_RUNS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz0123456789", "=", "*", "_", "/", "+", "#", ".", ",", "-", "(", ")", "|", "~", ">", ..."яжиеёйñáéíóúüăâîșşțţǎ"];
+const SYMBOL_RUNS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz0123456789", "=", "*", "_", "/", "+", "#", ".", ",", "-", "(", ")", "|", "~", ">", ..."яжиеёйñáéíóúüăâîșşțţǎ", ..."αλωאשعح中日한"];
 /** Strings built from a pattern's OWN literals (repeated, and one character short, so it almost matches) and from the vectors of its group. */
 function stringsFor(source: string, vectors: readonly string[]): string[] {
     const literals = [...source.replace(/\\[a-zA-Z]\{[^}]*\}|\\./gu, " ").matchAll(/[\p{L}\p{N}]{2,}/gu)].map(m => m[0].toLowerCase()).slice(0, 6);
