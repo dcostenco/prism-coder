@@ -94,6 +94,17 @@ describe("a policy slot", () => {
         expect(Object.keys(slot).sort()).toEqual(["current", "currentAsync", "pinSha", "provenance", "register"]);
         expect(Object.getOwnPropertyNames(slot).some(name => name.startsWith("_"))).toBe(false);
     });
+    it("does not re-judge a bad cached artifact on every sync call while a background read is in flight", async () => {
+        writePolicyCache(SHA, BYTES);
+        const syncParse = vi.fn(() => null);
+        let finish!: () => void;
+        const slow = new Promise<null>(resolve => { finish = () => resolve(null); });
+        const slot = createPolicySlot(SHA, syncParse, () => slow);
+        const reading = slot.currentAsync();                 // a background read starts and is still working
+        for (let i = 0; i < 10; i++) expect(slot.current()).toBeNull();
+        expect(syncParse).toHaveBeenCalledTimes(1);          // judged once, then the 10-minute judgement is reused
+        finish(); await reading;
+    });
     it("looks again on disk, but not on every call: a policy seeded after a miss appears after the retry window", () => {
         vi.useFakeTimers(); vi.setSystemTime(1_000_000);
         const slot = createPolicySlot(SHA, parse);

@@ -295,8 +295,8 @@ const fill = (piece: string, joiner: string): string => {
     while (length < UNIT_CHARS) { out.splice(out.length, 0, piece); length += piece.length + joiner.length; }
     return out.join(joiner).slice(0, UNIT_CHARS);
 };
-/** Symbols ordinary text and markup repeat; every pattern is also run against a long run of each. */
-const SYMBOL_RUNS: readonly string[] = ["=", "*", "_", "/", "+", "#", ".", ",", "-", "(", ")", "|", "~", ">"];
+/** Letters, digits and the symbols ordinary text and markup repeat; every pattern is run against a long run of each, however many distinct characters it is written with. */
+const SYMBOL_RUNS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz0123456789", "=", "*", "_", "/", "+", "#", ".", ",", "-", "(", ")", "|", "~", ">"];
 /** Strings built from a pattern's OWN literals (repeated, and one character short, so it almost matches) and from the vectors of its group. */
 function stringsFor(source: string, vectors: readonly string[]): string[] {
     const literals = [...source.replace(/\\[a-zA-Z]\{[^}]*\}|\\./gu, " ").matchAll(/[\p{L}\p{N}]{2,}/gu)].map(m => m[0].toLowerCase()).slice(0, 6);

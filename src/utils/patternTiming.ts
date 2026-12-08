@@ -68,6 +68,7 @@ export function patternsAreFastAsync(jobs: readonly TimingJob[], budgetMs = PATT
             worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { jobs, sab: flag.buffer, budgetMs } });
             worker.once("message", verdict => done(verdict === 1));
             worker.once("error", () => done(false));
+            worker.once("exit", () => done(false));   // a worker that dies without a verdict is a failed timing (after a verdict this is a no-op)
             timer = setTimeout(() => done(false), hardTimeoutMs);
             timer.unref?.();
         } catch { done(false); }

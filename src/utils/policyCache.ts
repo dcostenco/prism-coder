@@ -178,7 +178,7 @@ export function createPolicySlot<T>(releasePin: string, parse: (bytes: string, s
         if (held) return held.value;
         // A background read in flight is not a reason to answer "absent" to a caller that needs the answer now: a valid cached policy is read
         // here, once, instead (callers that can wait settle the read first, see settle()).
-        if (Date.now() < nextDiskTry && !reading) return null;
+        if (Date.now() < nextDiskTry) return null;
         const text = cachedText();
         return text === null ? null : judged(parse(text, pin));
     };

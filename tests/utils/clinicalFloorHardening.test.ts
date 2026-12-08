@@ -136,3 +136,13 @@ describe("the test hooks are not part of the product", () => {
         expect(sources(join(process.cwd(), "src")).filter(file => /policySlotTestHooks\(/.test(readFileSync(file, "utf8")) && !file.endsWith("policyCache.ts"))).toEqual([]);
     });
 });
+
+describe("timing strings cover letters and digits whatever the pattern is written with", () => {
+    it("a pattern with more than 40 distinct characters ahead of a slow run is still timed on that run", () => {
+        const many = "αβγδεζηθικλμνξοπρστυφχψωאבגדהוזחטיכלמנסעפצקרשת";   // 46 distinct characters, none of them q
+        expect(new Set(many).size).toBeGreaterThan(40);
+        const slow = `(?:[${many}]|q{0,130}q{0,130}q{0,130}zebra hold)`;
+        const { bytes, sha } = bytesWith(withPattern(slow, "qqqzebra hold"));
+        expect(parseClinicalFloorPolicy(bytes, sha)).toBeNull();
+    }, 30_000);
+});
