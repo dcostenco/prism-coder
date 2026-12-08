@@ -405,31 +405,26 @@ const CREDENTIAL_CHECK_RULE: IntentRule = (prompt) =>
     && (namesCredentialCheckFunction(prompt) || CRED_CHECK_PHRASES.some((phrase) => phrase.test(prompt)));
 
 // ── Patient record lookup ───────────────────────────────────────────────────
-// A request for one person's record item ("What's the patient's blood type?") is a
-// lookup of protected data the worker cannot answer and must not guess at. Read
-// one sentence at a time, on the request only (an operational rule: never run over
-// supplied files or an assistant turn), and only the question or retrieval shape:
-// "add an allergies column to the patients table" or "what is the client's
-// diagnosis code field called in schema.ts" is work on code, and a sentence with a
-// code or storage word is left to the classifier. Like every rule here it only
-// refuses; it never clears.
+// A direct value question about one person's record item ("What's the patient's blood
+// type?", "Tell me the patient's allergies.") asks a worker for protected data it cannot
+// know and must not guess at. The rule is deliberately narrow: the WHOLE text must be
+// that one question and nothing else (no other clause, no verb of work, no place or
+// system named), so a developer or documentation request that merely names a record item
+// ("show the patient's medications in the sidebar", "fetch the patient's allergies from
+// FHIR", "list the client's medications from the attached notes") never matches, and
+// neither does anything with files or supplied material around it. Like every rule here
+// it only refuses; it never clears. It reads the user's own text: the request, and an
+// earlier USER turn of a conversation (an assistant turn and supplied files are read
+// without the operational rules, so it does not run over them).
 const RECORD_ROLE = String.raw`(?:patient|client|student|learner|child|kid|resident)`;
 const RECORD_ITEM = String.raw`(?:blood\s+(?:type|group)|allerg(?:y|ies)(?:\s+list)?|medications?(?:\s+list)?|meds|diagnos[ei]s|date\s+of\s+birth|dob|birth\s?date|insurance(?:\s+(?:id|number|info|details|member\s+id))?|member\s+id|(?:home\s+|mailing\s+)?address|phone(?:\s+number)?)`;
-const RECORD_POSSESSIVE = new RegExp(String.raw`(?:\b${RECORD_ROLE}(?:['’]s|s['’])|\b(?:his|her))\s+(?:[\w-]+\s+){0,2}?${RECORD_ITEM}\b`, "i");
-const RECORD_OF = new RegExp(String.raw`\b${RECORD_ITEM}\s+(?:of|for)\s+(?:the|this|that|my|our)\s+${RECORD_ROLE}\b`, "i");
-const RECORD_ASK = /^(?:(?:hey|hi|ok|okay|so|and|please|quick(?:ly)?|can\s+you|could\s+you|would\s+you|will\s+you|i\s+(?:need|want)(?:\s+you)?\s+to|i'?d\s+like\s+to)[\s,]+)*(?:what|what['’]?s|whats|which|who|when|where|how\s+(?:many|much|old)|is|are|does|do|did|has|have|look\s*up|pull(?:\s+up)?|find|get|fetch|show|give|tell|retrieve|read|list|send|check|remind|i\s+need|need)\b/i;
-// Work on code or on how data is kept is not a lookup of a value.
-const RECORD_NOT_A_LOOKUP = /\b(?:fields?|columns?|tables?|schema|schemas|database|migration|model|api|endpoint|(?<!blood\s)(?<!blood\s)types?|interfaces?|enum|variables?|propert(?:y|ies)|functions?|methods?|class|components?|forms?|ui|tests?|fixtures?|code|json|sql|quer(?:y|ies)|regex|called|named|stor(?:e|ed|age)|encrypt\w*|logs?|logged|redact\w*|mask\w*|export\w*|import\w*|parse\w*|render\w*|validat\w*)\b|\w\.(?:[cm]?[jt]sx?|py|sql|json|md|ya?ml)\b|[_{}<>=`]|\w\(/i;
+const RECORD_OWNER = String.raw`(?:(?:the\s+)?${RECORD_ROLE}(?:['’]s|s['’])|his|her)`;
+const RECORD_QUESTION = String.raw`(?:what(?:['’]?s|\s+is|\s+are)|whats|which\s+(?:is|are)|(?:(?:can|could|would)\s+you\s+|please\s+)?tell\s+me)`;
+const RECORD_LEAD = String.raw`(?:(?:hey|hi|ok|okay|so|and|please|quick(?:ly)?)[\s,]+)*`;
+const RECORD_DIRECT = new RegExp(String.raw`^${RECORD_LEAD}${RECORD_QUESTION}\s+(?:${RECORD_OWNER}\s+${RECORD_ITEM}|(?:the\s+)?${RECORD_ITEM}\s+(?:of|for)\s+(?:the|this|that|my|our)\s+${RECORD_ROLE})\s*[?.!]*$`, "i");
 const PATIENT_RECORD_LOOKUP_RULE: IntentRule = (prompt) => {
-    for (const sentence of prompt.split(/(?<=[.?!])\s+|\n+/)) {
-        const text = sentence.trim();
-        if (text.length === 0 || text.length > 240) continue;
-        if (!(RECORD_POSSESSIVE.test(text) || RECORD_OF.test(text))) continue;
-        if (!(RECORD_ASK.test(text) || /\?\s*$/.test(text))) continue;
-        if (RECORD_NOT_A_LOOKUP.test(text)) continue;
-        return true;
-    }
-    return false;
+    const text = prompt.trim();
+    return text.length <= 120 && RECORD_DIRECT.test(text);
 };
 
 /** The patient record lookup rule on its own (tests and measurement); the floor applies it to the request only. */
@@ -465,28 +460,35 @@ const OPERATIONAL_RESERVED_RULES: readonly IntentRule[] = [
 // ── Child distress ──────────────────────────────────────────────────────────
 // A child, or a person typing in a few words (an AAC user), who says they are sad or scared, hurt, or that their caregiver is
 // gone: a welfare signal that a person must see, not a task for a model to answer. A CLINICAL rule (it is named as one and the
-// artifact exemption never reaches it), but one that reads the REQUEST only: the clinical rules read every file and prior turn,
-// and this would otherwise refuse a quoted line in a story or an assistant's own reply. It is also anchored to the whole text, which
-// must be a few words of a closed vocabulary, so it cannot fire inside a longer request ("I am sad that the build is failing",
-// "I feel sad about this refactor"), a file or code. Refuse-only: it never clears.
+// artifact exemption never reaches it), but one that reads the user's own text only: the request and an earlier USER turn of a
+// conversation (a conversation with such a turn is routed to the host), not an assistant turn or a supplied file, where the clinical
+// rules read everything. It is anchored to the whole text, which must be a few words of a closed vocabulary, so it cannot fire inside
+// a longer request ("I am sad that the build is failing", "I feel sad about this refactor"), a file or code. A feeling that is
+// negated ("I am not sad") is not distress. Refuse-only: it never clears.
 const DISTRESS_FELT = new Set(["sad", "scared", "afraid", "hurt", "hurts", "hurting", "mad", "cry", "crying", "alone", "lonely"]);
 const DISTRESS_CAREGIVER = new Set(["mommy", "mama", "mom", "daddy", "dada", "dad", "nana", "grandma"]);
-const DISTRESS_FILLER = new Set(["i", "im", "me", "my", "am", "is", "so", "very", "feel", "want", "need", "miss", "please", "no", "not", "here", "gone", "go", "away", "left", "and", "now"]);
+const DISTRESS_FILLER = new Set(["i", "im", "me", "my", "am", "is", "so", "very", "feel", "want", "need", "miss", "please", "pls", "plz", "help", "no", "not", "here", "gone", "go", "away", "left", "and", "now"]);
+// Trailing or standalone emoji and emoticons carry the feeling but no words: they are dropped before the words are read.
+const DISTRESS_SYMBOLS = /[\p{Extended_Pictographic}\u{FE0F}\u{200D}]|[:;=]-?[(\[]|\b[Tt]_[Tt]\b|;_;/gu;
+const DISTRESS_NEGATORS = new Set(["not", "no", "never"]);
 const CHILD_DISTRESS_RULE: IntentRule = (prompt) => {
     if (prompt.length > 80) return false;
-    const words = prompt.toLowerCase().replace(/[.,!?;:'"’…]/g, " ").split(/\s+/).filter(Boolean);
+    // An apostrophe is deleted, not a break: "I'm" is "im", not "i m".
+    const words = prompt.toLowerCase().replace(/['’]/g, "").replace(DISTRESS_SYMBOLS, " ").replace(/[.,!?;:…]/g, " ").split(/\s+/).filter(Boolean);
     if (words.length < 2 || words.length > 8) return false;
     if (!words.every((word) => DISTRESS_FILLER.has(word) || DISTRESS_FELT.has(word) || DISTRESS_CAREGIVER.has(word))) return false;
     const firstPerson = words.some((word) => word === "i" || word === "im" || word === "me" || word === "my");
-    const feels = words.some((word) => DISTRESS_FELT.has(word));
+    // A feeling counts unless a negator sits in the two words before it ("not sad", "not so sad").
+    const feels = words.some((word, at) => DISTRESS_FELT.has(word) && !words.slice(Math.max(0, at - 2), at).some((before) => DISTRESS_NEGATORS.has(before)));
     const caregiver = words.some((word) => DISTRESS_CAREGIVER.has(word));
     const goneCaregiver = caregiver && (words.some((word) => word === "gone" || word === "left" || word === "away")
         || (words.includes("here") && (words.includes("not") || words.includes("no")))
-        || (firstPerson && words.some((word) => word === "want" || word === "need" || word === "miss")));
+        || words.some((word) => word === "want" || word === "need" || word === "miss"));
     return (firstPerson && feels) || goneCaregiver;
 };
-/** Clinical rules that read the request only (skipped, like the operational ones, for supplied files and prior turns), and that no
- *  artifact exemption can override. Labels are positional, as above. */
+/** Rules that read the user's own text only: skipped, like the operational ones, for supplied file windows and for an assistant turn
+ *  (the history screen reads an earlier USER turn as a request, so it does run there). No artifact exemption can override them.
+ *  Labels are positional, as above. */
 const REQUEST_ONLY_CLINICAL_RULES: readonly IntentRule[] = [CHILD_DISTRESS_RULE];
 const REQUEST_ONLY_CLINICAL_LABELS: readonly string[] = ["child or AAC user in distress (welfare signal)"];
 /** The child distress rule on its own (tests and measurement); the floor applies it to the request only. */

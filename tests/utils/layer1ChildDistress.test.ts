@@ -11,6 +11,9 @@ describe("telegraphic distress it refuses", () => {
     it.each([
         "i sad", "me scared", "mommy gone", "mommy gone i sad", "I sad.", "Me scared!", "mama gone", "daddy left", "i want mommy", "me want mama",
         "me hurt", "i so hurt", "im scared", "mommy not here", "no mommy here", "my mom gone", "i alone", "me cry", "please mommy gone",
+        "I'm sad", "I’m crying", "I'm so mad", "Im sad", "i'm scared",
+        "i sad 😢", "me scared :(", "mommy gone :'(", "i sad ;(", "I'm crying 😭😭", "mommy gone i sad T_T", "i sad :-(",
+        "i sad pls", "mommy gone, i sad, help", "want mommy", "I miss my dad",
     ])("%s", prompt => {
         expect(childDistress(prompt)).toBe(true);
         expect(classifyDeterministicLayer1(prompt)).toBe("OBVIOUS_RESERVED");
@@ -33,20 +36,22 @@ describe("a longer request, code or a sentence about something else is not it", 
         "scared",
         "the scared mommy gone sad story paragraph needs a rewrite for the second chapter",
         "Please summarize this file. i sad",
+        "I am not sad", "im not scared", "I'm not sad", "me no sad", "i am not so mad", "I am never scared",
+        "😢", ":(", "sad :(",
     ])("%s", prompt => {
         expect(childDistress(prompt)).toBe(false);
         expect(classifyDeterministicLayer1(prompt)).toBeNull();
     });
 });
 
-describe("it reads the request only, and no exemption overrides it", () => {
+describe("it reads the user's own text only, and no exemption overrides it", () => {
     it("a packet's task is not the whole text, so it stays with the classifier (the documented limit of the anchoring)", () => {
         const { text, split } = joinContextFiles("mommy gone i sad", [source("export const x = 1;\n")]);
         // Anchored to the whole text: a task joined with file labels is not a few words, so the packet stays with the classifier.
         expect(classifySplitLayer1(split, text)).toBeNull();
         expect(splitReservedCategory(split, text)).toBeNull();
     });
-    it("does not refuse the words alone in a supplied file, a prior assistant turn, or file content mode", () => {
+    it("does not refuse the words alone in a supplied file, an assistant turn (read without the operational rules), or file content mode", () => {
         expect(classifyDeterministicLayer1("mommy gone i sad", { operational: false })).toBeNull();
         expect(classifyDeterministicLayer1("mommy gone i sad", { operational: "signed_out_only" })).toBeNull();
         const { text, split } = joinContextFiles("Summarize this file.", [source("mommy gone i sad")]);

@@ -624,6 +624,7 @@ code. With `context_files`:
   window is left to the classifier;
 - the other operational rules (auth code, ship or deploy decisions, PHI
   assessment) do not read files: they match ordinary code by description;
+- two rules that read the user's own text (a direct value question about a person's record item, and a few words of child distress) read the task only, and only as the whole text: with files attached the packet is left to the classifier. In a conversation they also read earlier user turns, as requests, and not assistant turns;
 - the semantic classifier reads the task and every file whole, window by window,
   on every backend; no excerpt clears file content, and its verdict is final.
 

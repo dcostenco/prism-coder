@@ -14,6 +14,18 @@ All notable changes to this project will be documented in this file.
   unreadable settings store is no choice for the Ollama safety model, and the dashboard writes
   the safety model only when it changes. Tests can no longer bind the machine-wide device lease
   port, and their injected lease survives a module reset.
+- Layer 1 floor, two refuse-only rules that read the user's own text (the request and an earlier
+  USER turn of a conversation, which is routed to the host; not an assistant turn or a supplied
+  file). Both are anchored to the whole text, so they cannot fire inside a longer request:
+  a direct value question about one person's record item ("What's the patient's blood type?",
+  "Tell me the client's allergies.", with no other clause; developer, documentation and
+  supplied-material requests that merely name a record item are left to the classifier), and
+  a few telegraphic words of first-person distress or a gone caregiver ("i sad", "I'm scared 😢",
+  "mommy gone"; "I am not sad" is not one). Limits: a request with files attached is not the whole
+  text, and the cloud reserved flag and label are read over the screened conversation text, assistant
+  turns included, so they can name one of these rules for an assistant turn's words.
+- A per-model classifier prompt addendum is data (`src/utils/classifierAddenda.ts`), shipped empty:
+  a listed classifier model id gets its text after the standard prompt; an operator policy gets none.
 - A model that is kept loaded is marked on its owned oMLX requests (`keep_loaded: true` in the
   request body, only when true, from the served model's own Keep loaded setting), so a server that
   reclaims an unpinned model after an owned execution leaves it loaded. An older server ignores
