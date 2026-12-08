@@ -1,5 +1,5 @@
 /**
- * Review round 2: patterns that load fast in a worker but run for seconds on the main thread; a cached artifact that fails its checks must
+ * Hardening: patterns that load fast in a worker but run for seconds on the main thread; a cached artifact that fails its checks must
  * not stall every safety call; a flood of matches holds; provenance names the sha actually loaded; the test hooks are not part of the product.
  * Synthetic artifact (made-up tokens).
  */
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
+    floorUnits,
     activeClinicalFloor, clinicalFloorProvenance, evaluateClinicalFloor, parseClinicalFloorPolicy, parseClinicalFloorPolicyAsync, registerClinicalFloor,
 } from "../../src/utils/clinicalFloor.js";
 import { FAILED_PARSE_RETRY_MS, policyCacheDir, writePolicyCache } from "../../src/utils/policyCache.js";
@@ -145,4 +146,30 @@ describe("timing strings cover letters and digits whatever the pattern is writte
         const { bytes, sha } = bytesWith(withPattern(slow, "qqqzebra hold"));
         expect(parseClinicalFloorPolicy(bytes, sha)).toBeNull();
     }, 30_000);
+    it("a slow run over a NON-ASCII letter hides behind no character cap: the pattern's own letters and the self-test languages' letters are timed", () => {
+        const many = "αβγδεζηθικλμνξοπρστυφχψωאבגדהוזחטיכלמנסעפצקרשת";
+        for (const c of ["ж", "ñ", "ș"]) {
+            const slow = `(?:[${many}]|${c}{0,130}${c}{0,130}${c}{0,130}zebra hold)`;
+            const { bytes, sha } = bytesWith(withPattern(slow, `${c}${c}${c}zebra hold`));
+            expect(parseClinicalFloorPolicy(bytes, sha), c).toBeNull();
+        }
+        const script = String.raw`\p{Script=Cyrillic}{0,130}\p{Script=Cyrillic}{0,130}\p{Script=Cyrillic}{0,130}zebra hold`;
+        const { bytes, sha } = bytesWith(withPattern(script, "жжжzebra hold"));
+        expect(parseClinicalFloorPolicy(bytes, sha)).toBeNull();
+    }, 60_000);
+});
+
+describe("how a request reads: compatibility forms and inline emphasis", () => {
+    const units = (t: string) => floorUnits(t, false);
+    it("full-width letters and the ideographic space read as plain ones; a precomposed letter stays as it is", () => {
+        expect(units("Ｈｅ　ｗａｎｔｓ　ｔｏ")).toEqual(["he wants to"]);
+        expect(units("să moară")).toEqual(["să moară"]);
+    });
+    it("inline emphasis reads as its words; an identifier's underscore and an unpaired marker stay", () => {
+        expect(units("He was _held_ by two staff.")).toEqual(["he was held by two staff."]);
+        expect(units("Staff used a *seated* hold and **two people**.")).toEqual(["staff used a seated hold and two people."]);
+        expect(units("Note: `held` for 2 min.")).toEqual(["note: held for 2 min."]);
+        expect(units("set client_held = true")).toEqual(["set client_held = true"]);
+        expect(units("2 * 3 is six")).toEqual(["2 * 3 is six"]);
+    });
 });

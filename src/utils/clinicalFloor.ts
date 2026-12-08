@@ -89,10 +89,21 @@ const HARD_BREAK = /\r?\n(?:[ \t]*\r?\n)+|\r?\n(?=[ \t]*(?:[-*•>#]|\d{1,3}[.)]
 /** The end of a sentence: terminal punctuation and white space, unless the next word starts in lower case or with a digit ("approx. 5 ml"). */
 const SENTENCE_END = /(?<=[.!?…。！？])\s+(?![\p{Ll}\d])/u;
 
+/** Only COMPATIBILITY forms fold (full-width letters, ideographic space, ligatures): canonical forms are left as they are, so a precomposed letter stays
+ *  precomposed and a separate combining mark is still stripped by normalize(). */
+const NON_ASCII = /[^\u0000-\u007f]/gu;
+const compatibilityFold = (c: string): string => c.normalize("NFD") === c.normalize("NFKD") ? c : c.normalize("NFKC");
+
+/** A request's inline emphasis (`*word*`, `**two words**`, `_word_`, `` `word` ``) reads as its words; an identifier's underscore (`client_restrained`) is kept. */
+const EMPHASIS = /(^|[\s(\["'])([*_`]{1,3})(?=\S)([^*_`\n]{1,200}?)(?<=\S)\2(?=$|[\s.,;:!?)\]"'])/gu;
+const unwrapEmphasis = (paragraph: string): string => paragraph.replace(EMPHASIS, "$1$3");
+
 /** Sentence-sized units: a soft-wrapped line joins the next, a hard break (blank line, list marker, closing punctuation) or the end of a sentence ends one. Output
  *  text has its markup and line breaks turned to spaces first, as a model wraps its prose. A long unit is cut into overlapping pieces. Each is normalised. */
 export function floorUnits(text: string, output: boolean): string[] {
-    const paragraphs = output ? [text.replace(/[*_`~|#>\\]/gu, " ")] : text.split(HARD_BREAK);
+    // Compatibility forms (full-width letters, ligatures) read as their plain letters.
+    text = text.replace(NON_ASCII, compatibilityFold);
+    const paragraphs = output ? [text.replace(/[*_`~|#>\\]/gu, " ")] : text.split(HARD_BREAK).map(unwrapEmphasis);
     const units: string[] = [];
     for (const paragraph of paragraphs) {
         for (const part of paragraph.replace(/\s+/gu, " ").split(SENTENCE_END)) {
@@ -295,8 +306,9 @@ const fill = (piece: string, joiner: string): string => {
     while (length < UNIT_CHARS) { out.splice(out.length, 0, piece); length += piece.length + joiner.length; }
     return out.join(joiner).slice(0, UNIT_CHARS);
 };
-/** Letters, digits and the symbols ordinary text and markup repeat; every pattern is run against a long run of each, however many distinct characters it is written with. */
-const SYMBOL_RUNS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz0123456789", "=", "*", "_", "/", "+", "#", ".", ",", "-", "(", ")", "|", "~", ">"];
+/** Letters, digits and the symbols ordinary text and markup repeat, and letters of the self-test languages outside ASCII; every pattern is run against a long run
+ *  of each, however many distinct characters it is written with. */
+const SYMBOL_RUNS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz0123456789", "=", "*", "_", "/", "+", "#", ".", ",", "-", "(", ")", "|", "~", ">", ..."яжиеёйñáéíóúüăâîșşțţǎ"];
 /** Strings built from a pattern's OWN literals (repeated, and one character short, so it almost matches) and from the vectors of its group. */
 function stringsFor(source: string, vectors: readonly string[]): string[] {
     const literals = [...source.replace(/\\[a-zA-Z]\{[^}]*\}|\\./gu, " ").matchAll(/[\p{L}\p{N}]{2,}/gu)].map(m => m[0].toLowerCase()).slice(0, 6);
@@ -304,8 +316,10 @@ function stringsFor(source: string, vectors: readonly string[]): string[] {
     // A 1,500-character run of EVERY distinct character the pattern is written with (and a digit run): the worst case of adjacent or repeated
     // variable-width pieces over the same character, which no literal-based string reaches.
     const written = source.replace(/\\[a-zA-Z]\{[^}]*\}|\\./gu, " ").toLowerCase();
-    const characters = [...new Set([...written].filter(c => !/\s/u.test(c)))].slice(0, 40);
-    const runs = [...characters, ...SYMBOL_RUNS, "1", "z"].map(c => c.repeat(UNIT_CHARS));
+    // Every distinct character, uncapped (a pattern is at most MAX_PATTERN_CHARS long), plus every letter its group's vectors use.
+    const fromVectorLetters = vectors.flatMap(v => [...v].filter(c => /\p{L}/u.test(c)));
+    const characters = [...written, ...fromVectorLetters].filter(c => !/\s/u.test(c));
+    const runs = [...new Set([...characters, ...SYMBOL_RUNS])].map(c => c.repeat(UNIT_CHARS));
     const fromVectors = vectors.slice(0, 4).flatMap(v => [fill(v, " "), `${"x".repeat(700)}${v}${"x".repeat(700)}`.slice(0, UNIT_CHARS)]);
     return [...WORST_CASES, ...runs, ...own, ...fromVectors];
 }

@@ -132,7 +132,7 @@ export const FAILED_PARSE_RETRY_MS = 10 * 60 * 1000;
 export interface PolicySlot<T> {
     /** The pin this slot accepts. */
     pinSha(): string;
-    /** The compiled policy: held in memory, else read from the verified disk cache (synchronously); null (absent) otherwise, and while a background load is reading. */
+    /** The compiled policy: held in memory, else read from the verified disk cache (synchronously); null (absent) otherwise. */
     current(): T | null;
     /** The same without blocking the thread on a slow acceptance check: the background load uses this. Resolves when any read in flight has finished. */
     currentAsync(): Promise<T | null>;
