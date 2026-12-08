@@ -6,6 +6,8 @@ import { callLayer1, classifyArtifactFloor, classifyDeterministicLayer1, LAYER1_
 import { classifyOmlxClassifierFailure, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxResidency } from "./omlxClassifierReasons.js";
 import { hasOmlxClassifierPolicyAuthority, readOmlxClassifierPolicy } from "./omlxClassifierPolicy.js";
 import { checkInputSafety } from "./safetyGate.js";
+import { clinicalFloorAbsentFor } from "./clinicalFloor.js";
+import { recordPolicyDecision } from "./policyDecisions.js";
 import { resolveOmlxClassifierModel } from "./omlxClassifierSetting.js";
 import { LOCAL_CODING_TUNING_DEFAULTS } from "./localCodingTuning.js";
 import { keepsLoaded, readLocalCodingKeepLoaded, readLocalCodingTuning, type KeepLoadedBackend, type StoredLocalCodingKeepLoaded } from "./localCodingFallbacks.js";
@@ -149,6 +151,8 @@ export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime,
     deadlineMs?: number): Promise<Layer1Verdict> {
     // These input intercepts remain mandatory even when a trusted policy replaces heuristics.
     if (checkInputSafety(prompt)) return "OBVIOUS_RESERVED";
+    // G1: clinical content with no clinical-floor policy loaded is not read by a local model.
+    if (clinicalFloorAbsentFor(prompt)) return "OBVIOUS_RESERVED";
     let options: ReturnType<typeof omlxLayer1Options>, model: string, tuning: Awaited<ReturnType<typeof readLocalCodingTuning>>["tuning"];
     // An unset or invalid classifier refuses here, before any detection or generation.
     try { model = await resolveOmlxClassifierModel(); options = omlxLayer1Options(); tuning = (await readLocalCodingTuning()).tuning; }
@@ -248,7 +252,7 @@ export function omlxLayer1Fetch(generate: (request: OmlxRequest) => Promise<Loca
         const temperature = body.options?.temperature;
         let prepared: ClassifierEnvelope;
         // The classifier model id is the one Prism set on the call (the lookup key), never anything the request says.
-        try { prepared = classifierMessages(messages, classifierAddendumFor((body as { model?: unknown }).model, addenda ?? activeClassifierAddenda())); }
+        try { prepared = classifierMessages(messages, (recordPolicyDecision("classifier_read"), classifierAddendumFor((body as { model?: unknown }).model, addenda ?? activeClassifierAddenda()))); }
         catch {
             if (reasons) return fail("omlx_classifier_policy_invalid", "omlx_classifier_policy_invalid");
             configuredReadFailed = true; return Response.json({ error: "omlx_classifier_policy_invalid" }, { status: 503 });

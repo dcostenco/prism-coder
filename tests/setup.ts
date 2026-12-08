@@ -133,7 +133,9 @@ globalThis.fetch = (async (input, init) => {
 // The shipped state is "a clinical-floor policy is loaded" (the artifact is pinned per release and held on disk). A synthetic
 // policy of made-up tokens stands in for it, so tests of other behaviour meet the same state a production device does and
 // clinical-territory text in them is not handed to the host (G1). A test of the absent state calls unloadFloor().
-{
+// PRISM_TEST_POLICY_STATE=absent runs a suite in the shipped state before any policy exists (nothing loaded): clinical-territory tests then
+// meet G1, so a few of them are expected to differ; the rest must not. (A test-runner switch only; the product has none.)
+if (process.env.PRISM_TEST_POLICY_STATE !== "absent") {
   const { loadSyntheticFloor } = await import("./fixtures/clinicalFloorSynthetic.js");
   if (!loadSyntheticFloor().loaded) throw new Error("the synthetic clinical-floor policy did not load");
 }

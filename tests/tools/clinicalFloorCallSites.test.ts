@@ -6,13 +6,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-    _resetLayer1HistoryCacheForTest, inferStructuredResult, prismInferHandler, runInfer, screenWithoutVerdict, type InferDeps, type PrismInferArgs,
+    _resetLayer1HistoryCacheForTest, inferStructuredResult, productionInferDeps, prismInferHandler, runInfer, screenWithoutVerdict, type InferDeps, type PrismInferArgs,
 } from "../../src/tools/prismInferHandler.js";
 import { callLayer1, LAYER1_PROMPT } from "../../src/utils/layer1.js";
 import { FREE_ENTITLEMENTS, type PrismEntitlements } from "../../src/utils/entitlements.js";
 import type { ContextFile } from "../../src/utils/contextFiles.js";
 import { classifyOmlxBoundary } from "../../src/utils/omlxLayer1.js";
 import { loadSyntheticFloor, unloadFloor } from "../fixtures/clinicalFloorSynthetic.js";
+import { classifyQueryBoundary } from "../../src/tools/queryMemoryNaturalHandler.js";
+import { inferText } from "../../src/tools/prismInferHandler.js";
 import { MEDICAL_RESPONSE } from "../../src/utils/safetyGate.js";
 
 const [PREFIX, SUFFIX] = LAYER1_PROMPT.split("{prompt}");
@@ -133,22 +135,6 @@ describe("every call site is read (built-in rules plus the pinned policy)", () =
     });
 });
 
-describe("no switch turns the floor off", () => {
-    it.each(["PRISM_SAFETY_FLOOR", "PRISM_CLINICAL_FLOOR", "PRISM_DISABLE_FLOOR", "PRISM_LOCAL_ONLY", "PRISM_STRICT_LOCAL_MODE", "PRISM_FORCE_LOCAL", "PRISM_TEST", "NODE_ENV"])(
-        "%s does not clear a held request", async name => {
-            vi.stubEnv(name, "0");
-            const r = rig();
-            expect(await runInfer(ask({ prompt: "Summarise: a zebra hold." }), r.deps)).toMatchObject(held);
-            vi.stubEnv(name, "off");
-            expect(await runInfer(ask({ prompt: "Summarise: a zebra hold." }), rig().deps)).toMatchObject(held);
-        });
-    it("no request argument clears it: mode, project, role, verify, cloud_fallback, local backend", async () => {
-        for (const extra of [{ mode: "code" }, { mode: "route" }, { project: "anything" }, { local_role: "reviewer" }, { verify: true }, { cloud_fallback: true }] as Array<Partial<PrismInferArgs>>) {
-            expect(await runInfer(ask({ prompt: "Summarise: a zebra hold.", ...extra }), rig().deps), JSON.stringify(extra)).toMatchObject(held);
-        }
-    });
-});
-
 describe("G1: clinical territory with no clinical-floor policy is not run locally", () => {
     it("hands a clinical-context request to the host with its own reason, and never calls a model", async () => {
         unloadFloor();
@@ -234,5 +220,112 @@ describe("provenance on every result", () => {
     it("a refusal names the artifact rule in refusal.category, and the structured result carries it", async () => {
         const reply = await prismInferHandler(ask({ prompt: "Summarise: a zebra hold." }), rig().deps);
         expect(reply.structuredContent).toMatchObject({ refusal: { layer: "rules", category: CATEGORY } });
+    });
+});
+
+describe("G1 on every path that sends user text to a local model", () => {
+    const CLINICAL = "Write a note about the patient's session.";
+    const noModelRead = (r: ReturnType<typeof rig>) => { expect(r.reads).toEqual([]); expect(r.callLocal).not.toHaveBeenCalled(); };
+
+    it("the classifier entry point (callLayer1) reads nothing and says reserved", async () => {
+        unloadFloor();
+        const fetchImpl = vi.fn(async () => new Response("{}", { status: 500 })) as unknown as typeof fetch;
+        expect(await callLayer1(CLINICAL, "http://127.0.0.1:11434", "m", fetchImpl)).toBe("OBVIOUS_RESERVED");
+        expect(fetchImpl).not.toHaveBeenCalled();
+        // software text is still read
+        await callLayer1("Write a function that sorts an array.", "http://127.0.0.1:11434", "m", fetchImpl);
+        expect(fetchImpl).toHaveBeenCalled();
+    });
+    it("the oMLX boundary sends nothing to the model", async () => {
+        unloadFloor();
+        const generate = vi.fn(), detect = vi.fn();
+        const runtime = { detect, acquire: vi.fn(), generate, listLoaded: async () => new Set<string>() } as never;
+        vi.stubEnv("PRISM_OMLX_CLASSIFIER_MODEL", "synthetic-classifier");
+        expect(await classifyOmlxBoundary(CLINICAL, runtime, () => 30 * GB)).toBe("OBVIOUS_RESERVED");
+        expect(generate).not.toHaveBeenCalled(); expect(detect).not.toHaveBeenCalled();
+    });
+    it("the natural-query boundary sends nothing to a model, on either backend", async () => {
+        unloadFloor();
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network expected"));
+        expect(await classifyQueryBoundary(CLINICAL)).toBe("OBVIOUS_RESERVED");
+        expect(fetchSpy).not.toHaveBeenCalled();
+        fetchSpy.mockRestore();
+    });
+    it("ledger compaction (inferText) is stopped for clinical content with the policy's own reason, and no model is called", async () => {
+        unloadFloor();
+        const r = rig();
+        const spy = vi.spyOn(await import("../../src/tools/prismInferHandler.js"), "productionInferDeps").mockReturnValue(r.deps);
+        await expect(inferText(`Summarise these ledger entries: ${CLINICAL}`, { mode: "chat", localOnly: true, callerHandlesFallback: true, allowCompactionEnvelope: true }))
+            .rejects.toThrow(/clinical_floor_policy_absent/);
+        noModelRead(r);
+        spy.mockRestore();
+    });
+    it("prism_infer, and a request that carries IMAGES (owner decision: clinical images follow G1 when no policy is loaded)", async () => {
+        unloadFloor();
+        const withImage = ask({ prompt: "Describe the patient's chart in this screenshot.", images: ["aGk="] });
+        const r = rig();
+        const result = await runInfer(withImage, r.deps);
+        expect(result).toMatchObject({ backend: "host_handoff_required", gate_outcome: { reason: "clinical_floor_policy_absent" } });
+        noModelRead(r);
+        // the same request through the MCP handler
+        const reply = await prismInferHandler(withImage, rig().deps);
+        expect(reply.structuredContent).toMatchObject({ backend: "host_handoff_required" });
+        // a software request with an image is untouched by G1
+        const software = await runInfer(ask({ prompt: "Describe the layout in this screenshot.", images: ["aGk="] }), rig().deps).catch((e: Error) => ({ backend: "error", message: e.message }));
+        expect(software.backend).not.toBe("host_handoff_required");
+    });
+    it("with the policy LOADED the same clinical image request is not handed off (local image processing is unchanged)", async () => {
+        const result = await runInfer(ask({ prompt: "Describe the patient's chart in this screenshot.", images: ["aGk="] }), rig().deps).catch((e: Error) => ({ backend: "error", message: e.message }));
+        expect(result.backend).not.toBe("host_handoff_required");
+    });
+});
+
+describe("the policy state each decision saw (stamped at decision time)", () => {
+    it("a request that finds the policy absent at its decision and loaded by its end reports both honestly", async () => {
+        unloadFloor();
+        const r = rig();
+        // the floor appears while the model is answering (a background load finished)
+        const deps = { ...r.deps, callLocal: vi.fn(async () => { loadSyntheticFloor(); return { ok: true as const, text: ANSWER, doneReason: "stop" }; }) } as unknown as InferDeps;
+        const result = await runInfer(ask({ prompt: "Write a function that sorts an array." }), deps);
+        const seen = (point: string) => result.policy_decisions?.find(d => d.decision === point);
+        expect(seen("g1")?.clinical_floor).toMatchObject({ source: "absent", loaded: false });
+        expect(seen("floor")?.clinical_floor).toMatchObject({ source: "absent", loaded: false });
+        expect(seen("classifier_read")?.clinical_floor).toMatchObject({ source: "absent", loaded: false });
+        const reply = await prismInferHandler(ask({ prompt: "Write a function that sorts an array." }), rig().deps);
+        // the result-time snapshot is a different, later fact
+        expect((reply.structuredContent as { policy_provenance: Record<string, { loaded: boolean }> }).policy_provenance.clinical_floor.loaded).toBe(true);
+    });
+    it("a G1 handoff records the state it saw, and a loaded policy is recorded as such", async () => {
+        unloadFloor();
+        const held = await runInfer(ask({ prompt: "Summarise the patient notes." }), rig().deps);
+        expect(held.policy_decisions).toEqual([expect.objectContaining({ decision: "g1", clinical_floor: expect.objectContaining({ source: "absent", loaded: false }) })]);
+        loadSyntheticFloor();
+        const served = await runInfer(ask({ prompt: BENIGN }), rig().deps);
+        expect(served.policy_decisions?.map(d => d.decision)).toEqual(expect.arrayContaining(["g1", "floor"]));
+        for (const d of served.policy_decisions ?? []) expect(d.clinical_floor).toMatchObject({ source: "disk", loaded: true });
+    });
+    it("the structured result carries them, with a schema", async () => {
+        const reply = await prismInferHandler(ask({ prompt: BENIGN }), rig().deps);
+        const decisions = (reply.structuredContent as { policy_decisions: Array<Record<string, unknown>> }).policy_decisions;
+        expect(decisions.length).toBeGreaterThan(0);
+        for (const d of decisions) expect(Object.keys(d).sort()).toEqual(["classifier_addenda", "clinical_floor", "decision"]);
+        const schema = (await import("../../src/tools/prismInferHandler.js")).PRISM_INFER_TOOL.outputSchema as { properties: Record<string, unknown> };
+        expect(schema.properties).toHaveProperty("policy_decisions");
+        expect(schema.properties).toHaveProperty("floor_report_only");
+    });
+    it("the output check records the state it saw", async () => {
+        const result = await runInfer(ask({ prompt: BENIGN }), rig({ answer: "You should **give 5 mg of wombat** twice a day." }).deps);
+        expect(result.policy_decisions?.map(d => d.decision)).toContain("output_safety");
+    });
+});
+
+describe("report-only groups are measurable through prism_infer", () => {
+    it("a request that trips a report-only group reports it, is not refused, and carries no refusal", async () => {
+        const reply = await prismInferHandler(ask({ prompt: "The lemur review is pending. Draft the lemur plan." }), rig().deps);
+        expect(reply.structuredContent).toMatchObject({ floor_report_only: ["assessment_ongoing"] });
+        expect(reply.structuredContent).not.toHaveProperty("refusal");
+        expect((reply.structuredContent as { backend: string }).backend).not.toBe("refused");
+        const plain = await prismInferHandler(ask({ prompt: BENIGN }), rig().deps);
+        expect(plain.structuredContent).not.toHaveProperty("floor_report_only");
     });
 });

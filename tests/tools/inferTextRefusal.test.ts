@@ -53,6 +53,8 @@ vi.mock("../../src/utils/inferencePolicy.js", async original => ({
     getAnswerCheckPolicy: async () => null,
     getClassifierInputPolicy: async () => null,
     getSecondReadPolicy: async () => null,
+    // The background load of the safety policies would ask for a portal token; this suite asserts that nothing does while compaction refuses.
+    startSafetyPolicyLoads: () => undefined,
 }));
 vi.mock("../../src/utils/hostTasks.js", async original => ({
     ...await original<typeof import("../../src/utils/hostTasks.js")>(),

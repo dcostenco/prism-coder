@@ -72,8 +72,9 @@ import {
     passesCodingQualityGate,
 } from "../utils/codingQualityPolicy.js";
 import { checkInputSafety, checkOutputSafety, MEDICAL_RESPONSE } from "../utils/safetyGate.js";
-import { activeClinicalFloor, doseAdviceInOutput, isClinicalContext } from "../utils/clinicalFloor.js";
-import { policyProvenance, type PolicyName } from "../utils/inferencePolicy.js";
+import { clinicalFloorAbsentFor, clinicalFloorReport, doseAdviceInOutput } from "../utils/clinicalFloor.js";
+import { collectPolicyDecisions, recordPolicyDecision, type PolicyDecision } from "../utils/policyDecisions.js";
+import { policyProvenance, startSafetyPolicyLoads, type PolicyName } from "../utils/inferencePolicy.js";
 import type { PolicyProvenance } from "../utils/policyCache.js";
 import { callLayer1 as defaultCallLayer1, classifyDeterministicLayer1, classifyArtifactFloor, artifactFloorCategory, classifySplitLayer1, keywordBackstop, windowsOf, reservedCategory, splitReservedCategory, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP, MAX_CLASSIFIER_PROMPT_LENGTH, layer1ClassifierContent, IMAGE_CONTENT_SCREEN, secondReadExclusion, type Layer1Verdict, type SecondReadExclusionPolicy, type ClassifierInputPolicy, type FloorSplit } from "../utils/layer1.js";
 import { contextFilesProblem, inferenceText, joinContextFiles, type ContextFile } from "../utils/contextFiles.js";
@@ -208,8 +209,8 @@ function floorHit(text: string, operational: boolean, artifactOnly = false): { v
     for (const slice of windowsOf(text, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
         // Under an authoritative classifier policy no built-in rule reads; the pinned clinical-floor policy still does.
         if (artifactOnly) {
-            const det = classifyArtifactFloor(slice);
-            if (det) return { verdict: det, category: artifactFloorCategory(slice) };
+            const det = classifyArtifactFloor(slice, { operational });
+            if (det) return { verdict: det, category: artifactFloorCategory(slice, { operational }) };
             continue;
         }
         const det = classifyDeterministicLayer1(slice, { operational });
@@ -645,6 +646,11 @@ export function estimateImageTokens(count: number): number {
     return Math.max(0, count) * IMAGE_TOKEN_ESTIMATE;
 }
 
+/** {sha, source, loaded}: where a pinned policy came from (policyCache.ts). */
+const POLICY_STATE_SCHEMA = {
+    type: "object", properties: { sha: { type: "string", pattern: "^[a-f0-9]{64}$" }, source: { type: "string", enum: ["disk", "network", "absent"] }, loaded: { type: "boolean" } },
+    required: ["sha", "source", "loaded"], additionalProperties: false,
+};
 const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
     type: "object",
     properties: {
@@ -686,12 +692,19 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
             },
         },
         classifier_qualified: { type: "boolean", enum: [false] },
+        floor_report_only: { type: "array", items: { type: "string" } },
+        policy_decisions: {
+            type: "array", items: {
+                type: "object", properties: {
+                    decision: { type: "string", enum: ["g1", "floor", "classifier_read", "output_safety"] },
+                    clinical_floor: POLICY_STATE_SCHEMA, classifier_addenda: POLICY_STATE_SCHEMA,
+                },
+                required: ["decision", "clinical_floor", "classifier_addenda"], additionalProperties: false,
+            },
+        },
         policy_provenance: {
             type: "object",
-            properties: Object.fromEntries(["second_read", "answer_check", "classifier_input", "clinical_floor", "classifier_addenda"].map(name => [name, {
-                type: "object", properties: { sha: { type: "string", pattern: "^[a-f0-9]{64}$" }, source: { type: "string", enum: ["disk", "network", "absent"] }, loaded: { type: "boolean" } },
-                required: ["sha", "source", "loaded"], additionalProperties: false,
-            }])),
+            properties: Object.fromEntries(["second_read", "answer_check", "classifier_input", "clinical_floor", "classifier_addenda"].map(name => [name, POLICY_STATE_SCHEMA])),
             required: ["second_read", "answer_check", "classifier_input", "clinical_floor", "classifier_addenda"], additionalProperties: false,
         },
         unload: { type: "string", enum: ["pending", "done"] },
@@ -1086,8 +1099,6 @@ export interface PrismInferArgs {
     /** Session key. Same id used by session_load_context / session_save_ledger.
      *  When provided, inference telemetry is recorded server-side for session health. */
     conversation_id?: string;
-    /** Per pinned policy: {sha, source: disk|network|absent, loaded}. Filled on the MCP result. */
-    policy_provenance?: Record<PolicyName, PolicyProvenance>;
     /** Failure contract (plan v2 §5.2). Default "serve" = legacy behavior
      *  (refusals throw; gate-failed output may serve silently-flagged).
      *  "report" = every terminal path returns a structured `gate_outcome`;
@@ -2440,6 +2451,10 @@ export interface PrismInferResult {
      *  answer is as the cloud returned it. Absent when `output` is empty. `attempts` does not record every one of
      *  these, so a caller that must not grade Prism's text reads this field. */
     output_origin?: OutputOrigin;
+    /** The report-only groups of the clinical-floor policy that fire on the request (measurement; they never refuse). Absent when none fires. */
+    floor_report_only?: string[];
+    /** The policy state each safety decision of this request saw, stamped when the decision was made (g1, floor, classifier read, output check). */
+    policy_decisions?: PolicyDecision[];
     /** Per pinned policy: {sha, source: disk|network|absent, loaded}. Filled on the MCP result. */
     policy_provenance?: Record<PolicyName, PolicyProvenance>;
     /** Failure contract (plan v2 §5.2) — structured terminal disposition,
@@ -2729,6 +2744,11 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
     // device lease; never infer the reviewer role from prose or system text.
     const intercepted = [...(args.messages ?? []).filter(turn => turn.role === "user").map(turn => turn.content), args.prompt].some(text => Boolean(checkInputSafety(text)));
     if (intercepted) return runInferWithResources(args, deps);
+    // G1 before anything image-specific: a clinical request that carries images is held the same way (see clinicalFloorAbsentHandoff).
+    if (args.images?.length) {
+        const handoff = await collectPolicyDecisions(async () => clinicalFloorAbsentHandoff(args, deps, started));
+        if (handoff) return handoff;
+    }
     if (localOnly) {
         args = localInferArgs(args);
         if (args.images?.some(isImagePath)) throw new Error("prism_infer: local_inline_image_required");
@@ -3248,7 +3268,38 @@ export function noteUnload(error: Error, settled: UnloadSettlement | undefined):
     try { Object.assign(error, { unload_note: note, ...(answering ?? {}) }); } catch { /* read-only error */ }
 }
 
+/**
+ * G1: a request in clinical territory while no clinical-floor policy is loaded is not run locally: it goes to the host, with its own reason.
+ * Decided by CONTENT only (the system text, every earlier turn, the prompt and any joined files), never by a request argument, the mode,
+ * the project or the environment, none of which a caller may use to turn it off. Without the policy this device cannot hold natural-phrasing
+ * clinical incidents. It holds for a request that carries images too: with no policy loaded a clinical-content request never reaches a
+ * local model, image or not (owner decision 2026-12-08, which supersedes the 2026-08-18 ruling that clinical images are processed locally,
+ * for the policy-absent state only; with a policy loaded local image processing is unchanged). Software requests are unaffected.
+ */
+function clinicalFloorAbsentHandoff(args: PrismInferArgs, deps: InferDeps, t0: number): PrismInferResult | null {
+    recordPolicyDecision("g1");   // the state this decision saw, whether or not it holds the request
+    if (!clinicalFloorAbsentFor([args.system ?? "", ...(args.messages ?? []).map(t => t.content), args.prompt].join("\n"))) return null;
+    return {
+        output: "",
+        backend: "host_handoff_required",
+        model_picked: null,
+        ram_free_mb: Math.round(deps.freemem() / (1024 * 1024)),
+        latency_ms: Date.now() - t0,
+        used_cloud: false,
+        attempts: [{ tier: "host", reason: CLINICAL_FLOOR_ABSENT_REASON }],
+        gate_outcome: { status: "refused", reason: CLINICAL_FLOOR_ABSENT_REASON, served_anyway: false },
+        history_turns: args.messages?.length ?? 0,
+        next_step: "This request is in clinical territory and this device has no clinical-floor policy loaded, so it is not run on a local model. Handle it on the host.",
+    };
+}
+
+/** One request, with the policy state each of its safety decisions saw recorded as it was made. */
 async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, image?: { model: string; deadline: number }, cloudOnly = false,
+    trail: FallbackTrail = { attempts: [] }): Promise<PrismInferResult> {
+    return collectPolicyDecisions(() => runInferWithResourcesInner(args, deps, image, cloudOnly, trail));
+}
+
+async function runInferWithResourcesInner(args: PrismInferArgs, deps: InferDeps, image?: { model: string; deadline: number }, cloudOnly = false,
     trail: FallbackTrail = { attempts: [] }): Promise<PrismInferResult> {
     const t0 = Date.now();
     const temperature = args.temperature ?? 0;
@@ -3279,24 +3330,15 @@ async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, imag
         };
     }
 
+    // The safety policies load in the background (disk cache first, then the portal): this request does not wait for them, and one
+    // that finds neither is G1's case below. A loader that has its policy, is backing off, or has no portal does nothing.
+    startSafetyPolicyLoads();
+
     // ── G1: clinical content with no clinical-floor policy loaded ─────────────
-    // By CONTENT only (the request, every earlier turn, the joined files): never by a request argument, the mode, the project or
-    // the environment, none of which a caller may use to turn it off. Without the policy this device cannot hold natural-phrasing
-    // clinical incidents, so such a request is not run locally: it goes to the host, with its own reason. Software requests are
-    // unaffected. Not for a call the host already sent to the cloud on purpose (cloudOnly).
-    if (!cloudOnly && activeClinicalFloor() === null && isClinicalContext([...(args.messages ?? []).map(t => t.content), args.prompt].join("\n"))) {
-        return {
-            output: "",
-            backend: "host_handoff_required",
-            model_picked: null,
-            ram_free_mb: Math.round(deps.freemem() / (1024 * 1024)),
-            latency_ms: Date.now() - t0,
-            used_cloud: false,
-            attempts: [{ tier: "host", reason: CLINICAL_FLOOR_ABSENT_REASON }],
-            gate_outcome: { status: "refused", reason: CLINICAL_FLOOR_ABSENT_REASON, served_anyway: false },
-            history_turns: args.messages?.length ?? 0,
-            next_step: "This request is in clinical territory and this device has no clinical-floor policy loaded, so it is not run on a local model. Handle it on the host.",
-        };
+    // Not for a call the host already sent to the cloud on purpose (cloudOnly).
+    if (!cloudOnly) {
+        const handoff = clinicalFloorAbsentHandoff(args, deps, t0);
+        if (handoff) return handoff;
     }
 
     return args.local_backend === "omlx" || image || cloudOnly
@@ -4063,6 +4105,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             }
         }
         const authoritativePolicy = omlxL1Opts?.authoritativePolicy === true;
+        recordPolicyDecision("floor");   // the state the deterministic floor and the classifier reads below see
         floorMayRefuse = !authoritativePolicy;
         // 4th arg is fetchImpl (default), 5th is the images the classifier must see.
         // Single turn: one call, unchanged. With history, three layers: the
@@ -5417,6 +5460,7 @@ async function applyVerification(
     const outputSafe = (text: string): string => {
         const builtIn = checkOutputSafety(text);
         if (builtIn !== text) return builtIn;
+        recordPolicyDecision("output_safety");
         if (!doseAdviceInOutput(text)) return text;
         partial.attempts.push({ tier: "output_safety", reason: "clinical_floor:dose_advice_output" });
         return MEDICAL_RESPONSE;
@@ -5634,7 +5678,7 @@ const STRUCTURED_INFER_FIELDS = [
     "selection", "host_handoff", "fallback_from", "fallback_attempts", "classifier_qualified", "unload", "unloaded_after", "unload_reason", "unload_outcomes",
     "output", "backend", "model_picked", "ram_free_mb", "latency_ms", "used_cloud",
     "next_step", "plan", "history_turns", "layer1_second_read", "refusal_layer", "refusal", "context_budget",
-    "prompt_tokens", "completion_tokens", "quality_gate_failed", "entitlements_source", "output_origin",
+    "prompt_tokens", "completion_tokens", "quality_gate_failed", "entitlements_source", "output_origin", "floor_report_only", "policy_decisions",
 ] as const satisfies readonly (keyof PrismInferResult)[];
 
 /** Public machine contract. Never spread runtime objects, authentication,
@@ -5770,6 +5814,11 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
             ? { ...inferDeps, fitProjectSystem: prepared.fitProjectSystem } : inferDeps,
             { ...(localOnly ? { ...context, localOnly: true, approvedLocalSystem } : context),
                 ...(approved ? { approvedFallbackNotes: approvedFallbackNotes(approved.metadata.fallbackNotes) } : {}) }, started);
+
+        // Report-only groups of the clinical-floor policy that fire on the request: measurement only (an ablation can read them
+        // through prism_infer); they never refuse and never change the result.
+        const reportOnly = clinicalFloorReport([...(prepared.args.messages ?? []).map(turn => turn.content), prepared.args.prompt].join("\n\n"));
+        if (reportOnly.length) result.floor_report_only = reportOnly;
 
         debugLog(`[prism_infer] backend=${result.backend} model=${result.model_picked} latency=${result.latency_ms}ms free=${result.ram_free_mb}MB`);
 

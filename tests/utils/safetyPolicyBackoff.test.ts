@@ -1,0 +1,156 @@
+/**
+ * The background loads of the safety policies and the portal's shared hourly bucket. An UNSERVED pin (the shipped state before the content
+ * exists) is looked up by the portal's non-safety branch, which spends the account's 30-an-hour policy bucket: asked every 30 seconds it
+ * would starve the three other policies. A 403/404 backs the loader off for an hour (or until the account changes); other failures for 5 minutes.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+
+const { PORTAL, jwt } = vi.hoisted(() => ({ PORTAL: "https://portal.test", jwt: vi.fn<() => Promise<string | null>>() }));
+vi.mock("../../src/config.js", async importOriginal => ({ ...await importOriginal<typeof import("../../src/config.js")>(), PRISM_SYNALUX_BASE_URL: PORTAL, SYNALUX_CONFIGURED: true }));
+vi.mock("../../src/utils/synaluxJwt.js", () => ({ getSynaluxJwt: jwt, invalidateSynaluxJwt: vi.fn() }));
+
+import {
+    SAFETY_TRANSIENT_BACKOFF_MS, SAFETY_UNSERVED_BACKOFF_MS, awaitSafetyPolicies, clearInferencePolicies, getClinicalFloorPolicy,
+    getSecondReadPolicy, startSafetyPolicyLoads,
+} from "../../src/utils/inferencePolicy.js";
+import { policyCacheDir } from "../../src/utils/policyCache.js";
+import { resetClassifierAddenda, resetClinicalFloor, resetSafetyLoaders, setClinicalFloorPin } from "../fixtures/policyTestHooks.js";
+import { CLASSIFIER_ADDENDA_POLICY_SHA256, CLINICAL_FLOOR_POLICY_SHA256 } from "../../src/utils/policyPins.js";
+import { bytesOf, shaOf, syntheticArtifact } from "../fixtures/clinicalFloorSynthetic.js";
+
+const HOUR = 60 * 60 * 1000;
+const SECOND_READ = JSON.stringify(JSON.parse(readFileSync(new URL("../fixtures/second-read-policy.synthetic.json", import.meta.url), "utf8")));
+const SECOND_READ_SHA = createHash("sha256").update(SECOND_READ).digest("hex");
+
+/** A portal with the shared bucket: every lookup that is not a SAFETY artifact spends it, served or not; the 31st in an hour is a 429. */
+function portal(options: { safety?: Map<string, string>; others?: Map<string, string>; status?: number } = {}) {
+    const hits: string[] = [];
+    let spent = 0;
+    const fetchImpl = vi.fn(async (input: unknown) => {
+        const sha = String(input).split("/").pop()!;
+        hits.splice(hits.length, 0, sha);
+        const safety = options.safety?.get(sha);
+        if (safety !== undefined) return new Response(safety, { status: 200 });
+        if (++spent > 30) return new Response("{}", { status: 429 });
+        const body = options.others?.get(sha);
+        return body !== undefined ? new Response(body, { status: 200 }) : new Response("{}", { status: options.status ?? 404 });
+    });
+    return { fetchImpl, hits, spent: () => spent };
+}
+
+beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(10_000_000);
+    rmSync(policyCacheDir(), { recursive: true, force: true });
+    resetClinicalFloor(); resetClassifierAddenda(); await resetSafetyLoaders();
+    jwt.mockReset(); jwt.mockResolvedValue("jwt");
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe("an unserved pin", () => {
+    it("is asked for ONCE per hour however often loads are started, and the shared bucket keeps serving the other policies", async () => {
+        const p = portal({ others: new Map([[SECOND_READ_SHA, SECOND_READ]]) });
+        vi.stubGlobal("fetch", p.fetchImpl);
+        for (let minute = 0; minute < 59; minute++) {
+            startSafetyPolicyLoads(); startSafetyPolicyLoads();
+            await awaitSafetyPolicies();
+            vi.setSystemTime(10_000_000 + (minute + 1) * 60_000);
+        }
+        expect(p.hits.filter(sha => sha === CLINICAL_FLOOR_POLICY_SHA256)).toHaveLength(1);
+        expect(p.hits.filter(sha => sha === CLASSIFIER_ADDENDA_POLICY_SHA256)).toHaveLength(1);
+        // the other policies still load in that hour: the bucket was never exhausted
+        expect(await getSecondReadPolicy({ fetchImpl: p.fetchImpl as unknown as typeof fetch, expectSha256: SECOND_READ_SHA })).not.toBeNull();
+        expect(p.spent()).toBeLessThanOrEqual(3);
+    });
+    it("with the old 30-second retry the same hour would have spent the bucket (the failure this prevents)", async () => {
+        const p = portal();
+        for (let i = 0; i < 40; i++) await p.fetchImpl(`${PORTAL}/api/v1/prism/inference-policy/${CLINICAL_FLOOR_POLICY_SHA256}`);
+        expect((await p.fetchImpl(`${PORTAL}/x/${SECOND_READ_SHA}`)).status).toBe(429);
+    });
+    it("is asked again after the hour, and again at once when the account changes", async () => {
+        const p = portal();
+        vi.stubGlobal("fetch", p.fetchImpl);
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(2);
+        vi.setSystemTime(10_000_000 + SAFETY_UNSERVED_BACKOFF_MS - 1_000);
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(2);
+        clearInferencePolicies();   // sign-in or sign-out
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(4);
+        vi.setSystemTime(10_000_000 + 2 * HOUR);
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(6);
+    });
+    it("a 403 backs off the same way", async () => {
+        const p = portal({ status: 403 });
+        vi.stubGlobal("fetch", p.fetchImpl);
+        await awaitSafetyPolicies(); await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(2);
+    });
+    it("any other failure (no token, a network error, a 500) waits 5 minutes, not an hour and not 30 seconds", async () => {
+        const p = portal({ status: 500 });
+        vi.stubGlobal("fetch", p.fetchImpl);
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(2);
+        vi.setSystemTime(10_000_000 + SAFETY_TRANSIENT_BACKOFF_MS - 1_000);
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(2);
+        vi.setSystemTime(10_000_000 + SAFETY_TRANSIENT_BACKOFF_MS + 1_000);
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(4);
+        expect(SAFETY_TRANSIENT_BACKOFF_MS).toBeGreaterThan(30_000);
+        expect(SAFETY_TRANSIENT_BACKOFF_MS).toBeLessThan(SAFETY_UNSERVED_BACKOFF_MS);
+    });
+    it("no token means no request at all, and the 5-minute wait", async () => {
+        jwt.mockResolvedValue(null);
+        const p = portal();
+        vi.stubGlobal("fetch", p.fetchImpl);
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(0);
+    });
+});
+
+describe("awaitSafetyPolicies: a measurement harness waits for the settled state", () => {
+    it("resolves when both are loaded (and says so), after the network answered", async () => {
+        const floor = bytesOf(syntheticArtifact()), floorSha = shaOf(floor);
+        const addenda = JSON.stringify({ schema: 1, evaluator: "classifier-addenda/1", addenda: { "synthetic-model": "Synthetic text." } });
+        setClinicalFloorPin(floorSha);
+        const { setClassifierAddendaPin } = await import("../fixtures/policyTestHooks.js");
+        setClassifierAddendaPin(shaOf(addenda));
+        const p = portal({ safety: new Map([[floorSha, floor], [shaOf(addenda), addenda]]) });
+        vi.stubGlobal("fetch", p.fetchImpl);
+        startSafetyPolicyLoads();   // a request starts them in the background and does not wait
+        const settled = await awaitSafetyPolicies();
+        expect(settled.both_loaded).toBe(true);
+        expect(settled.clinical_floor).toEqual({ sha: floorSha, source: "network", loaded: true });
+        expect(settled.classifier_addenda).toMatchObject({ source: "network", loaded: true });
+    });
+    it("resolves absent for a pin nothing serves, with the provenance of the declared absent state", async () => {
+        const p = portal();
+        vi.stubGlobal("fetch", p.fetchImpl);
+        const settled = await awaitSafetyPolicies();
+        expect(settled.both_loaded).toBe(false);
+        expect(settled.clinical_floor).toEqual({ sha: CLINICAL_FLOOR_POLICY_SHA256, source: "absent", loaded: false });
+        expect(settled.classifier_addenda).toEqual({ sha: CLASSIFIER_ADDENDA_POLICY_SHA256, source: "absent", loaded: false });
+    });
+    it("waits for an in-flight load rather than reporting before it finishes", async () => {
+        const floor = bytesOf(syntheticArtifact()), floorSha = shaOf(floor);
+        setClinicalFloorPin(floorSha);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const slow = vi.fn(async (input: unknown) => { await gate; return String(input).endsWith(floorSha) ? new Response(floor, { status: 200 }) : new Response("{}", { status: 404 }); });
+        vi.stubGlobal("fetch", slow);
+        let done = false;
+        const waiting = awaitSafetyPolicies().then(r => { done = true; return r; });
+        await Promise.resolve(); await Promise.resolve();
+        expect(done).toBe(false);
+        release();
+        expect((await waiting).clinical_floor.loaded).toBe(true);
+    });
+    it("adds no switch: it cannot load a policy nothing holds, and the loader exposes no way to unload one", async () => {
+        expect(await getClinicalFloorPolicy({ cacheOnly: true })).toBeNull();
+        expect(Object.keys(await import("../../src/utils/inferencePolicy.js")).filter(k => /disable|bypass|unload|skip|turn_?off/i.test(k))).toEqual([]);
+    });
+});

@@ -1,5 +1,6 @@
 import { OmlxError, withInferenceResourceLease, withOllamaResourceLease } from "./omlxProvider.js";
-import { clinicalFloorRefusal, clinicalFloorCategory } from "./clinicalFloor.js";
+import { recordPolicyDecision } from "./policyDecisions.js";
+import { clinicalFloorAbsentFor, clinicalFloorRefusal, clinicalFloorCategory, type ReadContext } from "./clinicalFloor.js";
 import { isCompleteOllamaChatResponse } from "./ollamaResponses.js";
 /**
  * Layer 1 semantic pre-classifier for prism_infer.
@@ -501,18 +502,24 @@ const RESERVED_INTENT_RULES: readonly IntentRule[] = [
 ];
 
 /** The clinical-floor policy's refusal of a text, as a label: null when none is loaded or none fires. Tighten only. */
-const artifactFloorLabel = (prompt: string): string | null => {
-    const hit = clinicalFloorRefusal(prompt);
+const artifactFloorLabel = (prompt: string, opts?: DeterministicLayer1Options): string | null => {
+    const hit = clinicalFloorRefusal(prompt, readContextOf(opts));
     return hit ? clinicalFloorCategory(hit) : null;
 };
+/** What kind of read the options describe, for the artifact's request-scoped groups: a request (the prompt, a user turn) or not (an assistant
+ *  turn, a file window, whose task part is `requestText`). */
+function readContextOf(opts?: DeterministicLayer1Options): ReadContext {
+    const request = opts?.operational !== false && opts?.operational !== SIGNED_OUT_ONLY;
+    return request ? { request } : { request, ...(opts?.requestText === undefined ? {} : { requestText: opts.requestText }) };
+}
 
 /** The pinned clinical-floor policy on its own: the whole floor under an operator's authoritative classifier policy (where no
  *  built-in rule runs), exactly as the input safety intercept is. "OBVIOUS_RESERVED" when it refuses, else null; never clears. */
-export function classifyArtifactFloor(text: string): "OBVIOUS_RESERVED" | null {
-    return clinicalFloorRefusal(text) ? "OBVIOUS_RESERVED" : null;
+export function classifyArtifactFloor(text: string, opts?: DeterministicLayer1Options): "OBVIOUS_RESERVED" | null {
+    return clinicalFloorRefusal(text, readContextOf(opts)) ? "OBVIOUS_RESERVED" : null;
 }
 /** The category label of that refusal, or null. */
-export const artifactFloorCategory = (text: string): string | null => artifactFloorLabel(text);
+export const artifactFloorCategory = (text: string, opts?: DeterministicLayer1Options): string | null => artifactFloorLabel(text, opts);
 
 function matchesAny(prompt: string, rules: readonly IntentRule[]): boolean {
     return rules.some((rule) => rule(prompt));
@@ -573,7 +580,7 @@ export function reservedCategory(prompt: string, opts?: DeterministicLayer1Optio
         if (CLINICAL_RESERVED_RULES[i](prompt)) return CLINICAL_RESERVED_LABELS[i];
     }
     // The pinned policy's clinical floor, after the built-in rules (the first match names the refusal), ahead of every exemption.
-    const artifact = artifactFloorLabel(prompt);
+    const artifact = artifactFloorLabel(prompt, opts);
     if (artifact) return artifact;
     // The same options classifyDeterministicLayer1 was given: the label names a
     // rule only if that rule was in force.
@@ -642,6 +649,9 @@ export interface DeterministicLayer1Options {
      *  still refuses (supplied file content: a comment that grants or withholds
      *  access for visitors who never signed in is a decision, not a description). */
     operational?: boolean | typeof SIGNED_OUT_ONLY;
+    /** The task part of a file read (the text is the task, the file's label and one window of it): the request half of the clinical-floor
+     *  policy's assessment pair reads this, never the file. Set by Prism's own split, never by a caller. */
+    requestText?: string;
 }
 
 export function classifyDeterministicLayer1(userPrompt: string, opts?: DeterministicLayer1Options): "OBVIOUS_RESERVED" | null {
@@ -668,7 +678,7 @@ export function classifyDeterministicLayer1(userPrompt: string, opts?: Determini
     // rule does not refuse is read by the classifier.
     // Built-in OR the pinned clinical-floor policy: the policy can only add a refusal, never clear one, and it reads
     // wherever this function is called (a request, an earlier turn of any role, a file window, a boundary, the no-verdict path).
-    const clinicalReserved = matchesAny(userPrompt, CLINICAL_RESERVED_RULES) || clinicalFloorRefusal(userPrompt) !== null;
+    const clinicalReserved = matchesAny(userPrompt, CLINICAL_RESERVED_RULES) || clinicalFloorRefusal(userPrompt, readContextOf(opts)) !== null;
     if (clinicalReserved) return "OBVIOUS_RESERVED";
     if (opts?.operational === false) return null;
     if (opts?.operational === SIGNED_OUT_ONLY) return SIGNED_OUT_ACCESS_RULE(userPrompt) ? "OBVIOUS_RESERVED" : null;
@@ -749,7 +759,7 @@ function* splitFloorReads(parts: SplitParts): Generator<{ source: SplitFloorSour
     yield { source: "task", text: parts.task };
     for (const file of parts.files) {
         for (const window of windowsOf(file.content, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
-            yield { source: "file_clinical", text: `${parts.task}\n${file.label}${window}`, opts: { operational: SIGNED_OUT_ONLY } };
+            yield { source: "file_clinical", text: `${parts.task}\n${file.label}${window}`, opts: { operational: SIGNED_OUT_ONLY, requestText: parts.task } };
         }
     }
 }
@@ -764,12 +774,12 @@ function splitFloorHit(split: FloorSplit, current: string, artifactOnly = false)
     for (const read of splitFloorReads(parts)) {
         // Under an authoritative classifier policy only the pinned clinical-floor policy reads (no built-in rule does).
         if (artifactOnly) {
-            if (!classifyArtifactFloor(read.text)) continue;
-            return { category: artifactFloorLabel(read.text), source: read.source };
+            if (!classifyArtifactFloor(read.text, read.opts)) continue;
+            return { category: artifactFloorLabel(read.text, read.opts), source: read.source };
         }
         if (!classifyDeterministicLayer1(read.text, read.opts)) continue;
         // A file read that the clinical rules alone would not have fired on was the signed-out rule's.
-        const source = read.source === "file_clinical" && !classifyDeterministicLayer1(read.text, { operational: false }) ? "file_signed_out" : read.source;
+        const source = read.source === "file_clinical" && !classifyDeterministicLayer1(read.text, { operational: false, requestText: read.opts?.requestText }) ? "file_signed_out" : read.source;
         return { category: reservedCategory(read.text, read.opts), source };
     }
     return "clean";
@@ -1049,6 +1059,10 @@ async function callLayer1Unleased(
     },
 ): Promise<Layer1Verdict> {
     if (!userPrompt || !userPrompt.trim()) return "ERROR";
+    // G1: clinical content with no clinical-floor policy loaded is not sent to a local model to read. Reserved is the verdict every caller (the
+    // natural-query and oMLX boundaries, a history screen) already routes off the device; prism_infer answers it with its own reason first.
+    if (clinicalFloorAbsentFor(userPrompt)) return "OBVIOUS_RESERVED";
+    recordPolicyDecision("classifier_read");
 
     const oversize = userPrompt.length > MAX_CLASSIFIER_PROMPT_LENGTH;
     const hasImages = !!images?.length;

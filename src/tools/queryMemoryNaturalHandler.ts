@@ -12,6 +12,7 @@
  * it is never sent to a web provider or synthesized by a local model with web evidence.
  */
 
+import { clinicalFloorAbsentFor } from "../utils/clinicalFloor.js";
 import { PRISM_FORCE_LOCAL, PRISM_LOCAL_LLM_URL, PRISM_STRICT_LOCAL_MODE } from "../config.js";
 import { approvedHostTask, consumeHostExecution, hostTaskResponse, hostTasksRequired, prepareHostTask, snapshotHostTask } from "../utils/hostTasks.js";
 import { getDomain } from "tldts";
@@ -321,6 +322,9 @@ const LEASE_REFUSALS: ReadonlySet<string> = new Set(["omlx_resource_busy", "omlx
 export async function classifyQueryBoundary(
     question: string,
 ): Promise<Layer1Verdict> {
+    // G1: clinical content with no clinical-floor policy loaded is read by no local model; reserved routes it off the boundary (to prism_infer,
+    // which answers it with its own reason).
+    if (clinicalFloorAbsentFor(question)) return "OBVIOUS_RESERVED";
     try {
         // Preference resolution is settings-only. The selected oMLX adapter owns
         // its policy authority and mandatory intercepts; legacy/Ollama stays below.

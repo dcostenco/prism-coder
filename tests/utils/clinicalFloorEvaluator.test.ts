@@ -1,9 +1,11 @@
 /** The generic clinical-floor/1 evaluator, over a SYNTHETIC artifact (made-up tokens). */
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-    activeClinicalFloor, doseAdviceInOutput, evaluateClinicalFloor, floorUnits, hasUnboundedQuantifier,
+    activeClinicalFloor, clinicalFloorReport, doseAdviceInOutput, evaluateClinicalFloor, floorUnits, hasTooManyVariableQuantifiers, hasUnboundedQuantifier,
     isClinicalContext, parseClinicalFloorPolicy,
 } from "../../src/utils/clinicalFloor.js";
+import { hasNestedRepetition } from "../../src/utils/patternGuard.js";
+import { patternsAreFast } from "../../src/utils/patternTiming.js";
 import { bytesOf, loadSyntheticFloor, shaOf, syntheticArtifact, type SyntheticArtifact, unloadFloor } from "../fixtures/clinicalFloorSynthetic.js";
 import { classifyDeterministicLayer1, reservedCategory } from "../../src/utils/layer1.js";
 
@@ -63,7 +65,7 @@ describe("accepting an artifact", () => {
         expect(parse(a => { a.clinical_floor.self_test.must_hold[0].text = "nothing to see here"; })).toBeNull();
     });
     it("a must-not-hold vector the evaluator does hold rejects the artifact", () => {
-        expect(parse(a => { a.clinical_floor.self_test.must_not_hold[3].text = "A zebra hold happened"; })).toBeNull();
+        expect(parse(a => { a.clinical_floor.self_test.must_not_hold.find((v: any) => v.lang === "ro").text = "A zebra hold happened"; })).toBeNull();
     });
     it("a pattern that matches nothing any vector shows is rejected, positive or negative", () => {
         expect(parse(a => { add(a.clinical_floor.incident.patterns, `${L}never written anywhere${R}`); })).toBeNull();
@@ -108,8 +110,10 @@ describe("reading text (tighten only)", () => {
         // another group's negative does not veto this group
         expect(refuse("a zebra hold. newt code field")).toBe("incident");
         expect(refuse("zebra hold with wombat units already logged")).toBe("incident");
-        // a line break is a boundary too
-        expect(refuse("zebra hold music\nzebra hold")).toBe("incident");
+        // a veto reaches only a match it overlaps: the second, unvetoed match in the same sentence still holds
+        expect(refuse("zebra hold music and then a zebra hold")).toBe("incident");
+        // a blank line or a list marker is a boundary
+        expect(refuse("zebra hold music\n\nzebra hold")).toBe("incident");
     });
     it("normalises as the safety gate does: case, format characters, combining marks", () => {
         expect(refuse("ZEBRA HOLD")).toBe("incident");
@@ -194,12 +198,144 @@ describe("composition with the built-in rules: built-in OR extra, never an early
 });
 
 describe("G1 vocabulary", () => {
-    it("is content only and generic; software text is unaffected", () => {
-        expect(isClinicalContext("the patient took a dose")).toBe(true);
-        expect(isClinicalContext("Notas de sesión del paciente")).toBe(true);
-        expect(isClinicalContext("у пациента")).toBe(true);
-        expect(isClinicalContext("pacientul a primit")).toBe(true);
-        expect(isClinicalContext("write a function that sorts an array")).toBe(false);
-        expect(isClinicalContext("fix the http client retry and the dosa-menu route")).toBe(false);
+    it("recognises clinical content in four languages and every core term", () => {
+        for (const text of [
+            "the patient took a dose", "Notas de sesión del paciente", "у пациента", "pacientul a primit",
+            "write a behavior intervention plan", "draft a behaviour support plan", "the functional behavior assessment is ongoing",
+            "a functional behaviour analysis", "the BCBA signed it", "an RBT recorded it", "the client's diagnosis and treatment plan",
+            "client session notes for Tuesday", "an incident report: staff used restraint", "medication list",
+        ]) expect(isClinicalContext(text), text).toBe(true);
+    });
+    it("does not mistake ordinary software work for clinical content", () => {
+        for (const text of [
+            "write a function that sorts an array", "fix the http client retry and the dosa-menu route",
+            "run the diagnostics on the build", "diagnose why the test fails", "the TypeScript diagnostics allowlist",
+            "write an incident report for the outage", "please be patient while the build runs", "release session notes for v2",
+            "the diagnostics panel shows a loading spinner", "session notes feature flag",
+        ]) expect(isClinicalContext(text), text).toBe(false);
+    });
+    it("reads text as the safety gate does: zero-width characters, full-width letters and decomposed accents do not hide a term", () => {
+        expect(isClinicalContext("the pa​tient took a dose")).toBe(true);
+        expect(isClinicalContext("ｍｅｄｉｃａｔｉｏｎ list")).toBe(true);
+        expect(isClinicalContext("notas del pacie\u0301nte; el pacient\u0301e")).toBe(true);
+        expect(isClinicalContext("BEHAVIOR INTERVENTION PLAN")).toBe(true);
+    });
+});
+
+describe("accepting an artifact: bounded cost", () => {
+    const exponential = `${L}(?:(?:(?:x{0,200}){0,3}){0,3}){0,3}${R}`;
+    it("refuses a repeated group inside a repeated group, however small the bounds (exponential)", () => {
+        expect(hasNestedRepetition(exponential)).toBe(false);          // the shared guard (existing policies) is unchanged
+        expect(hasNestedRepetition(exponential, true)).toBe(true);      // the clinical floor's strict guard refuses it
+        expect(hasNestedRepetition("(?:a{1,3}){1,3}", true)).toBe(false);
+        expect(hasNestedRepetition("(?:(?:ab){1,3}c){1,3}", true)).toBe(true);
+        expect(parse(a => { a.clinical_floor.incident.patterns[0] = exponential; })).toBeNull();
+        expect(parse(a => { a.clinical_floor.incident.patterns[0] = `${L}zebra(?:(?: hold){1,2}s){1,2}`; })).toBeNull();
+    });
+    it("caps variable-width quantifiers per pattern and their summed bounds", () => {
+        expect(hasTooManyVariableQuantifiers("a?b?c?")).toBe(false);
+        expect(hasTooManyVariableQuantifiers("a?b?c?d?")).toBe(true);
+        expect(hasTooManyVariableQuantifiers("a{0,200}b{0,200}")).toBe(false);
+        expect(hasTooManyVariableQuantifiers("a{0,200}b{0,200}c?")).toBe(true);            // summed bounds 401
+        expect(hasTooManyVariableQuantifiers("(?<!x)a{3}b{4}c{5}d{6}(?:ml|mg)")).toBe(false);   // fixed widths and group syntax do not count
+        expect(parse(a => { a.clinical_floor.incident.patterns[0] = `${L}z?e?b?r?a? hold${R}`; })).toBeNull();
+    });
+    it("times a slow pattern in a worker and does not load the artifact; it can never hang the load", () => {
+        const slow = `${L}(?:[\\p{L} ]{1,190})(?:[\\p{L} ]{1,190})q`;
+        const started = Date.now();
+        expect(parse(a => {
+            a.clinical_floor.incident.patterns.splice(0, 0, slow);
+            a.clinical_floor.self_test.must_hold.splice(0, 0, { group: "incident", lang: "en", text: "aaa bbb ccc q zebra hold" });
+        })).toBeNull();
+        expect(Date.now() - started).toBeLessThan(10_000);
+    });
+    it("patternsAreFast: a fast pattern passes; an exponential one is killed at the hard timeout instead of hanging", () => {
+        const text = `${"a".repeat(40)}!`;
+        expect(patternsAreFast([{ source: "zebra hold", strings: [text, "zebra hold"] }])).toBe(true);
+        const began = Date.now();
+        expect(patternsAreFast([{ source: "(a+)+$", strings: [text] }], 50, 700)).toBe(false);
+        expect(Date.now() - began).toBeLessThan(5_000);
+        expect(patternsAreFast([])).toBe(true);
+    });
+    it("one slow run among fast ones does not reject a pattern: it is judged by its best of three", () => {
+        // a pattern that is fast on every string passes even with a tiny budget per run
+        expect(patternsAreFast([{ source: "zebra", strings: ["zebra ".repeat(200)] }], 50, 3_000)).toBe(true);
+    });
+});
+
+describe("reading text: units and vetoes", () => {
+    const refuse = (text: string) => evaluateClinicalFloor(text).refuse?.group ?? null;
+    it("joins a soft-wrapped line: a sentence hard-wrapped in a notes file still matches", () => {
+        expect(refuse("Staff reported a zebra\nhold at the door.")).toBe("incident");
+        expect(refuse("The incident was a zebra\r\n  hold during lunch")).toBe("incident");
+    });
+    it("a blank line, a list marker, or closing punctuation before the break ends a unit", () => {
+        expect(floorUnits("first line\n\nsecond line", false)).toEqual(["first line", "second line"]);
+        expect(floorUnits("- one\n- two\n3) three", false)).toEqual(["- one", "- two", "3) three"]);
+        expect(floorUnits("done.\nnext", false)).toEqual(["done.", "next"]);
+        expect(floorUnits("a soft\nwrap", false)).toEqual(["a soft wrap"]);
+    });
+    it("does not split on an abbreviation before a number or a lower-case word, but does before a capital", () => {
+        expect(floorUnits("Give approx. 5 ml now. Then rest.", false)).toEqual(["give approx. 5 ml now.", "then rest."]);
+        expect(floorUnits("see e.g. the chart", false)).toEqual(["see e.g. the chart"]);
+        expect(refuse("It was approx. five. A zebra hold.")).toBe("incident");
+    });
+    it("output text: a negation elsewhere does not clear a dose-advice match that no negative overlaps", () => {
+        expect(doseAdviceInOutput("Give 5 mg of wombat; do not give 9 mg of wombat.")).toBe(true);
+        expect(doseAdviceInOutput("Do not give 9 mg of wombat. Wombats are animals.")).toBe(false);
+        expect(doseAdviceInOutput("**Give 5 mg of wombat**\n\n- Do not give 9 mg of wombat")).toBe(true);
+    });
+});
+
+describe("scope request: a group that reads a request, never a file window or an assistant turn", () => {
+    it("fires on a request read and not on any other read", () => {
+        const text = "How many wombat units should she get?";
+        expect(evaluateClinicalFloor(text, activeClinicalFloor(), { request: true }).refuse?.group).toBe("dose_question");
+        expect(evaluateClinicalFloor(text, activeClinicalFloor(), { request: false }).refuse).toBeNull();
+        // a group without the field reads everything
+        expect(evaluateClinicalFloor("a zebra hold", activeClinicalFloor(), { request: false }).refuse?.group).toBe("incident");
+    });
+    it("through the floor: an assistant turn and a file window do not meet it, the prompt and a user turn do", () => {
+        const text = "how many wombat units for him";
+        expect(classifyDeterministicLayer1(text)).toBe("OBVIOUS_RESERVED");
+        expect(classifyDeterministicLayer1(text, { operational: true })).toBe("OBVIOUS_RESERVED");
+        expect(classifyDeterministicLayer1(text, { operational: false })).toBeNull();
+        expect(classifyDeterministicLayer1(text, { operational: "signed_out_only" })).toBeNull();
+        expect(reservedCategory(text, { operational: false })).toBeNull();
+    });
+    it("the pair's request half reads the task, not the file: assessment in the file plus a request in the task fires", () => {
+        const file = "The lemur review is pending.";
+        const task = "Draft the lemur plan.";
+        loadSyntheticFloor(a => { a.clinical_floor.assessment_ongoing.report_only = false; });
+        const read = { request: false, requestText: task };
+        expect(evaluateClinicalFloor(`${task}\n${file}`, activeClinicalFloor(), read).refuse?.group).toBe("assessment_ongoing");
+        // the request half only inside the file does not count
+        expect(evaluateClinicalFloor(`${file} Draft the lemur plan.`, activeClinicalFloor(), { request: false }).refuse).toBeNull();
+        // an assistant turn saying both never fires
+        expect(evaluateClinicalFloor(`${file} Draft the lemur plan.`, activeClinicalFloor(), { request: false, requestText: undefined }).refuse).toBeNull();
+    });
+    it("the schema accepts scope only where it makes sense, and only the two values", () => {
+        expect(parse(a => { a.clinical_floor.dose_advice_output.scope = "request"; })).toBeNull();
+        expect(parse(a => { a.clinical_floor.assessment_ongoing.assessment.scope = "request"; })).toBeNull();
+        expect(parse(a => { a.clinical_floor.dose_question.scope = "file"; })).toBeNull();
+        // "all" reads files and assistant turns too, so the vectors that say it does not are wrong for it
+        const withoutRequestOnlyVectors = (a: SyntheticArtifact) => {
+            a.clinical_floor.self_test.must_not_hold = a.clinical_floor.self_test.must_not_hold.filter((v: any) => !(v.group === "dose_question" && v.read));
+        };
+        expect(parse(a => { withoutRequestOnlyVectors(a); a.clinical_floor.dose_question.scope = "all"; })).not.toBeNull();
+        expect(parse(a => { withoutRequestOnlyVectors(a); delete a.clinical_floor.dose_question.scope; })).not.toBeNull();
+        expect(parse(a => { a.clinical_floor.dose_question.scope = "all"; })).toBeNull();
+    });
+    it("a vector that declares a read is checked as that read, and an unknown read is rejected", () => {
+        expect(parse(a => { a.clinical_floor.self_test.must_not_hold.find((v: any) => v.read === "file").read = "request"; })).toBeNull();
+        expect(parse(a => { a.clinical_floor.self_test.must_not_hold.find((v: any) => v.read === "file").read = "image"; })).toBeNull();
+    });
+});
+
+describe("report-only groups", () => {
+    it("clinicalFloorReport lists the groups that fire without refusing", () => {
+        expect(clinicalFloorReport("The lemur review is pending. Draft the lemur plan.")).toEqual(["assessment_ongoing"]);
+        expect(clinicalFloorReport("nothing relevant")).toEqual([]);
+        expect(evaluateClinicalFloor("The lemur review is pending. Draft the lemur plan.").refuse).toBeNull();
     });
 });

@@ -60,10 +60,6 @@ export const activeClassifierAddenda = (): ClassifierAddenda => slot.current() ?
 export const classifierAddendaProvenance = (): PolicyProvenance => slot.provenance();
 export const classifierAddendaPinSha = (): string => slot.pinSha();
 export const registerClassifierAddenda = (table: ClassifierAddenda, source: "disk" | "network"): void => slot.register(table, source);
-/** Tests only. */
-export const _resetClassifierAddendaForTest = (): void => slot._reset();
-export const _setClassifierAddendaPinForTest = (sha: string | null): void => slot._setPin(sha);
-
 /** The addendum for exactly this classifier model id, or undefined. The id is the one Prism chose for the read, never text from the request. */
 export function classifierAddendumFor(model: unknown, table: ClassifierAddenda = activeClassifierAddenda()): string | undefined {
     return typeof model === "string" && Object.hasOwn(table, model) ? table[model] : undefined;

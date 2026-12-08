@@ -1,4 +1,5 @@
 /** The loader for the pinned SAFETY policies (clinical floor, classifier addenda), with a portal configured. */
+import { resetClinicalFloor, setClinicalFloorPin, resetClassifierAddenda, setClassifierAddendaPin, resetSafetyLoaders } from "../fixtures/policyTestHooks.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { rmSync } from "node:fs";
 
@@ -13,11 +14,9 @@ vi.mock("../../src/config.js", async (importOriginal) => {
 });
 vi.mock("../../src/utils/synaluxJwt.js", () => ({ getSynaluxJwt: mockGetSynaluxJwt, invalidateSynaluxJwt: mockInvalidateSynaluxJwt }));
 
-import {
-    _resetSafetyPoliciesForTest, clearInferencePolicies, getClassifierAddendaPolicy, getClinicalFloorPolicy, policyProvenance,
-} from "../../src/utils/inferencePolicy.js";
-import { _resetClinicalFloorForTest, _setClinicalFloorPinForTest, activeClinicalFloor, evaluateClinicalFloor } from "../../src/utils/clinicalFloor.js";
-import { _resetClassifierAddendaForTest, _setClassifierAddendaPinForTest, activeClassifierAddenda } from "../../src/utils/classifierAddenda.js";
+import { clearInferencePolicies, getClassifierAddendaPolicy, getClinicalFloorPolicy, policyProvenance } from "../../src/utils/inferencePolicy.js";
+import { activeClinicalFloor, evaluateClinicalFloor } from "../../src/utils/clinicalFloor.js";
+import { activeClassifierAddenda } from "../../src/utils/classifierAddenda.js";
 import { policyCacheDir, readPolicyCache } from "../../src/utils/policyCache.js";
 import { CLINICAL_FLOOR_POLICY_SHA256, CLASSIFIER_ADDENDA_POLICY_SHA256 } from "../../src/utils/policyPins.js";
 import { bytesOf, shaOf, syntheticArtifact } from "../fixtures/clinicalFloorSynthetic.js";
@@ -26,11 +25,11 @@ const FLOOR = bytesOf(syntheticArtifact()), FLOOR_SHA = shaOf(FLOOR);
 const ADDENDA = JSON.stringify({ schema: 1, evaluator: "classifier-addenda/1", addenda: { "synthetic-listed-model": "Synthetic addendum text." } });
 const ADDENDA_SHA = shaOf(ADDENDA);
 
-beforeEach(() => {
+beforeEach(async () => {
     vi.clearAllMocks();
     rmSync(policyCacheDir(), { recursive: true, force: true });
-    _resetClinicalFloorForTest(); _resetClassifierAddendaForTest(); _resetSafetyPoliciesForTest();
-    _setClinicalFloorPinForTest(FLOOR_SHA); _setClassifierAddendaPinForTest(ADDENDA_SHA);
+    resetClinicalFloor(); resetClassifierAddenda(); await resetSafetyLoaders();
+    setClinicalFloorPin(FLOOR_SHA); setClassifierAddendaPin(ADDENDA_SHA);
     mockGetSynaluxJwt.mockResolvedValue("jwt-current");
 });
 
@@ -60,7 +59,7 @@ describe("loading a pinned safety policy from the portal", () => {
         const a = syntheticArtifact();
         a.clinical_floor.self_test.must_hold[0].text = "nothing here";
         const bytes = bytesOf(a);
-        _setClinicalFloorPinForTest(shaOf(bytes));
+        setClinicalFloorPin(shaOf(bytes));
         expect(await getClinicalFloorPolicy({ fetchImpl: served(bytes) as unknown as typeof fetch })).toBeNull();
         expect(readPolicyCache(shaOf(bytes))).toBeNull();
     });
@@ -95,7 +94,7 @@ describe("sign-in and sign-out never drop the safety policy", () => {
         expect(activeClinicalFloor()).not.toBeNull();
         expect(Object.keys(activeClassifierAddenda())).toHaveLength(1);
         // a fresh process (an empty slot) finds it again from disk, with no network at all
-        _resetClinicalFloorForTest(); _setClinicalFloorPinForTest(FLOOR_SHA);
+        resetClinicalFloor(); setClinicalFloorPin(FLOOR_SHA);
         expect(activeClinicalFloor()).not.toBeNull();
         expect(policyProvenance().clinical_floor.source).toBe("disk");
         clearInferencePolicies();
@@ -111,7 +110,7 @@ describe("sign-in and sign-out never drop the safety policy", () => {
 
 describe("provenance", () => {
     it("names every pin; the two unshipped pins are the release pins, absent", () => {
-        _resetClinicalFloorForTest(); _resetClassifierAddendaForTest();
+        resetClinicalFloor(); resetClassifierAddenda();
         const p = policyProvenance();
         expect(Object.keys(p).sort()).toEqual(["answer_check", "classifier_addenda", "classifier_input", "clinical_floor", "second_read"]);
         expect(p.clinical_floor).toEqual({ sha: CLINICAL_FLOOR_POLICY_SHA256, source: "absent", loaded: false });

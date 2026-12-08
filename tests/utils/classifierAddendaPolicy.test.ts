@@ -1,12 +1,10 @@
 /** classifier-addenda/1: the pinned policy REPLACES the compiled table. Synthetic model ids and texts only. */
+import { resetClassifierAddenda, setClassifierAddendaPin } from "../fixtures/policyTestHooks.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { callLayer1, LAYER1_PROMPT } from "../../src/utils/layer1.js";
 import { omlxLayer1Fetch, omlxLayer1Options } from "../../src/utils/omlxLayer1.js";
-import {
-    _resetClassifierAddendaForTest, _setClassifierAddendaPinForTest, activeClassifierAddenda, classifierAddendumFor,
-    parseClassifierAddendaPolicy, registerClassifierAddenda,
-} from "../../src/utils/classifierAddenda.js";
+import { activeClassifierAddenda, classifierAddendumFor, parseClassifierAddendaPolicy, registerClassifierAddenda } from "../../src/utils/classifierAddenda.js";
 import type { LocalGeneration, OmlxRequest } from "../../src/utils/omlxProvider.js";
 
 const policy = vi.hoisted(() => ({ text: undefined as string | undefined }));
@@ -24,8 +22,8 @@ const art = (edit: (a: Record<string, any>) => void = () => {}) => {
 const parse = (edit?: (a: Record<string, any>) => void) => { const x = art(edit); return parseClassifierAddendaPolicy(x.bytes, x.sha); };
 const STANDARD_SYSTEM = LAYER1_PROMPT.slice(0, LAYER1_PROMPT.indexOf("\n\nRequest:"));
 
-beforeEach(() => { _resetClassifierAddendaForTest(); policy.text = undefined; });
-afterEach(() => { _resetClassifierAddendaForTest(); });
+beforeEach(() => { resetClassifierAddenda(); policy.text = undefined; });
+afterEach(() => { resetClassifierAddenda(); });
 
 describe("accepting a classifier-addenda artifact", () => {
     it("accepts exactly the pinned bytes, with exact model-id keys", () => {
@@ -68,7 +66,7 @@ describe("the pinned table replaces the compiled one (default path of the adapte
         expect(requests[0].messages[0].content).toBe(STANDARD_SYSTEM);
     });
     it("a loaded pinned table adds its text for exactly that model id, and no other", async () => {
-        const x = art(); _setClassifierAddendaPinForTest(x.sha);
+        const x = art(); setClassifierAddendaPin(x.sha);
         registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk");
         const listed = await read("write a function that sorts an array", LISTED);
         expect(listed.requests[0].messages[0].content).toBe(`${STANDARD_SYSTEM}\n\n${TEXT}`);
@@ -76,13 +74,13 @@ describe("the pinned table replaces the compiled one (default path of the adapte
         expect(other.requests[0].messages[0].content).toBe(STANDARD_SYSTEM);
     });
     it("a request cannot supply or alter it: the key is the model id Prism chose, never request text", () => {
-        const x = art(); _setClassifierAddendaPinForTest(x.sha);
+        const x = art(); setClassifierAddendaPin(x.sha);
         registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk");
         for (const key of [OTHER, LISTED.toUpperCase(), ` ${LISTED}`, "constructor", "__proto__", "toString"]) expect(classifierAddendumFor(key)).toBeUndefined();
         expect(classifierAddendumFor(LISTED)).toBe(TEXT);
     });
     it("an operator policy still gets no addendum", async () => {
-        const x = art(); _setClassifierAddendaPinForTest(x.sha);
+        const x = art(); setClassifierAddendaPin(x.sha);
         registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk");
         policy.text = "Synthetic operator policy.\n";
         const { requests } = await read("write a function that sorts an array", LISTED);

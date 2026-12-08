@@ -1,6 +1,6 @@
 import type * as http from "node:http";
 import { invalidateEntitlements } from "../utils/entitlements.js";
-import { clearInferencePolicies } from "../utils/inferencePolicy.js";
+import { clearInferencePolicies, startSafetyPolicyLoads } from "../utils/inferencePolicy.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
 import { resolvePortalBaseUrl, usablePortalKey } from "../utils/synaluxSearch.js";
 import { isSynaluxSignedOut, setSynaluxSignedOut } from "../utils/synaluxCredentialState.js";
@@ -286,6 +286,8 @@ export async function connectDashboardAccount(code: unknown, overrides: Partial<
   deps.invalidateJwt();
   deps.invalidateEntitlements();
   deps.clearInferencePolicies();
+  // The new account may be served the safety policies: ask now, in the background.
+  startSafetyPolicyLoads();
   await deps.closeStorage();
   return accountWithJwt(deps, origin);
   });

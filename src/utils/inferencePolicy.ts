@@ -22,7 +22,7 @@ import type { ClassifierInputPolicy, SecondReadExclusionPolicy } from "./layer1.
 import { hasNestedRepetition } from "./patternGuard.js";
 import { parseClinicalFloorPolicy, registerClinicalFloor, clinicalFloorProvenance, clinicalFloorSlot } from "./clinicalFloor.js";
 import { parseClassifierAddendaPolicy, registerClassifierAddenda, classifierAddendaProvenance, classifierAddendaSlot } from "./classifierAddenda.js";
-import { writePolicyCache, type PolicyProvenance, type PolicySlot } from "./policyCache.js";
+import { POLICY_SLOT_TEST_HOOKS, writePolicyCache, type PolicyProvenance, type PolicySlot, type PolicySlotTestHooks } from "./policyCache.js";
 export { hasNestedRepetition };
 import { arithmeticExpressions, type AnswerCheckPolicy } from "./answerGrounding.js";
 
@@ -228,7 +228,8 @@ function pinned<T>(pinnedSha: string, parse: (bytes: string, sha: string) => T |
 }
 
 /** The artifact's exact bytes as the portal served them, verified to hash to `sha`, or null. */
-async function fetchVerified(o: LoadOptions, baseUrl: string, sha: string): Promise<Buffer | null> {
+/** `status`: the portal's HTTP status when it answered (a 403 or 404 means it does not serve this hash to this account), else null. */
+async function fetchVerified(o: LoadOptions, baseUrl: string, sha: string): Promise<{ raw: Buffer | null; status: number | null }> {
     const f = o.fetchImpl ?? fetch;
     const deadline = Date.now() + (o.deadlineMs ?? LOAD_DEADLINE_MS);
     const left = () => deadline - Date.now();
@@ -245,33 +246,40 @@ async function fetchVerified(o: LoadOptions, baseUrl: string, sha: string): Prom
         redirect: "error",
     });
     let jwt = await jwtWithin();
-    if (!jwt) return null;
+    if (!jwt) return { raw: null, status: null };
     let res = await get(jwt);
     if (res.status === 401) {
         invalidateSynaluxJwt();
         jwt = await jwtWithin();
-        if (!jwt || left() <= 0) return null;
+        if (!jwt || left() <= 0) return { raw: null, status: null };
         res = await get(jwt);
     }
-    if (!res.ok) return null;
+    if (!res.ok) return { raw: null, status: res.status };
     const declared = Number(res.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > MAX_ARTIFACT_BYTES) return null;
+    if (Number.isFinite(declared) && declared > MAX_ARTIFACT_BYTES) return { raw: null, status: res.status };
     // The pin covers the bytes as received: hash them before any decoding,
     // which would drop a byte-order mark or repair invalid UTF-8 first.
     const raw = Buffer.from(await res.arrayBuffer());
-    if (raw.byteLength > MAX_ARTIFACT_BYTES) return null;
-    if (createHash("sha256").update(raw).digest("hex") !== sha) return null;
-    return raw;
+    if (raw.byteLength > MAX_ARTIFACT_BYTES) return { raw: null, status: res.status };
+    if (createHash("sha256").update(raw).digest("hex") !== sha) return { raw: null, status: res.status };
+    return { raw, status: res.status };
 }
 
 async function load<T>(o: LoadOptions, baseUrl: string, sha: string, parse: (bytes: string, sha: string) => T | null): Promise<T | null> {
-    const raw = await fetchVerified(o, baseUrl, sha);
+    const { raw } = await fetchVerified(o, baseUrl, sha);
     return raw ? parse(raw.toString("utf8"), sha) : null;
 }
 
+/** After the portal answers 403 or 404 for a safety hash (it does not serve it to this account: the shipped pin before the content exists), the
+ *  loader does not ask again for this long, or until the account changes. An unserved hash is looked up by the portal's NON-safety branch, which
+ *  spends the account's shared 30-an-hour policy bucket; asking every 30 seconds would exhaust it and starve the three other policies. */
+export const SAFETY_UNSERVED_BACKOFF_MS = 60 * 60 * 1000;
+/** After any other failure (no token, a network error, a server error). */
+export const SAFETY_TRANSIENT_BACKOFF_MS = 5 * 60 * 1000;
+
 /** A pinned SAFETY policy: held in a slot that is read from the verified on-disk cache BEFORE the portal URL is considered, fetched
  *  at most once at a time, written to disk once verified, and never dropped by a sign-in or sign-out. Without the artifact it is
- *  absent. Never throws. */
+ *  absent. Never throws. The returned function carries its backoff reset (clearInferencePolicies) and, under a symbol, its test hooks. */
 function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string) => T | null, register: (value: T, source: "network") => void) {
     let inflight: Promise<T | null> | null = null;
     let retryAt = 0;
@@ -285,20 +293,24 @@ function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string
         if (Date.now() < retryAt) return null;
         const sha = o.expectSha256 ?? slot.pinSha();
         const promise: Promise<T | null> = (async () => {
-            const raw = await fetchVerified(o, baseUrl, sha);
-            if (!raw) return null;
+            const { raw, status } = await fetchVerified(o, baseUrl, sha);
+            if (!raw) {
+                retryAt = Date.now() + (status === 403 || status === 404 ? SAFETY_UNSERVED_BACKOFF_MS : SAFETY_TRANSIENT_BACKOFF_MS);
+                return null;
+            }
             const text = raw.toString("utf8");
-            if (!Buffer.from(text, "utf8").equals(raw)) return null;   // canonical bytes only
-            const value = parse(text, sha);
+            const value = Buffer.from(text, "utf8").equals(raw) ? parse(text, sha) : null;   // canonical bytes only
             if (value) { register(value, "network"); writePolicyCache(sha, raw); }
+            else retryAt = Date.now() + SAFETY_UNSERVED_BACKOFF_MS;   // served, but not an artifact this client accepts: the same answer next time
             return value;
-        })().then(value => { if (!value) retryAt = Date.now() + RETRY_AFTER_MS; return value; })
-            .catch(() => { retryAt = Date.now() + RETRY_AFTER_MS; return null; })
+        })().catch(() => { retryAt = Date.now() + SAFETY_TRANSIENT_BACKOFF_MS; return null; })
             .finally(() => { if (inflight === promise) inflight = null; });
         inflight = promise;
         return promise;
     };
-    return Object.assign(get, { _reset: () => { inflight = null; retryAt = 0; slot._reset(); } });
+    const forgetBackoff = () => { retryAt = 0; };
+    const hooks = { reset() { inflight = null; retryAt = 0; (slot as unknown as Record<symbol, PolicySlotTestHooks>)[POLICY_SLOT_TEST_HOOKS].reset(); } };
+    return Object.assign(get, { forgetBackoff, [POLICY_SLOT_TEST_HOOKS]: hooks });
 }
 
 const secondRead = pinned(SECOND_READ_POLICY_SHA256, parseSecondReadPolicy);
@@ -314,9 +326,9 @@ export const getClassifierInputPolicy = (o: LoadOptions = {}) => classifierInput
 const clinicalFloorLoad = safetyPinned(clinicalFloorSlot(), (b, h) => parseClinicalFloorPolicy(b, h), registerClinicalFloor);
 const classifierAddendaLoad = safetyPinned(classifierAddendaSlot(), (b, h) => parseClassifierAddendaPolicy(b, h), registerClassifierAddenda);
 /** The pinned clinical-floor policy (disk cache first, then the portal), or null: absent. */
-export const getClinicalFloorPolicy = (o: LoadOptions = {}) => clinicalFloorLoad(o);
+export const getClinicalFloorPolicy: (o?: LoadOptions) => ReturnType<typeof clinicalFloorLoad> = clinicalFloorLoad;
 /** The pinned classifier-addenda table (disk cache first, then the portal), or null: absent. */
-export const getClassifierAddendaPolicy = (o: LoadOptions = {}) => classifierAddendaLoad(o);
+export const getClassifierAddendaPolicy: (o?: LoadOptions) => ReturnType<typeof classifierAddendaLoad> = classifierAddendaLoad;
 
 /** Per policy: the pin, where the policy in force came from, and whether one is loaded. The three on-device-only policies are held in
  *  memory (network) and never on disk. */
@@ -337,6 +349,9 @@ export function policyProvenance(): Record<PolicyName, PolicyProvenance> {
  *  (clinical floor, classifier addenda) are not account-scoped and are never dropped: they
  *  are the same bytes for every account and live on disk. */
 export function clearInferencePolicies(): void {
+    // A new account may be served what the last one was not: ask again (the policies themselves stay).
+    clinicalFloorLoad.forgetBackoff();
+    classifierAddendaLoad.forgetBackoff();
     secondRead.reset();
     answerCheck.reset();
     classifierInput.reset();
@@ -346,8 +361,30 @@ export function clearInferencePolicies(): void {
 export function _resetSecondReadPolicyForTest(): void {
     clearInferencePolicies();
 }
-/** Tests only: forgets the pinned safety policies too (memory and what was tried; never the disk). */
-export function _resetSafetyPoliciesForTest(): void {
-    clinicalFloorLoad._reset();
-    classifierAddendaLoad._reset();
+
+/** Starts loading both safety policies in the background (disk cache first, then the portal). Called at server start, after a sign-in and at
+ *  the top of every inference; a loader that has one, is waiting out a backoff, or has no portal does nothing. Never throws, never waits. */
+export function startSafetyPolicyLoads(): void {
+    void clinicalFloorLoad().catch(() => null);
+    void classifierAddendaLoad().catch(() => null);
+}
+
+/** What a measurement run waits on before it starts: each safety policy, loaded or settled absent. */
+export interface SafetyPolicySettlement {
+    clinical_floor: PolicyProvenance;
+    classifier_addenda: PolicyProvenance;
+    /** Both pins are loaded. Anything else is the declared "absent" state of at least one. */
+    both_loaded: boolean;
+}
+
+/**
+ * Waits until both safety policies are loaded or definitively absent (no cached copy, and the portal has answered or has none to ask), then
+ * reports each one's provenance. For a measurement harness: the background loads are never awaited by a request, so a harness that must
+ * measure one configuration (policy loaded, or policy absent) awaits this first and checks it matches the configuration it declared.
+ * It adds no switch: it cannot make a policy load that the cache and portal do not hold, and cannot unload one.
+ */
+export async function awaitSafetyPolicies(o: LoadOptions = {}): Promise<SafetyPolicySettlement> {
+    await Promise.all([clinicalFloorLoad(o).catch(() => null), classifierAddendaLoad(o).catch(() => null)]);
+    const state = policyProvenance();
+    return { clinical_floor: state.clinical_floor, classifier_addenda: state.classifier_addenda, both_loaded: state.clinical_floor.loaded && state.classifier_addenda.loaded };
 }

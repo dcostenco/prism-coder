@@ -17,8 +17,10 @@ function pin() {
 async function adapter() { return import("../../src/utils/omlxLayer1.js"); }
 
 describe("trusted text classifier authority", () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         vi.resetModules();
+        // a fresh module graph holds no policy: load the synthetic clinical floor into it, as a production device has one
+        (await import("../fixtures/clinicalFloorSynthetic.js")).loadSyntheticFloor();
         for (const name of ["PRISM_OMLX_CLASSIFIER_POLICY_AUTHORITY", "PRISM_OMLX_CLASSIFIER_POLICY_FILE", "PRISM_OMLX_CLASSIFIER_POLICY_SHA256"]) vi.stubEnv(name, undefined);
     });
     afterEach(() => vi.unstubAllEnvs());

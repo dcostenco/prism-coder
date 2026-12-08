@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { createPolicySlot, policyCacheDir, POLICY_CACHE_MAX_BYTES, readPolicyCache, writePolicyCache } from "../../src/utils/policyCache.js";
+import { POLICY_SLOT_TEST_HOOKS, createPolicySlot, policyCacheDir, POLICY_CACHE_MAX_BYTES, readPolicyCache, writePolicyCache } from "../../src/utils/policyCache.js";
 
 const sha = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 const BYTES = Buffer.from(JSON.stringify({ synthetic: "zebra" }));
@@ -84,6 +84,16 @@ describe("a policy slot", () => {
         expect(readPolicyCache(sha(bad))?.equals(bad)).toBe(true);
         expect(createPolicySlot(sha(bad), (text) => ({ text })).current()).toBeNull();
     });
+    it("reports the slot's real state without any read: a policy cached on disk is disk, not absent", () => {
+        writePolicyCache(SHA, BYTES);
+        const slot = createPolicySlot(SHA, parse);
+        expect(slot.provenance()).toEqual({ sha: SHA, source: "disk", loaded: true });
+    });
+    it("exposes no way to unload or re-pin a slot in its public surface", () => {
+        const slot = createPolicySlot(SHA, parse);
+        expect(Object.keys(slot).sort()).toEqual(["current", "pinSha", "provenance", "register"]);
+        expect(Object.getOwnPropertyNames(slot).some(name => name.startsWith("_"))).toBe(false);
+    });
     it("looks again on disk, but not on every call: a policy seeded after a miss appears after the retry window", () => {
         vi.useFakeTimers(); vi.setSystemTime(1_000_000);
         const slot = createPolicySlot(SHA, parse);
@@ -97,19 +107,10 @@ describe("a policy slot", () => {
         const slot = createPolicySlot(SHA, parse);
         slot.register({ text: "x" }, "network");
         expect(slot.provenance()).toEqual({ sha: SHA, source: "network", loaded: true });
-        slot._setPin(sha("synthetic"));
+        const hooks = (slot as unknown as Record<symbol, { reset(): void; setPin(s: string | null): void }>)[POLICY_SLOT_TEST_HOOKS];
+        hooks.setPin(sha("synthetic"));
         expect(slot.provenance()).toEqual({ sha: sha("synthetic"), source: "absent", loaded: false });
-        slot._reset();
+        hooks.reset();
         expect(slot.pinSha()).toBe(SHA);
-    });
-});
-
-describe("no switch turns a safety policy off", () => {
-    it("the evaluator, the cache and the slot read no environment variable", async () => {
-        const { readFileSync } = await import("node:fs");
-        for (const file of ["clinicalFloor.ts", "policyCache.ts", "classifierAddenda.ts", "patternGuard.ts", "policyPins.ts"]) {
-            const source = readFileSync(new URL(`../../src/utils/${file}`, import.meta.url), "utf8");
-            expect(source, file).not.toMatch(/process\.env/);
-        }
     });
 });

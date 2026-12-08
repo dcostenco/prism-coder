@@ -24,9 +24,11 @@ const MAX_BOUNDED_GROUP_REPEAT = 3;
  * the pin: only an artifact this client was released with is ever compiled,
  * and its patterns are checked before release.
  */
-export function hasNestedRepetition(src: string): boolean {
-    type Frame = { varies: boolean; alternates: boolean };
-    const stack: Frame[] = [{ varies: false, alternates: false }];
+export function hasNestedRepetition(src: string, strict = false): boolean {
+    // `quantified`: this body holds a group that is itself repeated (more than once). STRICT mode (the clinical floor) refuses a
+    // repeated group that holds one: `(?:(?:x{0,9}){0,3}){0,3}` is exponential though every bound is small.
+    type Frame = { varies: boolean; alternates: boolean; quantified: boolean };
+    const stack: Frame[] = [{ varies: false, alternates: false, quantified: false }];
     /** The quantifier at `at`: whether it is unbounded, its maximum, whether the
      *  width it matches varies (min ≠ max), and where it ends. */
     const quantifier = (at: number): { unbounded: boolean; max: number; varies: boolean; end: number } | null => {
@@ -62,7 +64,7 @@ export function hasNestedRepetition(src: string): boolean {
             continue;
         }
         if (ch === "(") {
-            stack.push({ varies: false, alternates: false });
+            stack.push({ varies: false, alternates: false, quantified: false });
             i++;
             if (src[i] === "?") {
                 // (?: (?= (?! (?<= (?<! or a named group (?<name>
@@ -84,11 +86,16 @@ export function hasNestedRepetition(src: string): boolean {
             const q = quantifier(i);
             if (q) {
                 if ((body.varies || body.alternates) && (q.unbounded || q.max > MAX_BOUNDED_GROUP_REPEAT)) return true;
+                if (strict && q.max > 1) {
+                    if (body.quantified) return true;
+                    parent.quantified = true;
+                }
                 if (q.varies) parent.varies = true;
                 i = q.end;
             }
             if (body.varies) parent.varies = true;
             if (body.alternates) parent.alternates = true;
+            if (body.quantified) parent.quantified = true;
             continue;
         }
         if (ch === "|") { stack[stack.length - 1].alternates = true; i++; continue; }

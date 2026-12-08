@@ -1,4 +1,5 @@
 /** The disk cache is read BEFORE the portal URL is considered: with no portal and no network, a seeded device has its policy. */
+import { resetClinicalFloor, setClinicalFloorPin, resetClassifierAddenda, setClassifierAddendaPin, resetSafetyLoaders } from "../fixtures/policyTestHooks.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { rmSync } from "node:fs";
 
@@ -9,9 +10,9 @@ vi.mock("../../src/config.js", async importOriginal => ({
 }));
 vi.mock("../../src/utils/synaluxJwt.js", () => ({ getSynaluxJwt: state.jwt, invalidateSynaluxJwt: vi.fn() }));
 
-import { _resetSafetyPoliciesForTest, getClassifierAddendaPolicy, getClinicalFloorPolicy, policyProvenance } from "../../src/utils/inferencePolicy.js";
-import { _resetClinicalFloorForTest, _setClinicalFloorPinForTest, activeClinicalFloor } from "../../src/utils/clinicalFloor.js";
-import { _resetClassifierAddendaForTest, _setClassifierAddendaPinForTest } from "../../src/utils/classifierAddenda.js";
+import { getClassifierAddendaPolicy, getClinicalFloorPolicy, policyProvenance } from "../../src/utils/inferencePolicy.js";
+import { activeClinicalFloor } from "../../src/utils/clinicalFloor.js";
+
 import { policyCacheDir, writePolicyCache } from "../../src/utils/policyCache.js";
 import { resolvePortalBaseUrl } from "../../src/utils/synaluxSearch.js";
 import { bytesOf, shaOf, syntheticArtifact } from "../fixtures/clinicalFloorSynthetic.js";
@@ -19,10 +20,10 @@ import { bytesOf, shaOf, syntheticArtifact } from "../fixtures/clinicalFloorSynt
 const FLOOR = bytesOf(syntheticArtifact()), FLOOR_SHA = shaOf(FLOOR);
 const ADDENDA = JSON.stringify({ schema: 1, evaluator: "classifier-addenda/1", addenda: { "synthetic-listed-model": "Synthetic addendum text." } });
 
-beforeEach(() => {
+beforeEach(async () => {
     rmSync(policyCacheDir(), { recursive: true, force: true });
-    _resetClinicalFloorForTest(); _resetClassifierAddendaForTest(); _resetSafetyPoliciesForTest();
-    _setClinicalFloorPinForTest(FLOOR_SHA); _setClassifierAddendaPinForTest(shaOf(ADDENDA));
+    resetClinicalFloor(); resetClassifierAddenda(); await resetSafetyLoaders();
+    setClinicalFloorPin(FLOOR_SHA); setClassifierAddendaPin(shaOf(ADDENDA));
     state.jwt.mockReset();
 });
 

@@ -78,21 +78,21 @@ export function writePolicyCache(sha: string, bytes: Buffer): boolean {
     }
 }
 
-/** One pinned policy: its compiled form, where it came from, and the provenance reported for it. */
+/** One pinned policy: its compiled form, where it came from, and the provenance reported for it. Nothing here can unload or re-pin
+ *  a slot: the test hooks live under a symbol and are reached only through tests/fixtures/policyTestHooks.ts. */
 export interface PolicySlot<T> {
     /** The pin this slot accepts. */
     pinSha(): string;
     /** The compiled policy: held in memory, else read from the verified disk cache; null (absent) otherwise. Synchronous. */
     current(): T | null;
-    /** {sha, source, loaded} for a result or a report. Does not read the disk. */
+    /** {sha, source, loaded} for a result or a report: the slot's real state (a policy cached on disk is reported as disk even before the first read). */
     provenance(): PolicyProvenance;
     /** Keeps a policy a verified load produced. */
     register(value: T, source: Exclude<PolicySource, "absent">): void;
-    /** Tests only: forget what is held and what was tried. */
-    _reset(): void;
-    /** Tests only: accept this sha instead of the release pin (a synthetic artifact). */
-    _setPin(sha: string | null): void;
 }
+/** The key the test hooks of a slot are stored under. */
+export const POLICY_SLOT_TEST_HOOKS = Symbol.for("prism.policy-slot.test-hooks");
+export interface PolicySlotTestHooks { reset(): void; setPin(sha: string | null): void }
 
 /** `parse` receives the artifact's exact bytes (decoded as UTF-8) and the sha they were verified to have; null for anything but the expected artifact. */
 export function createPolicySlot<T>(releasePin: string, parse: (bytes: string, sha: string) => T | null): PolicySlot<T> {
@@ -108,18 +108,26 @@ export function createPolicySlot<T>(releasePin: string, parse: (bytes: string, s
         if (!Buffer.from(text, "utf8").equals(raw)) return null;
         return parse(text, pin);
     };
-    return {
-        pinSha: () => pin,
-        current() {
-            if (held) return held.value;
-            if (Date.now() - lastDiskTry < DISK_RETRY_MS && lastDiskTry !== 0) return null;
-            const value = fromDisk();
-            if (value) held = { value, source: "disk" };
-            return value;
-        },
-        provenance: () => held ? { sha: pin, source: held.source, loaded: true } : { sha: pin, source: "absent", loaded: false },
-        register(value, source) { held = { value, source }; },
-        _reset() { held = null; lastDiskTry = 0; pin = releasePin; },
-        _setPin(sha) { pin = sha ?? releasePin; held = null; lastDiskTry = 0; },
+    const current = (): T | null => {
+        if (held) return held.value;
+        if (Date.now() - lastDiskTry < DISK_RETRY_MS && lastDiskTry !== 0) return null;
+        const value = fromDisk();
+        if (value) held = { value, source: "disk" };
+        return value;
     };
+    const slot: PolicySlot<T> = {
+        pinSha: () => pin,
+        current,
+        provenance() {
+            current();
+            return held ? { sha: pin, source: held.source, loaded: true } : { sha: pin, source: "absent", loaded: false };
+        },
+        register(value, source) { held = { value, source }; },
+    };
+    const hooks: PolicySlotTestHooks = {
+        reset() { held = null; lastDiskTry = 0; pin = releasePin; },
+        setPin(sha) { pin = sha ?? releasePin; held = null; lastDiskTry = 0; },
+    };
+    Object.defineProperty(slot, POLICY_SLOT_TEST_HOOKS, { value: hooks, enumerable: false });
+    return slot;
 }

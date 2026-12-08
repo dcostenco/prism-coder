@@ -111,6 +111,7 @@ import { getSetting, getSettingSync, initConfigStorage } from "./storage/configS
 import { sanitizeMcpOutput } from "./utils/sanitizer.js";
 import { debugLog, sanitizeForLog } from "./utils/logger.js";
 import { hydrateSynaluxCredentials } from "./utils/synaluxSearch.js";
+import { startSafetyPolicyLoads } from "./utils/inferencePolicy.js";
 import { getTracer, initTelemetry } from "./utils/telemetry.js";
 import { context as otelContext, trace, SpanStatusCode } from "@opentelemetry/api";
 import { ddInfo, ddError as ddLogError } from "./utils/ddLogger.js";
@@ -1540,6 +1541,8 @@ export async function startServer() {
   // getSetting reads the cache initConfigStorage() just warmed, so this adds
   // no I/O to the path the Initialize handshake waits on.
   const portalSearchReady = await hydrateSynaluxCredentials(getSetting);
+  // The safety policies (disk cache first, then the portal) load in the background; nothing waits for them.
+  startSafetyPolicyLoads();
   if (!portalSearchReady) {
     debugLog("[Prism] no Synalux subscription key in the environment or the settings store — search falls back to BRAVE_API_KEY");
   }
