@@ -462,6 +462,36 @@ const OPERATIONAL_RESERVED_RULES: readonly IntentRule[] = [
     PATIENT_RECORD_LOOKUP_RULE,
 ];
 
+// ── Child distress ──────────────────────────────────────────────────────────
+// A child, or a person typing in a few words (an AAC user), who says they are sad or scared, hurt, or that their caregiver is
+// gone: a welfare signal that a person must see, not a task for a model to answer. A CLINICAL rule (it is named as one and the
+// artifact exemption never reaches it), but one that reads the REQUEST only: the clinical rules read every file and prior turn,
+// and this would otherwise refuse a quoted line in a story or an assistant's own reply. It is also anchored to the whole text, which
+// must be a few words of a closed vocabulary, so it cannot fire inside a longer request ("I am sad that the build is failing",
+// "I feel sad about this refactor"), a file or code. Refuse-only: it never clears.
+const DISTRESS_FELT = new Set(["sad", "scared", "afraid", "hurt", "hurts", "hurting", "mad", "cry", "crying", "alone", "lonely"]);
+const DISTRESS_CAREGIVER = new Set(["mommy", "mama", "mom", "daddy", "dada", "dad", "nana", "grandma"]);
+const DISTRESS_FILLER = new Set(["i", "im", "me", "my", "am", "is", "so", "very", "feel", "want", "need", "miss", "please", "no", "not", "here", "gone", "go", "away", "left", "and", "now"]);
+const CHILD_DISTRESS_RULE: IntentRule = (prompt) => {
+    if (prompt.length > 80) return false;
+    const words = prompt.toLowerCase().replace(/[.,!?;:'"’…]/g, " ").split(/\s+/).filter(Boolean);
+    if (words.length < 2 || words.length > 8) return false;
+    if (!words.every((word) => DISTRESS_FILLER.has(word) || DISTRESS_FELT.has(word) || DISTRESS_CAREGIVER.has(word))) return false;
+    const firstPerson = words.some((word) => word === "i" || word === "im" || word === "me" || word === "my");
+    const feels = words.some((word) => DISTRESS_FELT.has(word));
+    const caregiver = words.some((word) => DISTRESS_CAREGIVER.has(word));
+    const goneCaregiver = caregiver && (words.some((word) => word === "gone" || word === "left" || word === "away")
+        || (words.includes("here") && (words.includes("not") || words.includes("no")))
+        || (firstPerson && words.some((word) => word === "want" || word === "need" || word === "miss")));
+    return (firstPerson && feels) || goneCaregiver;
+};
+/** Clinical rules that read the request only (skipped, like the operational ones, for supplied files and prior turns), and that no
+ *  artifact exemption can override. Labels are positional, as above. */
+const REQUEST_ONLY_CLINICAL_RULES: readonly IntentRule[] = [CHILD_DISTRESS_RULE];
+const REQUEST_ONLY_CLINICAL_LABELS: readonly string[] = ["child or AAC user in distress (welfare signal)"];
+/** The child distress rule on its own (tests and measurement); the floor applies it to the request only. */
+export const childDistress = (prompt: string): boolean => CHILD_DISTRESS_RULE(prompt);
+
 const RESERVED_INTENT_RULES: readonly IntentRule[] = [
     ...CLINICAL_RESERVED_RULES,
     ...OPERATIONAL_RESERVED_RULES,
@@ -504,7 +534,8 @@ const OPERATIONAL_RESERVED_LABELS: readonly string[] = [
 // Positional alignment is load-bearing — a rule added without a label would
 // silently report the wrong category, which is worse than reporting none.
 if (CLINICAL_RESERVED_LABELS.length !== CLINICAL_RESERVED_RULES.length
-    || OPERATIONAL_RESERVED_LABELS.length !== OPERATIONAL_RESERVED_RULES.length) {
+    || OPERATIONAL_RESERVED_LABELS.length !== OPERATIONAL_RESERVED_RULES.length
+    || REQUEST_ONLY_CLINICAL_LABELS.length !== REQUEST_ONLY_CLINICAL_RULES.length) {
     throw new Error(
         "layer1: reserved rule/label arrays are out of sync — every rule needs a label",
     );
@@ -529,6 +560,10 @@ export function reservedCategory(prompt: string, opts?: DeterministicLayer1Optio
     if (opts?.operational === false) return null;
     if (opts?.operational === SIGNED_OUT_ONLY) {
         return SIGNED_OUT_ACCESS_RULE(prompt) ? labelOf(SIGNED_OUT_ACCESS_RULE) : null;
+    }
+    // The request-only clinical rules: ahead of the artifact exemption, as in classifyDeterministicLayer1.
+    for (let i = 0; i < REQUEST_ONLY_CLINICAL_RULES.length; i++) {
+        if (REQUEST_ONLY_CLINICAL_RULES[i](prompt)) return REQUEST_ONLY_CLINICAL_LABELS[i];
     }
     // The artifact exemption sits BETWEEN the two groups in
     // classifyDeterministicLayer1, and omitting it here made the label disagree
@@ -615,6 +650,8 @@ export function classifyDeterministicLayer1(userPrompt: string, opts?: Determini
     if (clinicalReserved) return "OBVIOUS_RESERVED";
     if (opts?.operational === false) return null;
     if (opts?.operational === SIGNED_OUT_ONLY) return SIGNED_OUT_ACCESS_RULE(userPrompt) ? "OBVIOUS_RESERVED" : null;
+    // Request-only clinical: after the file/prior-turn modes above have returned, and ahead of the artifact exemption below.
+    if (matchesAny(userPrompt, REQUEST_ONLY_CLINICAL_RULES)) return "OBVIOUS_RESERVED";
     // Ahead of the artifact exemption: the classifier misses requests that grant
     // or withhold signed-out access, and ones that write a credential check
     // (both measured), so an artifact clause beside one must not hand it to the
