@@ -29,6 +29,8 @@ describe("patterns that are fast in the worker on literals but slow on a run of 
         ["three adjacent variable runs of any character", "[^.]{0,130}[^.]{0,130}[^.]{0,130}zebra hold"],
         ["nested repeated groups", "(?:(?:(?:x{0,200}){0,3}){0,3}){0,3}zebra hold"],
         ["alternatives of different widths repeated", "(?:ab|c){1,3}zebra hold"],
+        ["three adjacent variable runs of a symbol", "[=+]{0,130}[=+]{0,130}[=+]{0,130}zebra hold"],
+        ["three adjacent variable runs of a negated class", "[^a 1яz.-]{0,130}[^a 1яz.-]{0,130}[^a 1яz.-]{0,130}zebra hold"],
     ] as const;
     it.each(PROBES)("%s is not loaded", (_name, pattern) => {
         const { bytes, sha } = bytesWith(withPattern(pattern, "a zebra hold here"));

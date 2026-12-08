@@ -1,6 +1,6 @@
 import { OmlxError, withInferenceResourceLease, withOllamaResourceLease } from "./omlxProvider.js";
 import { recordPolicyDecision } from "./policyDecisions.js";
-import { clinicalFloorAbsentFor, clinicalFloorRefusal, clinicalFloorCategory, type ReadContext } from "./clinicalFloor.js";
+import { settleClinicalFloor, clinicalFloorAbsentFor, clinicalFloorRefusal, clinicalFloorCategory, type ReadContext } from "./clinicalFloor.js";
 import { isCompleteOllamaChatResponse } from "./ollamaResponses.js";
 /**
  * Layer 1 semantic pre-classifier for prism_infer.
@@ -1061,6 +1061,7 @@ async function callLayer1Unleased(
     if (!userPrompt || !userPrompt.trim()) return "ERROR";
     // G1: clinical content with no clinical-floor policy loaded is not sent to a local model to read. Reserved is the verdict every caller (the
     // natural-query and oMLX boundaries, a history screen) already routes off the device; prism_infer answers it with its own reason first.
+    await settleClinicalFloor();   // a cached policy that is being read is waited for, never the network
     if (clinicalFloorAbsentFor(userPrompt)) return "OBVIOUS_RESERVED";
     recordPolicyDecision("classifier_read");
 

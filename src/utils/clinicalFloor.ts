@@ -169,8 +169,8 @@ export function clinicalFloorRefusal(text: string, read: ReadContext = REQUEST_R
 }
 
 /** The report-only groups that fire on a text (measurement only; they never refuse). */
-export function clinicalFloorReport(text: string): string[] {
-    return evaluateClinicalFloor(text).report.map(hit => hit.group);
+export function clinicalFloorReport(text: string, read: ReadContext = REQUEST_READ): string[] {
+    return evaluateClinicalFloor(text, activeClinicalFloor(), read).report.map(hit => hit.group);
 }
 
 /** The category a refusal by the artifact reports. */
@@ -191,7 +191,9 @@ export const activeClinicalFloor = (): ClinicalFloorPolicy | null => slot.curren
 export const clinicalFloorProvenance = (): PolicyProvenance => slot.provenance();
 export const clinicalFloorPinSha = (): string => slot.pinSha();
 /** Keeps a policy a verified load produced (the loader calls this). */
-export const registerClinicalFloor = (policy: ClinicalFloorPolicy, source: "disk" | "network", sha?: string): boolean => slot.register(policy, source, sha);
+export const registerClinicalFloor = (policy: ClinicalFloorPolicy, source: "disk" | "network", sha: string): boolean => slot.register(policy, source, sha);
+/** Resolves when a read of the disk cache that is in flight has finished: a caller about to decide on the policy waits for it (never for the network). */
+export const settleClinicalFloor = async (): Promise<void> => { await slot.currentAsync().catch(() => null); };
 
 // ── Accepting an artifact ───────────────────────────────────────────────────
 
@@ -293,6 +295,8 @@ const fill = (piece: string, joiner: string): string => {
     while (length < UNIT_CHARS) { out.splice(out.length, 0, piece); length += piece.length + joiner.length; }
     return out.join(joiner).slice(0, UNIT_CHARS);
 };
+/** Symbols ordinary text and markup repeat; every pattern is also run against a long run of each. */
+const SYMBOL_RUNS: readonly string[] = ["=", "*", "_", "/", "+", "#", ".", ",", "-", "(", ")", "|", "~", ">"];
 /** Strings built from a pattern's OWN literals (repeated, and one character short, so it almost matches) and from the vectors of its group. */
 function stringsFor(source: string, vectors: readonly string[]): string[] {
     const literals = [...source.replace(/\\[a-zA-Z]\{[^}]*\}|\\./gu, " ").matchAll(/[\p{L}\p{N}]{2,}/gu)].map(m => m[0].toLowerCase()).slice(0, 6);
@@ -300,8 +304,8 @@ function stringsFor(source: string, vectors: readonly string[]): string[] {
     // A 1,500-character run of EVERY distinct character the pattern is written with (and a digit run): the worst case of adjacent or repeated
     // variable-width pieces over the same character, which no literal-based string reaches.
     const written = source.replace(/\\[a-zA-Z]\{[^}]*\}|\\./gu, " ").toLowerCase();
-    const characters = [...new Set([...written].filter(c => /[\p{L}\p{N}]/u.test(c)))].slice(0, 40);
-    const runs = [...characters.map(c => c.repeat(UNIT_CHARS)), "1".repeat(UNIT_CHARS), "z".repeat(UNIT_CHARS)];
+    const characters = [...new Set([...written].filter(c => !/\s/u.test(c)))].slice(0, 40);
+    const runs = [...characters, ...SYMBOL_RUNS, "1", "z"].map(c => c.repeat(UNIT_CHARS));
     const fromVectors = vectors.slice(0, 4).flatMap(v => [fill(v, " "), `${"x".repeat(700)}${v}${"x".repeat(700)}`.slice(0, UNIT_CHARS)]);
     return [...WORST_CASES, ...runs, ...own, ...fromVectors];
 }
@@ -315,8 +319,15 @@ export function parseClinicalFloorPolicy(bytes: string, expectSha256: string = C
 
 /** The same acceptance without blocking the caller's thread during the timing (the background load uses this one). */
 export async function parseClinicalFloorPolicyAsync(bytes: string, expectSha256: string = CLINICAL_FLOOR_POLICY_SHA256, nested: NestedGuard = strictNestedGuard): Promise<ClinicalFloorPolicy | null> {
+    return (await parseClinicalFloorPolicyDetailed(bytes, expectSha256, nested)).policy;
+}
+
+/** As above, saying WHY an artifact was not accepted: `transient` is true when only the timing failed (a slow or busy machine says nothing about the
+ *  artifact), false when the artifact itself is not acceptable. */
+export async function parseClinicalFloorPolicyDetailed(bytes: string, expectSha256: string = CLINICAL_FLOOR_POLICY_SHA256, nested: NestedGuard = strictNestedGuard): Promise<{ policy: ClinicalFloorPolicy | null; transient: boolean }> {
     const prepared = prepareClinicalFloor(bytes, expectSha256, nested);
-    return prepared && await patternsAreFastAsync(prepared.jobs) ? Object.freeze(prepared.policy) : null;
+    if (!prepared) return { policy: null, transient: false };
+    return await patternsAreFastAsync(prepared.jobs) ? { policy: Object.freeze(prepared.policy), transient: false } : { policy: null, transient: true };
 }
 
 /** Everything but the timing: the schema, the guards, the vectors, the coverage. Returns the compiled policy and the timing jobs, or null. */

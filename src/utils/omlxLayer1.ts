@@ -1,12 +1,12 @@
 /** Adapt classifier requests to the owned local oMLX provider. */
-import { activeClassifierAddenda, classifierAddendumFor, type ClassifierAddenda } from "./classifierAddenda.js";
+import { activeClassifierAddenda, classifierAddendumFor, settleClassifierAddenda, type ClassifierAddenda } from "./classifierAddenda.js";
 import { OMLX_ADMISSION_WINDOW_MS, OMLX_UNLOAD_WINDOW_MS, OmlxError, guardedOmlxGenerate, omlxGenerationStarted, unloadAfterUse, withInferenceResourceLease, withOllamaResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "./omlxProvider.js";
 import { validateOmlxMessages, type OmlxImageMessage } from "./omlxImages.js";
 import { callLayer1, classifyArtifactFloor, classifyDeterministicLayer1, LAYER1_PROMPT, parseLayer1, type Layer1Verdict } from "./layer1.js";
 import { classifyOmlxClassifierFailure, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxResidency } from "./omlxClassifierReasons.js";
 import { hasOmlxClassifierPolicyAuthority, readOmlxClassifierPolicy } from "./omlxClassifierPolicy.js";
 import { checkInputSafety } from "./safetyGate.js";
-import { clinicalFloorAbsentFor } from "./clinicalFloor.js";
+import { clinicalFloorAbsentFor, settleClinicalFloor } from "./clinicalFloor.js";
 import { recordPolicyDecision } from "./policyDecisions.js";
 import { resolveOmlxClassifierModel } from "./omlxClassifierSetting.js";
 import { LOCAL_CODING_TUNING_DEFAULTS } from "./localCodingTuning.js";
@@ -152,6 +152,7 @@ export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime,
     // These input intercepts remain mandatory even when a trusted policy replaces heuristics.
     if (checkInputSafety(prompt)) return "OBVIOUS_RESERVED";
     // G1: clinical content with no clinical-floor policy loaded is not read by a local model.
+    await settleClinicalFloor();
     if (clinicalFloorAbsentFor(prompt)) return "OBVIOUS_RESERVED";
     let options: ReturnType<typeof omlxLayer1Options>, model: string, tuning: Awaited<ReturnType<typeof readLocalCodingTuning>>["tuning"];
     // An unset or invalid classifier refuses here, before any detection or generation.
@@ -252,6 +253,7 @@ export function omlxLayer1Fetch(generate: (request: OmlxRequest) => Promise<Loca
         const temperature = body.options?.temperature;
         let prepared: ClassifierEnvelope;
         // The classifier model id is the one Prism set on the call (the lookup key), never anything the request says.
+        if (addenda === undefined) await settleClassifierAddenda();   // a cached table being read is waited for
         try { prepared = classifierMessages(messages, (recordPolicyDecision("classifier_read"), classifierAddendumFor((body as { model?: unknown }).model, addenda ?? activeClassifierAddenda()))); }
         catch {
             if (reasons) return fail("omlx_classifier_policy_invalid", "omlx_classifier_policy_invalid");

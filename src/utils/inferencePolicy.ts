@@ -20,9 +20,9 @@ import { getSynaluxJwt, invalidateSynaluxJwt } from "./synaluxJwt.js";
 import { resolvePortalBaseUrl } from "./synaluxSearch.js";
 import type { ClassifierInputPolicy, SecondReadExclusionPolicy } from "./layer1.js";
 import { hasNestedRepetition } from "./patternGuard.js";
-import { parseClinicalFloorPolicyAsync, registerClinicalFloor, clinicalFloorProvenance, clinicalFloorSlot } from "./clinicalFloor.js";
-import { parseClassifierAddendaPolicy, registerClassifierAddenda, classifierAddendaProvenance, classifierAddendaSlot } from "./classifierAddenda.js";
-import { attachPolicyTestHooks, readUnservedMarker, writePolicyCache, writeUnservedMarker, type PolicyProvenance, type PolicySlot } from "./policyCache.js";
+import { parseClinicalFloorPolicyDetailed, registerClinicalFloor, settleClinicalFloor, clinicalFloorProvenance, clinicalFloorSlot } from "./clinicalFloor.js";
+import { parseClassifierAddendaPolicy, registerClassifierAddenda, settleClassifierAddenda, classifierAddendaProvenance, classifierAddendaSlot } from "./classifierAddenda.js";
+import { attachPolicyTestHooks, clearUnservedMarker, readUnservedMarker, writePolicyCache, writeUnservedMarker, type PolicyProvenance, type PolicySlot } from "./policyCache.js";
 export { hasNestedRepetition };
 import { arithmeticExpressions, type AnswerCheckPolicy } from "./answerGrounding.js";
 
@@ -286,7 +286,7 @@ function accountKey(): string {
  *  at most once at a time, written to disk once verified, and never dropped by a sign-in or sign-out. Without the artifact it is
  *  absent. Always the slot's own pin (no caller can name another hash). Never throws. A portal answer of 403/404 is remembered on disk for
  *  the account, so restarting does not ask again within the hour. The returned function carries its backoff reset. */
-function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string) => T | null | Promise<T | null>, register: (value: T, source: "network", sha: string) => boolean) {
+function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string) => { value: T | null; transient?: boolean } | Promise<{ value: T | null; transient?: boolean }>, register: (value: T, source: "network", sha: string) => boolean) {
     let inflight: Promise<T | null> | null = null;
     let retryAt = 0;
     let generation = 0;
@@ -302,7 +302,8 @@ function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string
         if (!markerChecked) {
             markerChecked = true;
             const until = readUnservedMarker(sha, accountKey());
-            if (until !== null && until > retryAt) retryAt = until;
+            // never longer than one backoff from now: a clock that was wrong when the marker was written must not silence the loader for good
+            if (until !== null && Math.min(until, Date.now() + SAFETY_UNSERVED_BACKOFF_MS) > retryAt) retryAt = Math.min(until, Date.now() + SAFETY_UNSERVED_BACKOFF_MS);
         }
         if (Date.now() < retryAt) return null;
         const started = generation;
@@ -320,17 +321,20 @@ function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string
                 return null;
             }
             const text = raw.toString("utf8");
-            const value = Buffer.from(text, "utf8").equals(raw) ? await parse(text, sha) : null;   // canonical bytes only
-            if (value && register(value, "network", sha)) { writePolicyCache(sha, raw); return value; }
-            backOff(SAFETY_UNSERVED_BACKOFF_MS);   // served, but not an artifact this client accepts: the same answer next time
+            const parsed = Buffer.from(text, "utf8").equals(raw) ? await parse(text, sha) : { value: null };   // canonical bytes only
+            if (parsed.value && register(parsed.value, "network", sha)) { writePolicyCache(sha, raw); return parsed.value; }
+            // Served but not accepted: if only the timing failed that says nothing about the artifact (a short wait, nothing remembered on disk);
+            // otherwise the same answer comes next time.
+            backOff(parsed.transient ? SAFETY_TRANSIENT_BACKOFF_MS : SAFETY_UNSERVED_BACKOFF_MS);
             return null;
         })().catch(() => { backOff(SAFETY_TRANSIENT_BACKOFF_MS); return null; })
             .finally(() => { if (inflight === promise) inflight = null; });
         inflight = promise;
         return promise;
     };
-    const forgetBackoff = () => { generation++; retryAt = 0; markerChecked = false; };
-    attachPolicyTestHooks(get, { reset() { inflight = null; forgetBackoff(); } });
+    // A sign-in or sign-out forgets the wait, in memory and on disk. (A process start has no memory of it and finds the marker on disk.)
+    const forgetBackoff = () => { generation++; retryAt = 0; markerChecked = false; clearUnservedMarker(slot.pinSha()); };
+    attachPolicyTestHooks(get, { reset() { inflight = null; generation++; retryAt = 0; markerChecked = false; } });
     return Object.assign(get, { forgetBackoff });
 }
 
@@ -344,8 +348,8 @@ export const getAnswerCheckPolicy = (o: LoadOptions = {}) => answerCheck.get(o);
 /** The pinned classifier-input policy, or null. */
 export const getClassifierInputPolicy = (o: LoadOptions = {}) => classifierInput.get(o);
 
-const clinicalFloorLoad = safetyPinned(clinicalFloorSlot(), (b, h) => parseClinicalFloorPolicyAsync(b, h), registerClinicalFloor);
-const classifierAddendaLoad = safetyPinned(classifierAddendaSlot(), (b, h) => parseClassifierAddendaPolicy(b, h), registerClassifierAddenda);
+const clinicalFloorLoad = safetyPinned(clinicalFloorSlot(), async (b, h) => { const r = await parseClinicalFloorPolicyDetailed(b, h); return { value: r.policy, transient: r.transient }; }, registerClinicalFloor);
+const classifierAddendaLoad = safetyPinned(classifierAddendaSlot(), (b, h) => ({ value: parseClassifierAddendaPolicy(b, h) }), registerClassifierAddenda);
 /** The pinned clinical-floor policy (disk cache first, then the portal), or null: absent. */
 export const getClinicalFloorPolicy: (o?: LoadOptions) => ReturnType<typeof clinicalFloorLoad> = clinicalFloorLoad;
 /** The pinned classifier-addenda table (disk cache first, then the portal), or null: absent. */
@@ -408,4 +412,10 @@ export async function awaitSafetyPolicies(o: LoadOptions = {}): Promise<SafetyPo
     await Promise.all([clinicalFloorLoad(o).catch(() => null), classifierAddendaLoad(o).catch(() => null)]);
     const state = policyProvenance();
     return { clinical_floor: state.clinical_floor, classifier_addenda: state.classifier_addenda, both_loaded: state.clinical_floor.loaded && state.classifier_addenda.loaded };
+}
+
+/** Waits for a read of the on-disk cache that is already in flight (never for the network): a caller about to decide on the safety policies, as a
+ *  one-shot process does on its first request, must not see "absent" for a policy that is cached and valid. Bounded by the acceptance timeout. */
+export async function settleSafetyPolicyDiskReads(): Promise<void> {
+    await Promise.all([settleClinicalFloor(), settleClassifierAddenda()]);
 }

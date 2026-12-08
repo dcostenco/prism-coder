@@ -15,7 +15,7 @@ import {
     SAFETY_TRANSIENT_BACKOFF_MS, SAFETY_UNSERVED_BACKOFF_MS, awaitSafetyPolicies, clearInferencePolicies, getClinicalFloorPolicy,
     getSecondReadPolicy, startSafetyPolicyLoads,
 } from "../../src/utils/inferencePolicy.js";
-import { policyCacheDir } from "../../src/utils/policyCache.js";
+import { policyCacheDir, writeUnservedMarker } from "../../src/utils/policyCache.js";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { resetClassifierAddenda, resetClinicalFloor, resetSafetyLoaders, setClinicalFloorPin } from "../fixtures/policyTestHooks.js";
@@ -78,11 +78,7 @@ describe("an unserved pin", () => {
         vi.setSystemTime(10_000_000 + SAFETY_UNSERVED_BACKOFF_MS - 1_000);
         await awaitSafetyPolicies();
         expect(p.hits).toHaveLength(2);
-        clearInferencePolicies();   // sign-in or sign-out, SAME account: the remembered answer still applies
-        await awaitSafetyPolicies();
-        expect(p.hits).toHaveLength(2);
-        vi.stubEnv("PRISM_SYNALUX_API_KEY", "another-account-key");   // a different account may be served what this one was not
-        clearInferencePolicies();
+        clearInferencePolicies();   // a sign-in (the same account again, or another) forgets the wait, on disk too
         await awaitSafetyPolicies();
         expect(p.hits).toHaveLength(4);
         vi.setSystemTime(10_000_000 + 2 * HOUR);
@@ -163,6 +159,37 @@ describe("an unserved pin across restarts and account changes", () => {
         await awaitSafetyPolicies();
         expect(fresh.hits).toHaveLength(2);     // the stale 404 did not back the new account off
     });
+});
+
+describe("the on-disk unserved marker", () => {
+    const account = () => createHash("sha256").update(`${PORTAL}\0${process.env.PRISM_SYNALUX_API_KEY ?? ""}`).digest("hex");
+    it("is read no further than one backoff from now: a marker written under a wrong clock does not silence the loader for good", async () => {
+        writeUnservedMarker(CLINICAL_FLOOR_POLICY_SHA256, account(), 10_000_000 + 40 * HOUR);
+        const p = portal();
+        vi.stubGlobal("fetch", p.fetchImpl);
+        await awaitSafetyPolicies();
+        expect(p.hits).toEqual([CLASSIFIER_ADDENDA_POLICY_SHA256]);   // still held for the floor, within the hour
+        vi.setSystemTime(10_000_000 + SAFETY_UNSERVED_BACKOFF_MS + 1_000);
+        await awaitSafetyPolicies();
+        expect(p.hits.filter(sha => sha === CLINICAL_FLOOR_POLICY_SHA256)).toHaveLength(1);   // asked after one backoff from the read, not after 40 hours
+    });
+    it("a timing failure on a first fetch is transient: a short wait and nothing remembered on disk", async () => {
+        const { bytes, sha } = (() => {
+            const a = syntheticArtifact();
+            a.clinical_floor.incident.patterns.splice(0, 0, "q{0,130}q{0,130}q{0,130}zebra hold");
+            a.clinical_floor.self_test.must_hold.splice(0, 0, { group: "incident", lang: "en", text: "a zebra hold here" });
+            const b = bytesOf(a); return { bytes: b, sha: shaOf(b) };
+        })();
+        setClinicalFloorPin(sha);
+        const p = portal({ safety: new Map([[sha, bytes]]) });
+        vi.stubGlobal("fetch", p.fetchImpl);
+        await awaitSafetyPolicies();               // the worker is killed at its hard timeout
+        expect(p.hits.filter(h => h === sha)).toHaveLength(1);
+        expect(() => statSync(join(policyCacheDir(), `${sha}.unserved.json`))).toThrow();   // not "unserved": the artifact was never judged
+        vi.setSystemTime(10_000_000 + SAFETY_TRANSIENT_BACKOFF_MS + 1_000);
+        await awaitSafetyPolicies();
+        expect(p.hits.filter(h => h === sha)).toHaveLength(2);
+    }, 30_000);
 });
 
 describe("the loader takes no hash from a caller", () => {

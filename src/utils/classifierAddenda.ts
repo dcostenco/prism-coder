@@ -59,7 +59,9 @@ const EMPTY: ClassifierAddenda = Object.freeze(Object.create(null) as Record<str
 export const activeClassifierAddenda = (): ClassifierAddenda => slot.current() ?? EMPTY;
 export const classifierAddendaProvenance = (): PolicyProvenance => slot.provenance();
 export const classifierAddendaPinSha = (): string => slot.pinSha();
-export const registerClassifierAddenda = (table: ClassifierAddenda, source: "disk" | "network", sha?: string): boolean => slot.register(table, source, sha);
+export const registerClassifierAddenda = (table: ClassifierAddenda, source: "disk" | "network", sha: string): boolean => slot.register(table, source, sha);
+/** Resolves when a read of the disk cache that is in flight has finished. */
+export const settleClassifierAddenda = async (): Promise<void> => { await slot.currentAsync().catch(() => null); };
 /** The addendum for exactly this classifier model id, or undefined. The id is the one Prism chose for the read, never text from the request. */
 export function classifierAddendumFor(model: unknown, table: ClassifierAddenda = activeClassifierAddenda()): string | undefined {
     return typeof model === "string" && Object.hasOwn(table, model) ? table[model] : undefined;

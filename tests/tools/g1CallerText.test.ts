@@ -12,7 +12,7 @@ vi.mock("../../src/storage/index.js", async importOriginal => ({ ...await import
 vi.mock("../../src/utils/ddLogger.js", () => ({ ddLog: vi.fn() }));
 vi.mock("../../src/utils/inferenceMetrics.js", async importOriginal => ({ ...await importOriginal<any>(), recordInference: vi.fn(), formatInferenceMetrics: () => "" }));
 
-import { _resetLayer1HistoryCacheForTest, prismInferHandler, runInfer, runWithCallerSystem, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";
+import { _resetLayer1HistoryCacheForTest, prismInferHandler, runInfer, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { callLayer1 } from "../../src/utils/layer1.js";
 import { FREE_ENTITLEMENTS } from "../../src/utils/entitlements.js";
 import { unloadFloor } from "../fixtures/clinicalFloorSynthetic.js";
@@ -73,9 +73,21 @@ describe("G1 and the project memory Prism attaches", () => {
         expect((await runInfer(ask({ system: "You assist with the patient's medication list." }), r.deps)).backend).toBe("host_handoff_required");
         expect((await runInfer(ask({ system: "You are a careful reviewer." }), rig().deps)).backend).not.toBe("host_handoff_required");
     });
-    it("runWithCallerSystem models the same split directly: attached text in `system`, the caller's own recorded apart", async () => {
+    it("the context models the same split directly: attached text in `system`, the caller's own recorded apart", async () => {
         const attached = ask({ system: "Project memory: the patient's medication list was reviewed." });
-        expect((await runWithCallerSystem(undefined, () => runInfer(attached, rig().deps))).backend).not.toBe("host_handoff_required");
-        expect((await runWithCallerSystem("Mind the patient's medication list.", () => runInfer(attached, rig().deps))).backend).toBe("host_handoff_required");
+        expect((await runInfer(attached, rig().deps, { callerSystem: { system: undefined } })).backend).not.toBe("host_handoff_required");
+        expect((await runInfer(attached, rig().deps, { callerSystem: { system: "Mind the patient's medication list." } })).backend).toBe("host_handoff_required");
+    });
+    it("is bound to its own request: a nested request does not read the outer caller's system text, nor the outer one the nested", async () => {
+        // the outer request's caller system is memory-only (clinical text only in attached memory); a nested request made from inside it, with its
+        // own clinical system text and no recorded caller system, reads its OWN system, so it hands off; and the outer one still runs
+        const inner = ask({ system: "You assist with the patient's medication list." });
+        const outerDeps = rig();
+        let innerBackend = "";
+        const callLocal = vi.fn(async (..._a: unknown[]) => { innerBackend = (await runInfer(inner, rig().deps)).backend; return { ok: true as const, text: "A fine answer.", doneReason: "stop" }; });
+        const deps = { ...outerDeps.deps, callLocal } as unknown as InferDeps;
+        const outer = await runInfer(ask({ system: "Project memory: the patient's medication list was reviewed." }), deps, { callerSystem: { system: undefined } });
+        expect(outer.backend).not.toBe("host_handoff_required");
+        expect(innerBackend).toBe("host_handoff_required");
     });
 });

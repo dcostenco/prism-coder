@@ -105,7 +105,7 @@ describe("a policy slot", () => {
     });
     it("a registered network policy reports source network, and the test pin swaps the accepted hash", () => {
         const slot = createPolicySlot(SHA, parse);
-        slot.register({ text: "x" }, "network");
+        slot.register({ text: "x" }, "network", SHA);
         expect(slot.provenance()).toEqual({ sha: SHA, source: "network", loaded: true });
         const hooks = policySlotTestHooks(slot);
         hooks.setPin(sha("synthetic"));

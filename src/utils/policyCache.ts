@@ -99,6 +99,12 @@ export function writeUnservedMarker(sha: string, account: string, until: number)
     }
 }
 
+/** Forgets the marker for a hash (a sign-in or sign-out: the account may be served what the last answer said it was not). */
+export function clearUnservedMarker(sha: string): void {
+    if (!HEX64.test(sha)) return;
+    try { unlinkSync(join(policyCacheDir(), `${sha}.unserved.json`)); } catch { /* none */ }
+}
+
 /** When the marker for this account and hash says to ask again, or null (none, another account's, malformed). */
 export function readUnservedMarker(sha: string, account: string): number | null {
     if (!HEX64.test(sha)) return null;
@@ -128,12 +134,12 @@ export interface PolicySlot<T> {
     pinSha(): string;
     /** The compiled policy: held in memory, else read from the verified disk cache (synchronously); null (absent) otherwise, and while a background load is reading. */
     current(): T | null;
-    /** The same without blocking the thread on a slow acceptance check: the background load uses this. */
+    /** The same without blocking the thread on a slow acceptance check: the background load uses this. Resolves when any read in flight has finished. */
     currentAsync(): Promise<T | null>;
     /** {sha, source, loaded} for a result or a report: the sha is the one actually loaded, and a policy cached on disk is reported as disk even before the first read. */
     provenance(): PolicyProvenance;
     /** Keeps a policy a verified load produced. A policy whose sha is not the pin is refused. */
-    register(value: T, source: Exclude<PolicySource, "absent">, sha?: string): boolean;
+    register(value: T, source: Exclude<PolicySource, "absent">, sha: string): boolean;
 }
 export interface PolicySlotTestHooks { reset(): void; setPin?(sha: string | null): void }
 
@@ -170,7 +176,9 @@ export function createPolicySlot<T>(releasePin: string, parse: (bytes: string, s
     };
     const current = (): T | null => {
         if (held) return held.value;
-        if (reading || Date.now() < nextDiskTry) return null;
+        // A background read in flight is not a reason to answer "absent" to a caller that needs the answer now: a valid cached policy is read
+        // here, once, instead (callers that can wait settle the read first, see settle()).
+        if (Date.now() < nextDiskTry && !reading) return null;
         const text = cachedText();
         return text === null ? null : judged(parse(text, pin));
     };
@@ -194,7 +202,7 @@ export function createPolicySlot<T>(releasePin: string, parse: (bytes: string, s
             if (!held) current();
             return held ? { sha: held.sha, source: held.source, loaded: true } : { sha: pin, source: "absent", loaded: false };
         },
-        register(value, source, sha = pin) {
+        register(value, source, sha) {
             if (sha !== pin) return false;
             held = { value, source, sha };
             return true;

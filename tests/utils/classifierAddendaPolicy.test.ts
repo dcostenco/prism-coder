@@ -67,7 +67,7 @@ describe("the pinned table replaces the compiled one (default path of the adapte
     });
     it("a loaded pinned table adds its text for exactly that model id, and no other", async () => {
         const x = art(); setClassifierAddendaPin(x.sha);
-        registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk");
+        registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk", x.sha);
         const listed = await read("write a function that sorts an array", LISTED);
         expect(listed.requests[0].messages[0].content).toBe(`${STANDARD_SYSTEM}\n\n${TEXT}`);
         const other = await read("write a function that sorts an array", OTHER);
@@ -75,13 +75,13 @@ describe("the pinned table replaces the compiled one (default path of the adapte
     });
     it("a request cannot supply or alter it: the key is the model id Prism chose, never request text", () => {
         const x = art(); setClassifierAddendaPin(x.sha);
-        registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk");
+        registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk", x.sha);
         for (const key of [OTHER, LISTED.toUpperCase(), ` ${LISTED}`, "constructor", "__proto__", "toString"]) expect(classifierAddendumFor(key)).toBeUndefined();
         expect(classifierAddendumFor(LISTED)).toBe(TEXT);
     });
     it("an operator policy still gets no addendum", async () => {
         const x = art(); setClassifierAddendaPin(x.sha);
-        registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk");
+        registerClassifierAddenda(parseClassifierAddendaPolicy(x.bytes, x.sha)!, "disk", x.sha);
         policy.text = "Synthetic operator policy.\n";
         const { requests } = await read("write a function that sorts an array", LISTED);
         expect(JSON.stringify(requests[0].messages)).not.toContain(TEXT);

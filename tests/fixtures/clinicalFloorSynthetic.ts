@@ -88,7 +88,7 @@ export function loadSyntheticFloor(edit?: (a: SyntheticArtifact) => void): { byt
     resetClinicalFloor();
     setClinicalFloorPin(sha);
     const policy = parseClinicalFloorPolicy(bytes, sha);
-    if (policy) registerClinicalFloor(policy, "disk");
+    if (policy) registerClinicalFloor(policy, "disk", sha);
     return { bytes, sha, loaded: policy !== null };
 }
 export const unloadFloor = (): void => resetClinicalFloor();

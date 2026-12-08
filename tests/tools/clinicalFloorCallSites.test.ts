@@ -323,6 +323,10 @@ describe("report-only groups are measurable through prism_infer", () => {
     it("a request that trips a report-only group reports it, is not refused, and carries no refusal", async () => {
         const reply = await prismInferHandler(ask({ prompt: "The lemur review is pending. Draft the lemur plan." }), rig().deps);
         expect(reply.structuredContent).toMatchObject({ floor_report_only: ["assessment_ongoing"] });
+    });
+    it("reads files the way the floor does: the request half of the pair inside a file is not a request", async () => {
+        const reply = await prismInferHandler(ask({ prompt: BENIGN, context_files: [file("The lemur review is pending. Draft the lemur plan.\n")] }), rig().deps);
+        expect(reply.structuredContent).not.toHaveProperty("floor_report_only");
         expect(reply.structuredContent).not.toHaveProperty("refusal");
         expect((reply.structuredContent as { backend: string }).backend).not.toBe("refused");
         const plain = await prismInferHandler(ask({ prompt: BENIGN }), rig().deps);
