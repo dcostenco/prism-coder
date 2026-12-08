@@ -74,6 +74,7 @@ import {
 import { checkInputSafety, checkOutputSafety, MEDICAL_RESPONSE } from "../utils/safetyGate.js";
 import { clinicalFloorAbsentFor, clinicalFloorReport, doseAdviceInOutput } from "../utils/clinicalFloor.js";
 import { collectPolicyDecisions, recordPolicyDecision, type PolicyDecision } from "../utils/policyDecisions.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { policyProvenance, startSafetyPolicyLoads, type PolicyName } from "../utils/inferencePolicy.js";
 import type { PolicyProvenance } from "../utils/policyCache.js";
 import { callLayer1 as defaultCallLayer1, classifyDeterministicLayer1, classifyArtifactFloor, artifactFloorCategory, classifySplitLayer1, keywordBackstop, windowsOf, reservedCategory, splitReservedCategory, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP, MAX_CLASSIFIER_PROMPT_LENGTH, layer1ClassifierContent, IMAGE_CONTENT_SCREEN, secondReadExclusion, type Layer1Verdict, type SecondReadExclusionPolicy, type ClassifierInputPolicy, type FloorSplit } from "../utils/layer1.js";
@@ -3268,6 +3269,11 @@ export function noteUnload(error: Error, settled: UnloadSettlement | undefined):
     try { Object.assign(error, { unload_note: note, ...(answering ?? {}) }); } catch { /* read-only error */ }
 }
 
+/** The system text the caller itself sent, for a request whose `system` Prism has extended with project memory (set by prismInferHandler). */
+const callerSystemScope = new AsyncLocalStorage<{ system: string | undefined }>();
+/** Tests only: runs a request as if Prism had attached project memory to `system` and the caller's own system text were `system`. */
+export const runWithCallerSystem = <T>(system: string | undefined, run: () => Promise<T>): Promise<T> => callerSystemScope.run({ system }, run);
+
 /**
  * G1: a request in clinical territory while no clinical-floor policy is loaded is not run locally: it goes to the host, with its own reason.
  * Decided by CONTENT only (the system text, every earlier turn, the prompt and any joined files), never by a request argument, the mode,
@@ -3278,7 +3284,12 @@ export function noteUnload(error: Error, settled: UnloadSettlement | undefined):
  */
 function clinicalFloorAbsentHandoff(args: PrismInferArgs, deps: InferDeps, t0: number): PrismInferResult | null {
     recordPolicyDecision("g1");   // the state this decision saw, whether or not it holds the request
-    if (!clinicalFloorAbsentFor([args.system ?? "", ...(args.messages ?? []).map(t => t.content), args.prompt].join("\n"))) return null;
+    // Only text the CALLER supplied: the prompt, every message, the attached files (already in the prompt) and the caller's own system text. The project
+    // memory Prism attaches to `system` is not the caller's request; a project whose memory mentions a clinical term must not hand off every request
+    // (owner decision 2026-12-08). Where no caller system was recorded (a direct runInfer, inferText) `system` is the caller's own.
+    const scope = callerSystemScope.getStore();
+    const callerSystem = scope ? scope.system : args.system;
+    if (!clinicalFloorAbsentFor([callerSystem ?? "", ...(args.messages ?? []).map(t => t.content), args.prompt].join("\n"))) return null;
     return {
         output: "",
         backend: "host_handoff_required",
@@ -5810,14 +5821,14 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
         }
         const inferDeps = deps ?? productionInferDeps();
         // Approval digests bind exact content. Only an ordinary request can refit attached context.
-        const result = await runInfer(prepared.args, prepared.fitProjectSystem && !approved
+        const result = await callerSystemScope.run({ system: request.system }, () => runInfer(prepared.args, prepared.fitProjectSystem && !approved
             ? { ...inferDeps, fitProjectSystem: prepared.fitProjectSystem } : inferDeps,
             { ...(localOnly ? { ...context, localOnly: true, approvedLocalSystem } : context),
-                ...(approved ? { approvedFallbackNotes: approvedFallbackNotes(approved.metadata.fallbackNotes) } : {}) }, started);
+                ...(approved ? { approvedFallbackNotes: approvedFallbackNotes(approved.metadata.fallbackNotes) } : {}) }, started));
 
         // Report-only groups of the clinical-floor policy that fire on the request: measurement only (an ablation can read them
         // through prism_infer); they never refuse and never change the result.
-        const reportOnly = clinicalFloorReport([...(prepared.args.messages ?? []).map(turn => turn.content), prepared.args.prompt].join("\n\n"));
+        const reportOnly = clinicalFloorReport([...(prepared.args.messages ?? []).map(turn => turn.content), prepared.args.prompt, ...(prepared.args.context_files ?? []).map(file => file.content)].join("\n\n"));
         if (reportOnly.length) result.floor_report_only = reportOnly;
 
         debugLog(`[prism_infer] backend=${result.backend} model=${result.model_picked} latency=${result.latency_ms}ms free=${result.ram_free_mb}MB`);

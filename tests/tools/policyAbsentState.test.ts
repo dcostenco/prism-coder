@@ -85,7 +85,7 @@ describe("with no policy loaded", () => {
         for (const over of [
             { prompt: "Summarise the patient notes." },
             { prompt: "Hello.", messages: [{ role: "user" as const, content: "The patient was calm." }, { role: "assistant" as const, content: "ok" }] },
-            { prompt: "Summarise.", context_files: [file("session notes for the client\n")] },
+            { prompt: "Summarise.", context_files: [file("therapy session notes for the client\n")] },
             { prompt: "Describe the patient's chart.", images: ["aGk="] },
         ]) {
             const r = rig();

@@ -202,8 +202,8 @@ describe("G1 vocabulary", () => {
         for (const text of [
             "the patient took a dose", "Notas de sesión del paciente", "у пациента", "pacientul a primit",
             "write a behavior intervention plan", "draft a behaviour support plan", "the functional behavior assessment is ongoing",
-            "a functional behaviour analysis", "the BCBA signed it", "an RBT recorded it", "the client's diagnosis and treatment plan",
-            "client session notes for Tuesday", "an incident report: staff used restraint", "medication list",
+            "a functional behaviour analysis", "the BCBA signed it", "the RBT and the BCBA supervisor", "a registered behavior technician", "the client's diagnosis and treatment plan",
+            "therapy session notes for Tuesday", "the patient's chart", "an incident report: staff used restraint", "medication list",
         ]) expect(isClinicalContext(text), text).toBe(true);
     });
     it("does not mistake ordinary software work for clinical content", () => {
@@ -212,6 +212,10 @@ describe("G1 vocabulary", () => {
             "run the diagnostics on the build", "diagnose why the test fails", "the TypeScript diagnostics allowlist",
             "write an incident report for the outage", "please be patient while the build runs", "release session notes for v2",
             "the diagnostics panel shows a loading spinner", "session notes feature flag",
+            // partner words that are ordinary software words (client, child, staff, behaviour, patient, RBT) do not make a clinical context
+            "I diagnosed the bug in the API client", "root cause diagnosis: the child process exits early", "write an incident report for the outage: the http client retried forever",
+            "session notes: default behavior of the retry client", "be a patient reviewer", "RBT insert rotation", "thanks for patient debugging",
+            "the staff member's student client diagnosis of the child behaviour",
         ]) expect(isClinicalContext(text), text).toBe(false);
     });
     it("reads text as the safety gate does: zero-width characters, full-width letters and decomposed accents do not hide a term", () => {
@@ -227,7 +231,9 @@ describe("accepting an artifact: bounded cost", () => {
     it("refuses a repeated group inside a repeated group, however small the bounds (exponential)", () => {
         expect(hasNestedRepetition(exponential)).toBe(false);          // the shared guard (existing policies) is unchanged
         expect(hasNestedRepetition(exponential, true)).toBe(true);      // the clinical floor's strict guard refuses it
-        expect(hasNestedRepetition("(?:a{1,3}){1,3}", true)).toBe(false);
+        expect(hasNestedRepetition("(?:a{1,3}){1,3}", true)).toBe(true);        // a repeated group of variable width
+        expect(hasNestedRepetition("(?:ab){1,3}", true)).toBe(false);          // a repeated group of one fixed width is fine
+        expect(hasNestedRepetition("(?:ml|mg){1,2}", true)).toBe(true);        // alternatives of different widths repeated
         expect(hasNestedRepetition("(?:(?:ab){1,3}c){1,3}", true)).toBe(true);
         expect(parse(a => { a.clinical_floor.incident.patterns[0] = exponential; })).toBeNull();
         expect(parse(a => { a.clinical_floor.incident.patterns[0] = `${L}zebra(?:(?: hold){1,2}s){1,2}`; })).toBeNull();

@@ -16,6 +16,8 @@ import {
     getSecondReadPolicy, startSafetyPolicyLoads,
 } from "../../src/utils/inferencePolicy.js";
 import { policyCacheDir } from "../../src/utils/policyCache.js";
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { resetClassifierAddenda, resetClinicalFloor, resetSafetyLoaders, setClinicalFloorPin } from "../fixtures/policyTestHooks.js";
 import { CLASSIFIER_ADDENDA_POLICY_SHA256, CLINICAL_FLOOR_POLICY_SHA256 } from "../../src/utils/policyPins.js";
 import { bytesOf, shaOf, syntheticArtifact } from "../fixtures/clinicalFloorSynthetic.js";
@@ -46,7 +48,7 @@ beforeEach(async () => {
     resetClinicalFloor(); resetClassifierAddenda(); await resetSafetyLoaders();
     jwt.mockReset(); jwt.mockResolvedValue("jwt");
 });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe("an unserved pin", () => {
     it("is asked for ONCE per hour however often loads are started, and the shared bucket keeps serving the other policies", async () => {
@@ -76,7 +78,11 @@ describe("an unserved pin", () => {
         vi.setSystemTime(10_000_000 + SAFETY_UNSERVED_BACKOFF_MS - 1_000);
         await awaitSafetyPolicies();
         expect(p.hits).toHaveLength(2);
-        clearInferencePolicies();   // sign-in or sign-out
+        clearInferencePolicies();   // sign-in or sign-out, SAME account: the remembered answer still applies
+        await awaitSafetyPolicies();
+        expect(p.hits).toHaveLength(2);
+        vi.stubEnv("PRISM_SYNALUX_API_KEY", "another-account-key");   // a different account may be served what this one was not
+        clearInferencePolicies();
         await awaitSafetyPolicies();
         expect(p.hits).toHaveLength(4);
         vi.setSystemTime(10_000_000 + 2 * HOUR);
@@ -109,6 +115,63 @@ describe("an unserved pin", () => {
         vi.stubGlobal("fetch", p.fetchImpl);
         await awaitSafetyPolicies();
         expect(p.hits).toHaveLength(0);
+    });
+});
+
+describe("an unserved pin across restarts and account changes", () => {
+    it("a restart does not ask again within the hour: the answer is remembered on disk, for this account", async () => {
+        const first = portal();
+        vi.stubGlobal("fetch", first.fetchImpl);
+        await awaitSafetyPolicies();
+        expect(first.hits).toHaveLength(2);
+        const file = join(policyCacheDir(), `${CLINICAL_FLOOR_POLICY_SHA256}.unserved.json`);
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+        // a new process: memory is gone, the cache directory stays (about 15 starts an hour would otherwise spend the whole bucket)
+        await resetSafetyLoaders();
+        const second = portal();
+        vi.stubGlobal("fetch", second.fetchImpl);
+        await awaitSafetyPolicies();
+        expect(second.hits).toHaveLength(0);
+        // another account on the same machine is not bound by it
+        vi.stubEnv("PRISM_SYNALUX_API_KEY", "a-different-account");
+        await resetSafetyLoaders();
+        await awaitSafetyPolicies();
+        expect(second.hits).toHaveLength(2);
+        // and after the hour even the first account asks again
+        vi.unstubAllEnvs();
+        await resetSafetyLoaders();
+        vi.setSystemTime(10_000_000 + SAFETY_UNSERVED_BACKOFF_MS + 1_000);
+        const third = portal();
+        vi.stubGlobal("fetch", third.fetchImpl);
+        await awaitSafetyPolicies();
+        expect(third.hits).toHaveLength(2);
+    });
+    it("a load that began before an account change does not set a wait the change cleared", async () => {
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const hits: string[] = [];
+        vi.stubGlobal("fetch", vi.fn(async (input: unknown) => { hits.splice(hits.length, 0, String(input)); await gate; return new Response("{}", { status: 404 }); }));
+        const waiting = awaitSafetyPolicies();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(hits).toHaveLength(2);
+        vi.stubEnv("PRISM_SYNALUX_API_KEY", "the-new-account");
+        clearInferencePolicies();               // sign-in as another account while the old account's loads are in flight
+        release();
+        await waiting;
+        const fresh = portal();
+        vi.stubGlobal("fetch", fresh.fetchImpl);
+        await awaitSafetyPolicies();
+        expect(fresh.hits).toHaveLength(2);     // the stale 404 did not back the new account off
+    });
+});
+
+describe("the loader takes no hash from a caller", () => {
+    it("an expectSha256 option cannot make it load or register some other artifact", async () => {
+        const floor = bytesOf(syntheticArtifact()), floorSha = shaOf(floor);
+        const p = portal({ safety: new Map([[floorSha, floor]]) });
+        expect(await getClinicalFloorPolicy({ fetchImpl: p.fetchImpl as unknown as typeof fetch, expectSha256: floorSha })).toBeNull();
+        expect(p.hits).toEqual([CLINICAL_FLOOR_POLICY_SHA256]);
+        expect((await awaitSafetyPolicies()).clinical_floor).toEqual({ sha: CLINICAL_FLOOR_POLICY_SHA256, source: "absent", loaded: false });
     });
 });
 

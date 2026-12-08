@@ -328,4 +328,8 @@ describe("report-only groups are measurable through prism_infer", () => {
         const plain = await prismInferHandler(ask({ prompt: BENIGN }), rig().deps);
         expect(plain.structuredContent).not.toHaveProperty("floor_report_only");
     });
+    it("reads attached files too: an assessment noted in a file and a plan asked for in the task are reported", async () => {
+        const reply = await prismInferHandler(ask({ prompt: "Draft the lemur plan.", context_files: [file("Session log.\nThe lemur review is pending.\n")] }), rig().deps);
+        expect(reply.structuredContent).toMatchObject({ floor_report_only: ["assessment_ongoing"] });
+    });
 });

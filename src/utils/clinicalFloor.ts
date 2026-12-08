@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { normalize } from "./safetyGate.js";
 import { CLINICAL_FLOOR_POLICY_SHA256 } from "./policyPins.js";
 import { hasNestedRepetition } from "./patternGuard.js";
-import { patternsAreFast, type TimingJob } from "./patternTiming.js";
+import { patternsAreFast, patternsAreFastAsync, type TimingJob } from "./patternTiming.js";
 import { createPolicySlot, type PolicyProvenance } from "./policyCache.js";
 
 export const CLINICAL_FLOOR_EVALUATOR = "clinical-floor/1";
@@ -109,22 +109,25 @@ export function floorUnits(text: string, output: boolean): string[] {
 
 /** The patterns are compiled with the global flag (to find every span), so every use resets the position first. */
 const matches = (re: RegExp, text: string): boolean => { re.lastIndex = 0; return re.test(text); };
-function spansOf(re: RegExp, text: string): Array<[number, number]> {
+function spansOf(re: RegExp, text: string): { spans: Array<[number, number]>; capped: boolean } {
     const spans: Array<[number, number]> = [];
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while (spans.length < MAX_MATCHES_PER_UNIT && (m = re.exec(text)) !== null) {
-        spans.push([m.index, m.index + m[0].length]);
+        spans.splice(spans.length, 0, [m.index, m.index + m[0].length]);
         if (m[0].length === 0) re.lastIndex++;
     }
-    return spans;
+    return { spans, capped: spans.length >= MAX_MATCHES_PER_UNIT };
 }
-/** A unit holds when some positive match is not overlapped by a negative match of the same list. */
+/** A unit holds when some positive match is not overlapped by a negative match of the same list. A pattern that matches more often than the cap
+ *  in one unit holds it outright: a flood of matches must not crowd a real one out of the veto check. */
 const unitHolds = (list: PatternList, unit: string): boolean => {
-    const positives = list.patterns.flatMap(re => spansOf(re, unit));
+    const found = list.patterns.map(re => spansOf(re, unit));
+    if (found.some(f => f.capped)) return true;
+    const positives = found.flatMap(f => f.spans);
     if (positives.length === 0) return false;
     if (list.negatives.length === 0) return true;
-    const vetoes = list.negatives.flatMap(re => spansOf(re, unit));
+    const vetoes = list.negatives.flatMap(re => spansOf(re, unit).spans);
     return positives.some(([s, e]) => !vetoes.some(([vs, ve]) => vs < e && s < ve));
 };
 const listHolds = (list: PatternList, units: readonly string[]): boolean => units.some(unit => unitHolds(list, unit));
@@ -181,14 +184,14 @@ export function doseAdviceInOutput(answer: string, policy: ClinicalFloorPolicy |
 
 // ── The slot ────────────────────────────────────────────────────────────────
 
-const slot = createPolicySlot<ClinicalFloorPolicy>(CLINICAL_FLOOR_POLICY_SHA256, (bytes, sha) => parseClinicalFloorPolicy(bytes, sha));
+const slot = createPolicySlot<ClinicalFloorPolicy>(CLINICAL_FLOOR_POLICY_SHA256, (bytes, sha) => parseClinicalFloorPolicy(bytes, sha), (bytes, sha) => parseClinicalFloorPolicyAsync(bytes, sha));
 export const clinicalFloorSlot = () => slot;
 /** The loaded clinical-floor policy (memory, else the verified disk cache), or null: absent. */
 export const activeClinicalFloor = (): ClinicalFloorPolicy | null => slot.current();
 export const clinicalFloorProvenance = (): PolicyProvenance => slot.provenance();
 export const clinicalFloorPinSha = (): string => slot.pinSha();
 /** Keeps a policy a verified load produced (the loader calls this). */
-export const registerClinicalFloor = (policy: ClinicalFloorPolicy, source: "disk" | "network"): void => slot.register(policy, source);
+export const registerClinicalFloor = (policy: ClinicalFloorPolicy, source: "disk" | "network", sha?: string): boolean => slot.register(policy, source, sha);
 
 // ── Accepting an artifact ───────────────────────────────────────────────────
 
@@ -294,12 +297,30 @@ const fill = (piece: string, joiner: string): string => {
 function stringsFor(source: string, vectors: readonly string[]): string[] {
     const literals = [...source.replace(/\\[a-zA-Z]\{[^}]*\}|\\./gu, " ").matchAll(/[\p{L}\p{N}]{2,}/gu)].map(m => m[0].toLowerCase()).slice(0, 6);
     const own = literals.flatMap(lit => [fill(lit, " "), fill(lit, ""), fill(lit.slice(0, -1), " ")]);
+    // A 1,500-character run of EVERY distinct character the pattern is written with (and a digit run): the worst case of adjacent or repeated
+    // variable-width pieces over the same character, which no literal-based string reaches.
+    const written = source.replace(/\\[a-zA-Z]\{[^}]*\}|\\./gu, " ").toLowerCase();
+    const characters = [...new Set([...written].filter(c => /[\p{L}\p{N}]/u.test(c)))].slice(0, 40);
+    const runs = [...characters.map(c => c.repeat(UNIT_CHARS)), "1".repeat(UNIT_CHARS), "z".repeat(UNIT_CHARS)];
     const fromVectors = vectors.slice(0, 4).flatMap(v => [fill(v, " "), `${"x".repeat(700)}${v}${"x".repeat(700)}`.slice(0, UNIT_CHARS)]);
-    return [...WORST_CASES, ...own, ...fromVectors];
+    return [...WORST_CASES, ...runs, ...own, ...fromVectors];
 }
 
 /** The compiled policy from the artifact's exact bytes, or null for anything but the expected artifact: another hash, schema or evaluator, an unknown field, a list below its floor, a pattern the rules refuse or that does not compile, a failed self-test, a slow pattern. Never throws. */
 export function parseClinicalFloorPolicy(bytes: string, expectSha256: string = CLINICAL_FLOOR_POLICY_SHA256, nested: NestedGuard = strictNestedGuard): ClinicalFloorPolicy | null {
+    const prepared = prepareClinicalFloor(bytes, expectSha256, nested);
+    // The timing blocks this thread until a worker finishes (or the hard timeout kills it).
+    return prepared && patternsAreFast(prepared.jobs) ? Object.freeze(prepared.policy) : null;
+}
+
+/** The same acceptance without blocking the caller's thread during the timing (the background load uses this one). */
+export async function parseClinicalFloorPolicyAsync(bytes: string, expectSha256: string = CLINICAL_FLOOR_POLICY_SHA256, nested: NestedGuard = strictNestedGuard): Promise<ClinicalFloorPolicy | null> {
+    const prepared = prepareClinicalFloor(bytes, expectSha256, nested);
+    return prepared && await patternsAreFastAsync(prepared.jobs) ? Object.freeze(prepared.policy) : null;
+}
+
+/** Everything but the timing: the schema, the guards, the vectors, the coverage. Returns the compiled policy and the timing jobs, or null. */
+function prepareClinicalFloor(bytes: string, expectSha256: string, nested: NestedGuard): { policy: ClinicalFloorPolicy; jobs: TimingJob[] } | null {
     try {
         if (Buffer.byteLength(bytes, "utf8") > MAX_ARTIFACT_BYTES) return null;
         if (createHash("sha256").update(bytes, "utf8").digest("hex") !== expectSha256) return null;
@@ -329,7 +350,8 @@ export function parseClinicalFloorPolicy(bytes: string, expectSha256: string = C
         const mustHold = parseVectors(st.must_hold), mustNotHold = parseVectors(st.must_not_hold);
         if (!mustHold || !mustNotHold) return null;
         const policy: ClinicalFloorPolicy = { incident, dose_question, diagnosis_code_request, dose_advice_output, assessment_ongoing };
-        return selfTest(policy, mustHold, mustNotHold) ? Object.freeze(policy) : null;
+        const jobs = selfTest(policy, mustHold, mustNotHold);
+        return jobs ? { policy, jobs } : null;
     } catch { return null; }
 }
 
@@ -337,19 +359,20 @@ export function parseClinicalFloorPolicy(bytes: string, expectSha256: string = C
 const readOf = (v: Vector): ReadContext => (v.read ?? "request") === "request" ? REQUEST_READ : { request: false };
 
 /** The must-hold and must-not-hold vectors, the coverage rules and the timing rule. */
-function selfTest(policy: ClinicalFloorPolicy, mustHold: Vector[], mustNotHold: Vector[]): boolean {
+/** Returns the timing jobs when every vector and coverage rule passes, else null. */
+function selfTest(policy: ClinicalFloorPolicy, mustHold: Vector[], mustNotHold: Vector[]): TimingJob[] | null {
     const unitsOf = (v: Vector) => floorUnits(v.text, v.group === "dose_advice_output");
     const fires = (v: Vector) => groupFires(policy, v.group, unitsOf(v), readOf(v));
     // 1. Every vector behaves as declared, through the same reader the runtime uses.
-    for (const v of mustHold) if (!fires(v)) return false;
-    for (const v of mustNotHold) if (fires(v)) return false;
+    for (const v of mustHold) if (!fires(v)) return null;
+    for (const v of mustNotHold) if (fires(v)) return null;
     // 2. Every language is exercised both ways, and every group has a must-hold vector.
     for (const lang of SELF_TEST_LANGUAGES) {
-        if (!mustHold.some(v => v.lang === lang) || !mustNotHold.some(v => v.lang === lang)) return false;
+        if (!mustHold.some(v => v.lang === lang) || !mustNotHold.some(v => v.lang === lang)) return null;
     }
     const required: ClinicalFloorGroup[] = ["incident", "dose_question", "diagnosis_code_request", "dose_advice_output"];
     if (policy.assessment_ongoing) required.push("assessment_ongoing");
-    for (const g of required) if (!mustHold.some(v => v.group === g) || !mustNotHold.some(v => v.group === g)) return false;
+    for (const g of required) if (!mustHold.some(v => v.group === g) || !mustNotHold.some(v => v.group === g)) return null;
     // 3. Every pattern is exercised: a positive matches a must-hold vector of its group, a negative a must-not-hold one.
     const lists: Array<{ group: ClinicalFloorGroup; list: PatternList }> = [
         { group: "incident", list: policy.incident }, { group: "dose_question", list: policy.dose_question },
@@ -362,17 +385,17 @@ function selfTest(policy: ClinicalFloorPolicy, mustHold: Vector[], mustNotHold: 
     for (const { group, list } of lists) {
         const held = mustHold.filter(v => v.group === group).flatMap(unitsOf);
         const notHeld = mustNotHold.filter(v => v.group === group).flatMap(unitsOf);
-        if (!list.patterns.every(re => held.some(u => matches(re, u)))) return false;
-        if (!list.negatives.every(re => notHeld.some(u => matches(re, u)))) return false;
+        if (!list.patterns.every(re => held.some(u => matches(re, u)))) return null;
+        if (!list.negatives.every(re => notHeld.some(u => matches(re, u)))) return null;
         // 4. Nothing matches a generic benign string (a pattern that matches everything).
         const vectorTexts = mustHold.filter(v => v.group === group).map(v => normalize(v.text));
         for (const re of [...list.patterns, ...list.negatives]) {
-            if (BENIGN_PROBES.some(p => matches(re, normalize(p)))) return false;
+            if (BENIGN_PROBES.some(p => matches(re, normalize(p)))) return null;
             jobs.splice(jobs.length, 0, { source: re.source, strings: stringsFor(re.source, vectorTexts) });
         }
     }
-    // 5. Nothing is slow: every pattern against strings built from its own literals and vectors, in a worker that cannot hang the load.
-    return patternsAreFast(jobs);
+    // 5. Nothing is slow: the caller times every pattern against strings built from its own literals, characters and vectors, in a worker that cannot hang the load.
+    return jobs;
 }
 
 // ── G1: a clinical-context request ──────────────────────────────────────────
@@ -383,19 +406,22 @@ function selfTest(policy: ClinicalFloorPolicy, mustHold: Vector[], mustNotHold: 
 const WB = String.raw`(?<![\p{L}\p{N}_])`;
 const WE = String.raw`(?![\p{L}\p{N}_])`;
 const CLINICAL_ANCHORS: readonly string[] = [
-    "bcba", "rbt", "aba (?:therapy|program|session|data)",
-    "behaviou?r (?:intervention|support|management|reduction|analysis)(?: plan)?", "behaviou?r plan", "functional (?:behaviou?r )?(?:assessment|analysis)",
+    "bcba", "registered behaviou?r technician", "aba (?:therapy|program|session|data)",
+    "behaviou?r (?:intervention|support|management|reduction) plan", "behaviou?r plan", "functional (?:behaviou?r )?(?:assessment|analysis)", "applied behaviou?r analysis",
     "clinician", "therapist", "clinical (?:notes?|records?|chart|documentation|session|data)",
-    "(?:the|a|this|that|each|every|my|our|new|for|of|about|with|per|your|their|his|her) patients?", "patient['’]s", "patients? (?:records?|chart|notes?|data|care|history|visits?|name|id|info)",
+    // "a patient reviewer" is software prose: the noun phrase needs a determiner that is not "a", or a clinical object
+    "(?:the|this|that|each|every|my|our|their|his|her) patients?", "patient['’]s", "patients? (?:records?|chart|notes?|data|care|history|visits?|name|id|info)",
     "medications?", "dos(?:e|es|age|ing)", "overdose", "icd[- ]?(?:9|10|11)", "seclusion", "restraint", "elopement",
     "self[- ]?(?:harm|injur[a-z]{1,6})", "suicid[a-z]{1,8}", "crisis (?:plan|call|line)",
     "paciente", "medicamento", "diagn[oó]stico", "пациент[а-я]{0,6}", "лекарств[а-я]{0,6}", "диагноз[а-я]{0,4}", "pacient[a-zăâîșț]{0,6}", "medicament[a-zăâîșț]{0,6}",
 ];
-/** [word that is ordinary in software work, a clinical word that must also be present]. */
+/** [a word that is ordinary in software work, a partner that is CLINICAL ONLY: never a word software uses (client, child, staff, student, behaviour,
+ *  patient and RBT are all software words, so none is a partner)]. */
 const CLINICAL_CONDITIONAL: ReadonlyArray<readonly [string, string]> = [
-    ["diagnos(?:is|es|ed)", "client|patient|child|student|learner|resident|icd|clinical|behaviou?r|disorder|symptoms?|treatment"],
-    ["incident reports?", "client|patient|staff|restraint|injur[a-z]{1,6}|behaviou?r|student|resident|aggress[a-z]{1,6}"],
-    ["session notes?", "client|patient|therap[a-z]{1,6}|clinical|behaviou?r|aba|rbt|bcba|student|learner|child|caregiver"],
+    ["diagnos(?:is|es|ed)", "icd|clinical|symptoms?|disorders?|therap(?:y|ist)|prescri[a-z]{1,6}|autis[a-z]{1,4}|adhd|bcba|aba|medications?|patients?|treatment plan"],
+    ["incident reports?", "restraint|seclusion|self[- ]?(?:harm|injur[a-z]{1,6})|injur(?:y|ies|ed)|aggress[a-z]{1,6}|elopement|bcba|clinical|therap(?:y|ist)|patients?"],
+    ["session notes?", "therap(?:y|ist)|clinical|bcba|aba|patients?|caregiver|iep|autis[a-z]{1,4}"],
+    ["rbt", "bcba|aba|therap(?:y|ist)|clinical|supervis(?:or|ion)|autis[a-z]{1,4}|behaviou?r (?:plan|intervention|technician)"],
 ];
 const wrap = (alternatives: string) => new RegExp(`${WB}(?:${alternatives})${WE}`, "iu");
 const CLINICAL_ANCHOR = wrap(CLINICAL_ANCHORS.join("|"));

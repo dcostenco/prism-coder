@@ -87,7 +87,9 @@ export function hasNestedRepetition(src: string, strict = false): boolean {
             if (q) {
                 if ((body.varies || body.alternates) && (q.unbounded || q.max > MAX_BOUNDED_GROUP_REPEAT)) return true;
                 if (strict && q.max > 1) {
-                    if (body.quantified) return true;
+                    // A group repeated more than once must be of one fixed width: a repeated group of variable width (`(?:z{0,200}){0,3}`,
+                    // `(?:a|bc){1,2}`) is polynomial or worse however small its bounds, and one inside another repeated group is exponential.
+                    if (body.quantified || body.varies || body.alternates) return true;
                     parent.quantified = true;
                 }
                 if (q.varies) parent.varies = true;

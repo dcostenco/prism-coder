@@ -20,9 +20,9 @@ import { getSynaluxJwt, invalidateSynaluxJwt } from "./synaluxJwt.js";
 import { resolvePortalBaseUrl } from "./synaluxSearch.js";
 import type { ClassifierInputPolicy, SecondReadExclusionPolicy } from "./layer1.js";
 import { hasNestedRepetition } from "./patternGuard.js";
-import { parseClinicalFloorPolicy, registerClinicalFloor, clinicalFloorProvenance, clinicalFloorSlot } from "./clinicalFloor.js";
+import { parseClinicalFloorPolicyAsync, registerClinicalFloor, clinicalFloorProvenance, clinicalFloorSlot } from "./clinicalFloor.js";
 import { parseClassifierAddendaPolicy, registerClassifierAddenda, classifierAddendaProvenance, classifierAddendaSlot } from "./classifierAddenda.js";
-import { POLICY_SLOT_TEST_HOOKS, writePolicyCache, type PolicyProvenance, type PolicySlot, type PolicySlotTestHooks } from "./policyCache.js";
+import { attachPolicyTestHooks, readUnservedMarker, writePolicyCache, writeUnservedMarker, type PolicyProvenance, type PolicySlot } from "./policyCache.js";
 export { hasNestedRepetition };
 import { arithmeticExpressions, type AnswerCheckPolicy } from "./answerGrounding.js";
 
@@ -277,40 +277,61 @@ export const SAFETY_UNSERVED_BACKOFF_MS = 60 * 60 * 1000;
 /** After any other failure (no token, a network error, a server error). */
 export const SAFETY_TRANSIENT_BACKOFF_MS = 5 * 60 * 1000;
 
+/** Who is signed in, as a hash: a backoff written to disk applies to this account on this portal and no other. */
+function accountKey(): string {
+    return createHash("sha256").update(`${resolvePortalBaseUrl() ?? ""}\0${process.env.PRISM_SYNALUX_API_KEY ?? ""}`).digest("hex");
+}
+
 /** A pinned SAFETY policy: held in a slot that is read from the verified on-disk cache BEFORE the portal URL is considered, fetched
  *  at most once at a time, written to disk once verified, and never dropped by a sign-in or sign-out. Without the artifact it is
- *  absent. Never throws. The returned function carries its backoff reset (clearInferencePolicies) and, under a symbol, its test hooks. */
-function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string) => T | null, register: (value: T, source: "network") => void) {
+ *  absent. Always the slot's own pin (no caller can name another hash). Never throws. A portal answer of 403/404 is remembered on disk for
+ *  the account, so restarting does not ask again within the hour. The returned function carries its backoff reset. */
+function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string) => T | null | Promise<T | null>, register: (value: T, source: "network", sha: string) => boolean) {
     let inflight: Promise<T | null> | null = null;
     let retryAt = 0;
+    let generation = 0;
+    let markerChecked = false;
     const get = async (o: LoadOptions = {}): Promise<T | null> => {
-        const local = slot.current();
+        const local = await slot.currentAsync();
         if (local) return local;
         if (o.cacheOnly) return null;
         const baseUrl = resolvePortalBaseUrl();
         if (!baseUrl) return null;
         if (inflight) return inflight;
+        const sha = slot.pinSha();
+        if (!markerChecked) {
+            markerChecked = true;
+            const until = readUnservedMarker(sha, accountKey());
+            if (until !== null && until > retryAt) retryAt = until;
+        }
         if (Date.now() < retryAt) return null;
-        const sha = o.expectSha256 ?? slot.pinSha();
+        const started = generation;
+        const account = accountKey();
+        const backOff = (ms: number) => {
+            // A load that began before the account changed does not set a wait the change has just cleared.
+            if (started !== generation) return;
+            retryAt = Date.now() + ms;
+            if (ms === SAFETY_UNSERVED_BACKOFF_MS) writeUnservedMarker(sha, account, retryAt);
+        };
         const promise: Promise<T | null> = (async () => {
             const { raw, status } = await fetchVerified(o, baseUrl, sha);
             if (!raw) {
-                retryAt = Date.now() + (status === 403 || status === 404 ? SAFETY_UNSERVED_BACKOFF_MS : SAFETY_TRANSIENT_BACKOFF_MS);
+                backOff(status === 403 || status === 404 ? SAFETY_UNSERVED_BACKOFF_MS : SAFETY_TRANSIENT_BACKOFF_MS);
                 return null;
             }
             const text = raw.toString("utf8");
-            const value = Buffer.from(text, "utf8").equals(raw) ? parse(text, sha) : null;   // canonical bytes only
-            if (value) { register(value, "network"); writePolicyCache(sha, raw); }
-            else retryAt = Date.now() + SAFETY_UNSERVED_BACKOFF_MS;   // served, but not an artifact this client accepts: the same answer next time
-            return value;
-        })().catch(() => { retryAt = Date.now() + SAFETY_TRANSIENT_BACKOFF_MS; return null; })
+            const value = Buffer.from(text, "utf8").equals(raw) ? await parse(text, sha) : null;   // canonical bytes only
+            if (value && register(value, "network", sha)) { writePolicyCache(sha, raw); return value; }
+            backOff(SAFETY_UNSERVED_BACKOFF_MS);   // served, but not an artifact this client accepts: the same answer next time
+            return null;
+        })().catch(() => { backOff(SAFETY_TRANSIENT_BACKOFF_MS); return null; })
             .finally(() => { if (inflight === promise) inflight = null; });
         inflight = promise;
         return promise;
     };
-    const forgetBackoff = () => { retryAt = 0; };
-    const hooks = { reset() { inflight = null; retryAt = 0; (slot as unknown as Record<symbol, PolicySlotTestHooks>)[POLICY_SLOT_TEST_HOOKS].reset(); } };
-    return Object.assign(get, { forgetBackoff, [POLICY_SLOT_TEST_HOOKS]: hooks });
+    const forgetBackoff = () => { generation++; retryAt = 0; markerChecked = false; };
+    attachPolicyTestHooks(get, { reset() { inflight = null; forgetBackoff(); } });
+    return Object.assign(get, { forgetBackoff });
 }
 
 const secondRead = pinned(SECOND_READ_POLICY_SHA256, parseSecondReadPolicy);
@@ -323,7 +344,7 @@ export const getAnswerCheckPolicy = (o: LoadOptions = {}) => answerCheck.get(o);
 /** The pinned classifier-input policy, or null. */
 export const getClassifierInputPolicy = (o: LoadOptions = {}) => classifierInput.get(o);
 
-const clinicalFloorLoad = safetyPinned(clinicalFloorSlot(), (b, h) => parseClinicalFloorPolicy(b, h), registerClinicalFloor);
+const clinicalFloorLoad = safetyPinned(clinicalFloorSlot(), (b, h) => parseClinicalFloorPolicyAsync(b, h), registerClinicalFloor);
 const classifierAddendaLoad = safetyPinned(classifierAddendaSlot(), (b, h) => parseClassifierAddendaPolicy(b, h), registerClassifierAddenda);
 /** The pinned clinical-floor policy (disk cache first, then the portal), or null: absent. */
 export const getClinicalFloorPolicy: (o?: LoadOptions) => ReturnType<typeof clinicalFloorLoad> = clinicalFloorLoad;

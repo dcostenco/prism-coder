@@ -59,7 +59,7 @@ const EMPTY: ClassifierAddenda = Object.freeze(Object.create(null) as Record<str
 export const activeClassifierAddenda = (): ClassifierAddenda => slot.current() ?? EMPTY;
 export const classifierAddendaProvenance = (): PolicyProvenance => slot.provenance();
 export const classifierAddendaPinSha = (): string => slot.pinSha();
-export const registerClassifierAddenda = (table: ClassifierAddenda, source: "disk" | "network"): void => slot.register(table, source);
+export const registerClassifierAddenda = (table: ClassifierAddenda, source: "disk" | "network", sha?: string): boolean => slot.register(table, source, sha);
 /** The addendum for exactly this classifier model id, or undefined. The id is the one Prism chose for the read, never text from the request. */
 export function classifierAddendumFor(model: unknown, table: ClassifierAddenda = activeClassifierAddenda()): string | undefined {
     return typeof model === "string" && Object.hasOwn(table, model) ? table[model] : undefined;

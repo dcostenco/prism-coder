@@ -36,10 +36,12 @@ try {
 } catch (error) { verdict = 3; }
 Atomics.store(flag, 0, verdict);
 Atomics.notify(flag, 0);
+const { parentPort } = require("node:worker_threads");
+if (parentPort) parentPort.postMessage(verdict);
 `;
 
 export const PATTERN_BUDGET_MS = 50;
-export const PATTERN_HARD_TIMEOUT_MS = 6_000;
+export const PATTERN_HARD_TIMEOUT_MS = 5_000;
 
 /** True only when every pattern finished every string within budget (best run) and the whole run inside the hard timeout. Never throws, never hangs. */
 export function patternsAreFast(jobs: readonly TimingJob[], budgetMs = PATTERN_BUDGET_MS, hardTimeoutMs = PATTERN_HARD_TIMEOUT_MS): boolean {
@@ -52,4 +54,22 @@ export function patternsAreFast(jobs: readonly TimingJob[], budgetMs = PATTERN_B
         return waited !== "timed-out" && Atomics.load(flag, 0) === 1;
     } catch { return false; }
     finally { void worker?.terminate().catch(() => undefined); }
+}
+
+/** The same check without blocking the caller's thread: resolves true only when the worker reports every pattern fast, false on a slow pattern, an error or the hard timeout. */
+export function patternsAreFastAsync(jobs: readonly TimingJob[], budgetMs = PATTERN_BUDGET_MS, hardTimeoutMs = PATTERN_HARD_TIMEOUT_MS): Promise<boolean> {
+    if (jobs.length === 0) return Promise.resolve(true);
+    return new Promise<boolean>(resolve => {
+        let worker: Worker | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const done = (ok: boolean) => { clearTimeout(timer); void worker?.terminate().catch(() => undefined); resolve(ok); };
+        try {
+            const flag = new Int32Array(new SharedArrayBuffer(4));
+            worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { jobs, sab: flag.buffer, budgetMs } });
+            worker.once("message", verdict => done(verdict === 1));
+            worker.once("error", () => done(false));
+            timer = setTimeout(() => done(false), hardTimeoutMs);
+            timer.unref?.();
+        } catch { done(false); }
+    });
 }

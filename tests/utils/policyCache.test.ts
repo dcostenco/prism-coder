@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { POLICY_SLOT_TEST_HOOKS, createPolicySlot, policyCacheDir, POLICY_CACHE_MAX_BYTES, readPolicyCache, writePolicyCache } from "../../src/utils/policyCache.js";
+import { createPolicySlot, policySlotTestHooks, policyCacheDir, POLICY_CACHE_MAX_BYTES, readPolicyCache, writePolicyCache } from "../../src/utils/policyCache.js";
 
 const sha = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 const BYTES = Buffer.from(JSON.stringify({ synthetic: "zebra" }));
@@ -91,7 +91,7 @@ describe("a policy slot", () => {
     });
     it("exposes no way to unload or re-pin a slot in its public surface", () => {
         const slot = createPolicySlot(SHA, parse);
-        expect(Object.keys(slot).sort()).toEqual(["current", "pinSha", "provenance", "register"]);
+        expect(Object.keys(slot).sort()).toEqual(["current", "currentAsync", "pinSha", "provenance", "register"]);
         expect(Object.getOwnPropertyNames(slot).some(name => name.startsWith("_"))).toBe(false);
     });
     it("looks again on disk, but not on every call: a policy seeded after a miss appears after the retry window", () => {
@@ -107,7 +107,7 @@ describe("a policy slot", () => {
         const slot = createPolicySlot(SHA, parse);
         slot.register({ text: "x" }, "network");
         expect(slot.provenance()).toEqual({ sha: SHA, source: "network", loaded: true });
-        const hooks = (slot as unknown as Record<symbol, { reset(): void; setPin(s: string | null): void }>)[POLICY_SLOT_TEST_HOOKS];
+        const hooks = policySlotTestHooks(slot);
         hooks.setPin(sha("synthetic"));
         expect(slot.provenance()).toEqual({ sha: sha("synthetic"), source: "absent", loaded: false });
         hooks.reset();
