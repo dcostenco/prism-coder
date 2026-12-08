@@ -22,7 +22,7 @@ import type { ClassifierInputPolicy, SecondReadExclusionPolicy } from "./layer1.
 import { hasNestedRepetition } from "./patternGuard.js";
 import { parseClinicalFloorPolicyDetailed, registerClinicalFloor, settleClinicalFloor, clinicalFloorProvenance, clinicalFloorSlot } from "./clinicalFloor.js";
 import { parseClassifierAddendaPolicy, registerClassifierAddenda, settleClassifierAddenda, classifierAddendaProvenance, classifierAddendaSlot } from "./classifierAddenda.js";
-import { attachPolicyTestHooks, clearUnservedMarker, readUnservedMarker, writePolicyCache, writeUnservedMarker, type PolicyProvenance, type PolicySlot } from "./policyCache.js";
+import { attachPolicyTestHooks, clearUnservedMarker, POLICY_CACHE_MAX_BYTES, readUnservedMarker, writePolicyCache, writeUnservedMarker, type PolicyProvenance, type PolicySlot } from "./policyCache.js";
 export { hasNestedRepetition };
 import { arithmeticExpressions, type AnswerCheckPolicy } from "./answerGrounding.js";
 
@@ -256,11 +256,12 @@ async function fetchVerified(o: LoadOptions, baseUrl: string, sha: string): Prom
     }
     if (!res.ok) return { raw: null, status: res.status };
     const declared = Number(res.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > MAX_ARTIFACT_BYTES) return { raw: null, status: res.status };
+    if (Number.isFinite(declared) && declared > POLICY_CACHE_MAX_BYTES) return { raw: null, status: res.status };
     // The pin covers the bytes as received: hash them before any decoding,
     // which would drop a byte-order mark or repair invalid UTF-8 first.
     const raw = Buffer.from(await res.arrayBuffer());
-    if (raw.byteLength > MAX_ARTIFACT_BYTES) return { raw: null, status: res.status };
+    // Any kind's artifact may be as large as the cache holds; each parser applies its own (smaller or equal) limit.
+    if (raw.byteLength > POLICY_CACHE_MAX_BYTES) return { raw: null, status: res.status };
     if (createHash("sha256").update(raw).digest("hex") !== sha) return { raw: null, status: res.status };
     return { raw, status: res.status };
 }

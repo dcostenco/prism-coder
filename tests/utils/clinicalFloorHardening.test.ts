@@ -159,6 +159,23 @@ describe("timing strings cover letters and digits whatever the pattern is writte
     }, 60_000);
 });
 
+describe("capacity", () => {
+    it("a list of up to 96 patterns and an artifact over 64 KiB (up to 128 KiB) are accepted; 97 patterns are not", () => {
+        const many = (n: number) => (a: SyntheticArtifact) => {
+            for (let i = 0; i < n; i++) {
+                a.clinical_floor.incident.patterns.splice(0, 0, `zebra${i} hold`);
+                a.clinical_floor.self_test.must_hold.splice(0, 0, { group: "incident", lang: "en", text: `a zebra${i} hold here ${"padding ".repeat(90)}` });
+            }
+        };
+        const base = syntheticArtifact().clinical_floor.incident.patterns.length;
+        const ok = bytesWith(many(96 - base));
+        expect(Buffer.byteLength(ok.bytes)).toBeGreaterThan(64 * 1024);
+        expect(parseClinicalFloorPolicy(ok.bytes, ok.sha)).not.toBeNull();
+        const over = bytesWith(many(97 - base));
+        expect(parseClinicalFloorPolicy(over.bytes, over.sha)).toBeNull();
+    }, 60_000);
+});
+
 describe("how a request reads: compatibility forms and inline emphasis", () => {
     const units = (t: string) => floorUnits(t, false);
     it("full-width letters and the ideographic space read as plain ones; a precomposed letter stays as it is", () => {

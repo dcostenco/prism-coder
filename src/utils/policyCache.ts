@@ -18,7 +18,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const POLICY_CACHE_MAX_BYTES = 64 * 1024;
+export const POLICY_CACHE_MAX_BYTES = 128 * 1024;
 const HEX64 = /^[a-f0-9]{64}$/;
 /** An absent policy is looked for on disk at most this often (the classifier floor runs per read). */
 const DISK_RETRY_MS = 2_000;

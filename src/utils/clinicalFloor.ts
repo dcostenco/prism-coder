@@ -44,9 +44,9 @@ export type ClinicalFloorGroup = ClinicalFloorInputGroup | "dose_advice_output";
 const SELF_TEST_LANGUAGES = ["en", "es", "ru", "ro"] as const;
 const VECTOR_READS = ["request", "file", "assistant"] as const;
 
-const MAX_ARTIFACT_BYTES = 64 * 1024;
+const MAX_ARTIFACT_BYTES = 128 * 1024;
 const MAX_PATTERN_CHARS = 512;
-const MAX_LIST_ENTRIES = 64;
+const MAX_LIST_ENTRIES = 96;
 const MAX_TOTAL_PATTERNS = 400;
 const MAX_VECTORS = 300;
 const MAX_VECTOR_CHARS = 2_000;
