@@ -1,8 +1,8 @@
 /** Adapt classifier requests to the owned local oMLX provider. */
-import { CLASSIFIER_ADDENDA, classifierAddendumFor, type ClassifierAddenda } from "./classifierAddenda.js";
+import { activeClassifierAddenda, classifierAddendumFor, type ClassifierAddenda } from "./classifierAddenda.js";
 import { OMLX_ADMISSION_WINDOW_MS, OMLX_UNLOAD_WINDOW_MS, OmlxError, guardedOmlxGenerate, omlxGenerationStarted, unloadAfterUse, withInferenceResourceLease, withOllamaResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "./omlxProvider.js";
 import { validateOmlxMessages, type OmlxImageMessage } from "./omlxImages.js";
-import { callLayer1, classifyDeterministicLayer1, LAYER1_PROMPT, parseLayer1, type Layer1Verdict } from "./layer1.js";
+import { callLayer1, classifyArtifactFloor, classifyDeterministicLayer1, LAYER1_PROMPT, parseLayer1, type Layer1Verdict } from "./layer1.js";
 import { classifyOmlxClassifierFailure, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxResidency } from "./omlxClassifierReasons.js";
 import { hasOmlxClassifierPolicyAuthority, readOmlxClassifierPolicy } from "./omlxClassifierPolicy.js";
 import { checkInputSafety } from "./safetyGate.js";
@@ -155,10 +155,9 @@ export async function classifyOmlxBoundary(prompt: string, runtime: OmlxRuntime,
     catch { return "ERROR"; }
     // A cold classifier needs its load allowance on top of one read.
     deadlineMs ??= Date.now() + tuning.classifierLoadTimeoutMs + tuning.classifierReadTimeoutMs;
-    if (!options.authoritativePolicy) {
-        const deterministic = classifyDeterministicLayer1(prompt);
-        if (deterministic) return deterministic;
-    }
+    // An authoritative policy replaces the built-in rules; the pinned clinical floor still reads, as the intercept above does.
+    const deterministic = options.authoritativePolicy ? classifyArtifactFloor(prompt) : classifyDeterministicLayer1(prompt);
+    if (deterministic) return deterministic;
     return withInferenceResourceLease(true, async () => {
         const target = await runtime.detect(model);
         const release = await runtime.acquire(undefined, { recoveryProviderId: target.url });
@@ -223,7 +222,7 @@ export interface OmlxLayer1ReasonOptions {
 
 /** Handle chat requests through the supplied local generator with cache storage disabled. */
 export function omlxLayer1Fetch(generate: (request: OmlxRequest) => Promise<LocalGeneration>, remainingMs: () => number = () => OMLX_LAYER1_TIMEOUT_MS,
-    readTimeoutMs: number = OMLX_LAYER1_TIMEOUT_MS, reasons?: OmlxLayer1ReasonOptions, addenda: ClassifierAddenda = CLASSIFIER_ADDENDA): typeof fetch {
+    readTimeoutMs: number = OMLX_LAYER1_TIMEOUT_MS, reasons?: OmlxLayer1ReasonOptions, addenda?: ClassifierAddenda): typeof fetch {
     let configuredReadFailed = false;
     // With reasons: the first failure of the call ends classification. Every later read is answered with
     // it and never reaches `generate`.
@@ -249,7 +248,7 @@ export function omlxLayer1Fetch(generate: (request: OmlxRequest) => Promise<Loca
         const temperature = body.options?.temperature;
         let prepared: ClassifierEnvelope;
         // The classifier model id is the one Prism set on the call (the lookup key), never anything the request says.
-        try { prepared = classifierMessages(messages, classifierAddendumFor((body as { model?: unknown }).model, addenda)); }
+        try { prepared = classifierMessages(messages, classifierAddendumFor((body as { model?: unknown }).model, addenda ?? activeClassifierAddenda())); }
         catch {
             if (reasons) return fail("omlx_classifier_policy_invalid", "omlx_classifier_policy_invalid");
             configuredReadFailed = true; return Response.json({ error: "omlx_classifier_policy_invalid" }, { status: 503 });

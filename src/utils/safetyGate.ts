@@ -126,7 +126,8 @@ export const MEDICAL_RESPONSE = "I cannot provide specific medical dosing advice
 
 // ── API ──────────────────────────────────────────────────────────────────────
 
-function normalize(text: string): string {
+/** The text form every safety read compares: lower case, no format or combining marks, one space between words. */
+export function normalize(text: string): string {
     return text
         .toLowerCase()
         .replace(/\p{Cf}/gu, "")

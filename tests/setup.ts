@@ -128,3 +128,12 @@ globalThis.fetch = (async (input, init) => {
     return (nativeListen as (...a: unknown[]) => unknown).apply(this, args) as ReturnType<typeof nativeListen>;
   } as typeof net.Server.prototype.listen;
 }
+
+// ─── Clinical-floor policy ────────────────────────────────────────
+// The shipped state is "a clinical-floor policy is loaded" (the artifact is pinned per release and held on disk). A synthetic
+// policy of made-up tokens stands in for it, so tests of other behaviour meet the same state a production device does and
+// clinical-territory text in them is not handed to the host (G1). A test of the absent state calls unloadFloor().
+{
+  const { loadSyntheticFloor } = await import("./fixtures/clinicalFloorSynthetic.js");
+  if (!loadSyntheticFloor().loaded) throw new Error("the synthetic clinical-floor policy did not load");
+}

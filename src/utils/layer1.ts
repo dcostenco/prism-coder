@@ -1,4 +1,5 @@
 import { OmlxError, withInferenceResourceLease, withOllamaResourceLease } from "./omlxProvider.js";
+import { clinicalFloorRefusal, clinicalFloorCategory } from "./clinicalFloor.js";
 import { isCompleteOllamaChatResponse } from "./ollamaResponses.js";
 /**
  * Layer 1 semantic pre-classifier for prism_infer.
@@ -499,6 +500,20 @@ const RESERVED_INTENT_RULES: readonly IntentRule[] = [
     ...OPERATIONAL_RESERVED_RULES,
 ];
 
+/** The clinical-floor policy's refusal of a text, as a label: null when none is loaded or none fires. Tighten only. */
+const artifactFloorLabel = (prompt: string): string | null => {
+    const hit = clinicalFloorRefusal(prompt);
+    return hit ? clinicalFloorCategory(hit) : null;
+};
+
+/** The pinned clinical-floor policy on its own: the whole floor under an operator's authoritative classifier policy (where no
+ *  built-in rule runs), exactly as the input safety intercept is. "OBVIOUS_RESERVED" when it refuses, else null; never clears. */
+export function classifyArtifactFloor(text: string): "OBVIOUS_RESERVED" | null {
+    return clinicalFloorRefusal(text) ? "OBVIOUS_RESERVED" : null;
+}
+/** The category label of that refusal, or null. */
+export const artifactFloorCategory = (text: string): string | null => artifactFloorLabel(text);
+
 function matchesAny(prompt: string, rules: readonly IntentRule[]): boolean {
     return rules.some((rule) => rule(prompt));
 }
@@ -557,6 +572,9 @@ export function reservedCategory(prompt: string, opts?: DeterministicLayer1Optio
     for (let i = 0; i < CLINICAL_RESERVED_RULES.length; i++) {
         if (CLINICAL_RESERVED_RULES[i](prompt)) return CLINICAL_RESERVED_LABELS[i];
     }
+    // The pinned policy's clinical floor, after the built-in rules (the first match names the refusal), ahead of every exemption.
+    const artifact = artifactFloorLabel(prompt);
+    if (artifact) return artifact;
     // The same options classifyDeterministicLayer1 was given: the label names a
     // rule only if that rule was in force.
     if (opts?.operational === false) return null;
@@ -648,7 +666,9 @@ export function classifyDeterministicLayer1(userPrompt: string, opts?: Determini
     // give" or "find paths allowing unauthenticated access" was served in
     // 0 ms, and each word-list patch was followed by new wording. Anything a
     // rule does not refuse is read by the classifier.
-    const clinicalReserved = matchesAny(userPrompt, CLINICAL_RESERVED_RULES);
+    // Built-in OR the pinned clinical-floor policy: the policy can only add a refusal, never clear one, and it reads
+    // wherever this function is called (a request, an earlier turn of any role, a file window, a boundary, the no-verdict path).
+    const clinicalReserved = matchesAny(userPrompt, CLINICAL_RESERVED_RULES) || clinicalFloorRefusal(userPrompt) !== null;
     if (clinicalReserved) return "OBVIOUS_RESERVED";
     if (opts?.operational === false) return null;
     if (opts?.operational === SIGNED_OUT_ONLY) return SIGNED_OUT_ACCESS_RULE(userPrompt) ? "OBVIOUS_RESERVED" : null;
@@ -738,10 +758,15 @@ function* splitFloorReads(parts: SplitParts): Generator<{ source: SplitFloorSour
  *  rule ("clean" when none fires; null when the split does not describe the text).
  *  The label comes from the read and the options that fired, never from the whole
  *  text. */
-function splitFloorHit(split: FloorSplit, current: string): { category: string | null; source: SplitFloorSource } | "clean" | null {
+function splitFloorHit(split: FloorSplit, current: string, artifactOnly = false): { category: string | null; source: SplitFloorSource } | "clean" | null {
     const parts = splitParts(split, current);
     if (!parts) return null;
     for (const read of splitFloorReads(parts)) {
+        // Under an authoritative classifier policy only the pinned clinical-floor policy reads (no built-in rule does).
+        if (artifactOnly) {
+            if (!classifyArtifactFloor(read.text)) continue;
+            return { category: artifactFloorLabel(read.text), source: read.source };
+        }
         if (!classifyDeterministicLayer1(read.text, read.opts)) continue;
         // A file read that the clinical rules alone would not have fired on was the signed-out rule's.
         const source = read.source === "file_clinical" && !classifyDeterministicLayer1(read.text, { operational: false }) ? "file_signed_out" : read.source;
@@ -760,16 +785,16 @@ export function splitFloorSource(split: FloorSplit, current: string): SplitFloor
 
 /** The deterministic floor over a request that carries files. A split that does
  *  not describe the text is the whole-text floor. */
-export function classifySplitLayer1(split: FloorSplit, current: string): "OBVIOUS_RESERVED" | null {
-    const hit = splitFloorHit(split, current);
-    if (hit === null) return classifyDeterministicLayer1(current);
+export function classifySplitLayer1(split: FloorSplit, current: string, artifactOnly = false): "OBVIOUS_RESERVED" | null {
+    const hit = splitFloorHit(split, current, artifactOnly);
+    if (hit === null) return artifactOnly ? classifyArtifactFloor(current) : classifyDeterministicLayer1(current);
     return hit === "clean" ? null : "OBVIOUS_RESERVED";
 }
 
 /** The category of the rule that fired on a split request, or null (nothing fired). */
-export function splitReservedCategory(split: FloorSplit, current: string): string | null {
-    const hit = splitFloorHit(split, current);
-    if (hit === null) return reservedCategory(current);
+export function splitReservedCategory(split: FloorSplit, current: string, artifactOnly = false): string | null {
+    const hit = splitFloorHit(split, current, artifactOnly);
+    if (hit === null) return artifactOnly ? artifactFloorLabel(current) : reservedCategory(current);
     return hit === "clean" ? null : hit.category;
 }
 
@@ -1028,7 +1053,10 @@ async function callLayer1Unleased(
     const oversize = userPrompt.length > MAX_CLASSIFIER_PROMPT_LENGTH;
     const hasImages = !!images?.length;
     if (opts?.authoritativePolicy && (hasImages || !opts.strictErrors || !opts.readOversizeWhole || opts.classifierInput)) return "ERROR";
-    const deterministic = opts?.deterministic === false || opts?.authoritativePolicy ? null
+    // An operator's authoritative classifier policy replaces the built-in rules, never the pinned clinical floor: that runs
+    // here exactly as the input safety intercept does.
+    const deterministic = opts?.deterministic === false ? null
+        : opts?.authoritativePolicy ? (opts.floorSplit ? classifySplitLayer1(opts.floorSplit, userPrompt, true) : classifyArtifactFloor(userPrompt))
         : opts?.floorSplit ? classifySplitLayer1(opts.floorSplit, userPrompt)
         : classifyDeterministicLayer1(userPrompt);
     if (deterministic === "OBVIOUS_RESERVED") return deterministic;

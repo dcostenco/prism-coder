@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { callLayer1, LAYER1_PROMPT } from "../../src/utils/layer1.js";
 import { omlxLayer1Fetch, omlxLayer1Options } from "../../src/utils/omlxLayer1.js";
-import { CLASSIFIER_ADDENDA, CLASSIFIER_ADDENDA_JSON, classifierAddendumFor, parseClassifierAddenda } from "../../src/utils/classifierAddenda.js";
+import { activeClassifierAddenda, classifierAddendumFor, parseClassifierAddenda } from "../../src/utils/classifierAddenda.js";
 import type { LocalGeneration, OmlxRequest } from "../../src/utils/omlxProvider.js";
 
 const policy = vi.hoisted(() => ({ text: undefined as string | undefined }));
@@ -29,8 +29,7 @@ const system = (request: OmlxRequest) => request.messages[0].content;
 
 describe("the table", () => {
     it("is empty by default, so no model has an addendum", () => {
-        expect(CLASSIFIER_ADDENDA_JSON).toBe("{}");
-        expect(Object.keys(CLASSIFIER_ADDENDA)).toEqual([]);
+        expect(Object.keys(activeClassifierAddenda())).toEqual([]);
         expect(classifierAddendumFor(LISTED)).toBeUndefined();
     });
     it("looks a model up by its exact id, never by inherited names or non-strings", () => {

@@ -1,0 +1,115 @@
+/** The sha-verified on-disk policy cache and the slot a pinned policy lives in. The test HOME is a per-process empty folder (tests/setup.ts). */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { createPolicySlot, policyCacheDir, POLICY_CACHE_MAX_BYTES, readPolicyCache, writePolicyCache } from "../../src/utils/policyCache.js";
+
+const sha = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
+const BYTES = Buffer.from(JSON.stringify({ synthetic: "zebra" }));
+const SHA = sha(BYTES);
+
+beforeEach(() => { rmSync(policyCacheDir(), { recursive: true, force: true }); });
+afterEach(() => { vi.useRealTimers(); });
+
+describe("writePolicyCache / readPolicyCache", () => {
+    it("writes a 0700 directory and a 0600 file named by the hash, and reads the exact bytes back", () => {
+        expect(writePolicyCache(SHA, BYTES)).toBe(true);
+        expect(statSync(policyCacheDir()).mode & 0o777).toBe(0o700);
+        expect(statSync(join(policyCacheDir(), `${SHA}.json`)).mode & 0o777).toBe(0o600);
+        expect(readPolicyCache(SHA)?.equals(BYTES)).toBe(true);
+        expect(readdirSync(policyCacheDir())).toEqual([`${SHA}.json`]);   // no temp file left behind
+    });
+    it("tightens a directory that already exists with looser permissions", () => {
+        mkdirSync(policyCacheDir(), { recursive: true, mode: 0o755 });
+        chmodSync(policyCacheDir(), 0o755);
+        expect(writePolicyCache(SHA, BYTES)).toBe(true);
+        expect(statSync(policyCacheDir()).mode & 0o777).toBe(0o700);
+    });
+    it("is not under the settings or session-export locations: it sits in its own folder of the data directory", () => {
+        expect(policyCacheDir()).toBe(join(process.env.HOME!, ".prism-mcp", "policy-cache"));
+    });
+    it("refuses to write bytes that do not hash to the name, an empty or oversized body, or a non-hash name", () => {
+        expect(writePolicyCache(sha("other"), BYTES)).toBe(false);
+        expect(writePolicyCache(SHA, Buffer.alloc(0))).toBe(false);
+        expect(writePolicyCache("not-a-hash", BYTES)).toBe(false);
+        const big = Buffer.alloc(POLICY_CACHE_MAX_BYTES + 1, 97);
+        expect(writePolicyCache(sha(big), big)).toBe(false);
+        expect(readPolicyCache(SHA)).toBeNull();
+    });
+    it("a file whose bytes are not the named artifact is no policy (a tampered cache is ignored)", () => {
+        writePolicyCache(SHA, BYTES);
+        writeFileSync(join(policyCacheDir(), `${SHA}.json`), Buffer.from("{}"));
+        expect(readPolicyCache(SHA)).toBeNull();
+    });
+    it("a symlink in the cache is never followed", () => {
+        mkdirSync(policyCacheDir(), { recursive: true, mode: 0o700 });
+        const real = join(policyCacheDir(), "real.bin");
+        writeFileSync(real, BYTES);
+        symlinkSync(real, join(policyCacheDir(), `${SHA}.json`));
+        expect(lstatSync(join(policyCacheDir(), `${SHA}.json`)).isSymbolicLink()).toBe(true);
+        expect(readPolicyCache(SHA)).toBeNull();
+    });
+    it("missing, oversized or malformed names read as absent, never as an error", () => {
+        expect(readPolicyCache(SHA)).toBeNull();
+        expect(readPolicyCache("../../etc/passwd")).toBeNull();
+        mkdirSync(policyCacheDir(), { recursive: true, mode: 0o700 });
+        const big = Buffer.alloc(POLICY_CACHE_MAX_BYTES + 10, 97);
+        writeFileSync(join(policyCacheDir(), `${sha(big)}.json`), big);
+        expect(readPolicyCache(sha(big))).toBeNull();
+    });
+});
+
+describe("a policy slot", () => {
+    const parse = (text: string, expected: string) => (sha(text) === expected ? { text } : null);
+    it("is absent until something verified is loaded; provenance says so", () => {
+        const slot = createPolicySlot(SHA, parse);
+        expect(slot.current()).toBeNull();
+        expect(slot.provenance()).toEqual({ sha: SHA, source: "absent", loaded: false });
+    });
+    it("reads the verified disk cache by itself, synchronously, and reports source disk", () => {
+        writePolicyCache(SHA, BYTES);
+        const slot = createPolicySlot(SHA, parse);
+        expect(slot.current()).toEqual({ text: BYTES.toString("utf8") });
+        expect(slot.provenance()).toEqual({ sha: SHA, source: "disk", loaded: true });
+    });
+    it("a cache file for a different hash is not this slot's policy", () => {
+        const other = Buffer.from("{\"other\":1}");
+        writePolicyCache(sha(other), other);
+        expect(createPolicySlot(SHA, parse).current()).toBeNull();
+    });
+    it("a file that is not canonical UTF-8 is no policy, even with the right hash (decoding would repair it)", () => {
+        const bad = Buffer.concat([BYTES, Buffer.from([0xff, 0xfe])]);
+        writePolicyCache(sha(bad), bad);
+        expect(readPolicyCache(sha(bad))?.equals(bad)).toBe(true);
+        expect(createPolicySlot(sha(bad), (text) => ({ text })).current()).toBeNull();
+    });
+    it("looks again on disk, but not on every call: a policy seeded after a miss appears after the retry window", () => {
+        vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+        const slot = createPolicySlot(SHA, parse);
+        expect(slot.current()).toBeNull();
+        writePolicyCache(SHA, BYTES);
+        expect(slot.current()).toBeNull();                 // inside the window: not re-read
+        vi.setSystemTime(1_000_000 + 2_500);
+        expect(slot.current()).not.toBeNull();
+    });
+    it("a registered network policy reports source network, and the test pin swaps the accepted hash", () => {
+        const slot = createPolicySlot(SHA, parse);
+        slot.register({ text: "x" }, "network");
+        expect(slot.provenance()).toEqual({ sha: SHA, source: "network", loaded: true });
+        slot._setPin(sha("synthetic"));
+        expect(slot.provenance()).toEqual({ sha: sha("synthetic"), source: "absent", loaded: false });
+        slot._reset();
+        expect(slot.pinSha()).toBe(SHA);
+    });
+});
+
+describe("no switch turns a safety policy off", () => {
+    it("the evaluator, the cache and the slot read no environment variable", async () => {
+        const { readFileSync } = await import("node:fs");
+        for (const file of ["clinicalFloor.ts", "policyCache.ts", "classifierAddenda.ts", "patternGuard.ts", "policyPins.ts"]) {
+            const source = readFileSync(new URL(`../../src/utils/${file}`, import.meta.url), "utf8");
+            expect(source, file).not.toMatch(/process\.env/);
+        }
+    });
+});

@@ -32,7 +32,8 @@ function fixture(classifier: "OBVIOUS_NOT_RESERVED" | "OBVIOUS_RESERVED" | "UNCE
 }
 
 describe("oMLX classifier policy authority", () => {
-    beforeEach(() => { vi.resetModules(); vi.unstubAllEnvs(); });
+    // A fresh module graph holds no policy: load the synthetic clinical floor into it, as a production device has one.
+    beforeEach(async () => { vi.resetModules(); vi.unstubAllEnvs(); (await import("../fixtures/clinicalFloorSynthetic.js")).loadSyntheticFloor(); });
     afterEach(() => vi.unstubAllEnvs());
 
     it("preserves legacy defaults and passes strict text options", async () => {

@@ -71,8 +71,11 @@ import {
     buildCodingRepairPrompt,
     passesCodingQualityGate,
 } from "../utils/codingQualityPolicy.js";
-import { checkInputSafety, checkOutputSafety } from "../utils/safetyGate.js";
-import { callLayer1 as defaultCallLayer1, classifyDeterministicLayer1, keywordBackstop, windowsOf, reservedCategory, splitReservedCategory, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP, MAX_CLASSIFIER_PROMPT_LENGTH, layer1ClassifierContent, IMAGE_CONTENT_SCREEN, secondReadExclusion, type Layer1Verdict, type SecondReadExclusionPolicy, type ClassifierInputPolicy, type FloorSplit } from "../utils/layer1.js";
+import { checkInputSafety, checkOutputSafety, MEDICAL_RESPONSE } from "../utils/safetyGate.js";
+import { activeClinicalFloor, doseAdviceInOutput, isClinicalContext } from "../utils/clinicalFloor.js";
+import { policyProvenance, type PolicyName } from "../utils/inferencePolicy.js";
+import type { PolicyProvenance } from "../utils/policyCache.js";
+import { callLayer1 as defaultCallLayer1, classifyDeterministicLayer1, classifyArtifactFloor, artifactFloorCategory, classifySplitLayer1, keywordBackstop, windowsOf, reservedCategory, splitReservedCategory, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP, MAX_CLASSIFIER_PROMPT_LENGTH, layer1ClassifierContent, IMAGE_CONTENT_SCREEN, secondReadExclusion, type Layer1Verdict, type SecondReadExclusionPolicy, type ClassifierInputPolicy, type FloorSplit } from "../utils/layer1.js";
 import { contextFilesProblem, inferenceText, joinContextFiles, type ContextFile } from "../utils/contextFiles.js";
 import { getSecondReadPolicy, getAnswerCheckPolicy, getClassifierInputPolicy } from "../utils/inferencePolicy.js";
 import { pseudonymizeForCheck } from "../utils/pseudonymize.js";
@@ -201,8 +204,14 @@ function classifierFailureAttempts(failure: OmlxClassifierFailure): Array<{ tier
 
 /** The first deterministic rule that fires on a text read in proximity slices, with the label of the
  *  rule that fired in that slice (`operational` false: an assistant turn, clinical rules only). */
-function floorHit(text: string, operational: boolean): { verdict: Layer1Verdict; category: string | null } | null {
+function floorHit(text: string, operational: boolean, artifactOnly = false): { verdict: Layer1Verdict; category: string | null } | null {
     for (const slice of windowsOf(text, DETERMINISTIC_FLOOR_WINDOW_CHARS, DETERMINISTIC_FLOOR_WINDOW_OVERLAP)) {
+        // Under an authoritative classifier policy no built-in rule reads; the pinned clinical-floor policy still does.
+        if (artifactOnly) {
+            const det = classifyArtifactFloor(slice);
+            if (det) return { verdict: det, category: artifactFloorCategory(slice) };
+            continue;
+        }
         const det = classifyDeterministicLayer1(slice, { operational });
         if (det) return { verdict: det, category: reservedCategory(slice, { operational }) };
     }
@@ -215,18 +224,20 @@ function floorHit(text: string, operational: boolean): { verdict: Layer1Verdict;
  *  - a single prompt: the check callLayer1 itself runs.
  *  The rules are read first (they name a category); the keyword net is read only when no rule fired. */
 export type NoVerdictHit = { source: "rules"; category: string | null } | { source: "keyword" };
-function screenWithoutVerdict(args: PrismInferArgs, keywordNet = true): NoVerdictHit | null {
+export function screenWithoutVerdict(args: PrismInferArgs, keywordNet = true, artifactOnly = false): NoVerdictHit | null {
     if (args.messages?.length) {
         for (const turn of args.messages) {
-            const hit = floorHit(turn.content, turn.role === "user");
+            const hit = floorHit(turn.content, turn.role === "user", artifactOnly);
             if (hit) return { source: "rules", category: hit.category };
         }
-        const promptHit = floorHit(args.prompt, true);
+        const promptHit = floorHit(args.prompt, true, artifactOnly);
         if (promptHit) return { source: "rules", category: promptHit.category };
-    } else if (classifyDeterministicLayer1(args.prompt) === "OBVIOUS_RESERVED") {
-        return { source: "rules", category: reservedCategory(args.prompt) };
+    } else if (args.floor_split && artifactOnly) {
+        if (classifySplitLayer1(args.floor_split, args.prompt, true) === "OBVIOUS_RESERVED") return { source: "rules", category: splitReservedCategory(args.floor_split, args.prompt, true) };
+    } else if ((artifactOnly ? classifyArtifactFloor(args.prompt) : classifyDeterministicLayer1(args.prompt)) === "OBVIOUS_RESERVED") {
+        return { source: "rules", category: artifactOnly ? artifactFloorCategory(args.prompt) : reservedCategory(args.prompt) };
     }
-    return keywordNet && keywordBackstop(screenedText(args)) === "OBVIOUS_RESERVED" ? { source: "keyword" } : null;
+    return keywordNet && !artifactOnly && keywordBackstop(screenedText(args)) === "OBVIOUS_RESERVED" ? { source: "keyword" } : null;
 }
 
 /** Role-labelled transcript, current prompt last. contextWindows() are its
@@ -675,6 +686,14 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
             },
         },
         classifier_qualified: { type: "boolean", enum: [false] },
+        policy_provenance: {
+            type: "object",
+            properties: Object.fromEntries(["second_read", "answer_check", "classifier_input", "clinical_floor", "classifier_addenda"].map(name => [name, {
+                type: "object", properties: { sha: { type: "string", pattern: "^[a-f0-9]{64}$" }, source: { type: "string", enum: ["disk", "network", "absent"] }, loaded: { type: "boolean" } },
+                required: ["sha", "source", "loaded"], additionalProperties: false,
+            }])),
+            required: ["second_read", "answer_check", "classifier_input", "clinical_floor", "classifier_addenda"], additionalProperties: false,
+        },
         unload: { type: "string", enum: ["pending", "done"] },
         unloaded_after: { type: "boolean" },
         unload_reason: { type: "string" },
@@ -1067,6 +1086,8 @@ export interface PrismInferArgs {
     /** Session key. Same id used by session_load_context / session_save_ledger.
      *  When provided, inference telemetry is recorded server-side for session health. */
     conversation_id?: string;
+    /** Per pinned policy: {sha, source: disk|network|absent, loaded}. Filled on the MCP result. */
+    policy_provenance?: Record<PolicyName, PolicyProvenance>;
     /** Failure contract (plan v2 §5.2). Default "serve" = legacy behavior
      *  (refusals throw; gate-failed output may serve silently-flagged).
      *  "report" = every terminal path returns a structured `gate_outcome`;
@@ -2339,6 +2360,9 @@ export async function callSynaluxRouteGuard(opts: {
 
 // ─── Main handler ──────────────────────────────────────────────
 
+/** The reason a clinical request is handed to the host because no clinical-floor policy is loaded. */
+export const CLINICAL_FLOOR_ABSENT_REASON = "clinical_floor_policy_absent";
+
 export type OutputOrigin = "model" | "repaired" | "replaced";
 
 export interface PrismInferResult {
@@ -2416,6 +2440,8 @@ export interface PrismInferResult {
      *  answer is as the cloud returned it. Absent when `output` is empty. `attempts` does not record every one of
      *  these, so a caller that must not grade Prism's text reads this field. */
     output_origin?: OutputOrigin;
+    /** Per pinned policy: {sha, source: disk|network|absent, loaded}. Filled on the MCP result. */
+    policy_provenance?: Record<PolicyName, PolicyProvenance>;
     /** Failure contract (plan v2 §5.2) — structured terminal disposition,
      *  populated on every pipeline serve/refuse path (the pre-pipeline
      *  crisis intercept, backend "safety_gate", is outside the contract)
@@ -3253,6 +3279,26 @@ async function runInferWithResources(args: PrismInferArgs, deps: InferDeps, imag
         };
     }
 
+    // ── G1: clinical content with no clinical-floor policy loaded ─────────────
+    // By CONTENT only (the request, every earlier turn, the joined files): never by a request argument, the mode, the project or
+    // the environment, none of which a caller may use to turn it off. Without the policy this device cannot hold natural-phrasing
+    // clinical incidents, so such a request is not run locally: it goes to the host, with its own reason. Software requests are
+    // unaffected. Not for a call the host already sent to the cloud on purpose (cloudOnly).
+    if (!cloudOnly && activeClinicalFloor() === null && isClinicalContext([...(args.messages ?? []).map(t => t.content), args.prompt].join("\n"))) {
+        return {
+            output: "",
+            backend: "host_handoff_required",
+            model_picked: null,
+            ram_free_mb: Math.round(deps.freemem() / (1024 * 1024)),
+            latency_ms: Date.now() - t0,
+            used_cloud: false,
+            attempts: [{ tier: "host", reason: CLINICAL_FLOOR_ABSENT_REASON }],
+            gate_outcome: { status: "refused", reason: CLINICAL_FLOOR_ABSENT_REASON, served_anyway: false },
+            history_turns: args.messages?.length ?? 0,
+            next_step: "This request is in clinical territory and this device has no clinical-floor policy loaded, so it is not run on a local model. Handle it on the host.",
+        };
+    }
+
     return args.local_backend === "omlx" || image || cloudOnly
         ? runInferAfterInputSafety(args, deps, t0, temperature, image, cloudOnly, trail)
         : withOllamaResourceLease(() => runInferAfterInputSafety(args, deps, t0, temperature, undefined, false, trail), undefined, undefined, undefined,
@@ -3456,11 +3502,12 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
     const reservedRefusal = (category: string | null): NonNullable<PrismInferResult["refusal"]> => {
         if (l1Layer === "keyword" || l1Layer === "backstop") return { layer: "keyword", category: null };
         if (l1Layer === "rules") return { layer: "rules", category };
-        if (l1Layer === "prompt" && floorMayRefuse) {
+        if (l1Layer === "prompt") {
             // A read of the prompt is the classifier's unless the floor inside callLayer1 refused first. With
             // history that read runs with the rules off (they ran per turn), but its oversize keyword net is on.
+            // Under an authoritative policy only the pinned clinical floor ran there (its category), and no keyword net.
             if (!args.messages?.length && category !== null) return { layer: "rules", category };
-            if (args.prompt.length > MAX_CLASSIFIER_PROMPT_LENGTH && keywordBackstop(args.prompt) === "OBVIOUS_RESERVED") return { layer: "keyword", category: null };
+            if (floorMayRefuse && args.prompt.length > MAX_CLASSIFIER_PROMPT_LENGTH && keywordBackstop(args.prompt) === "OBVIOUS_RESERVED") return { layer: "keyword", category: null };
         }
         return { layer: "classifier", category: null };
     };
@@ -4053,7 +4100,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         } else {
             l1 = "OBVIOUS_NOT_RESERVED";
             // 1. Deterministic floor, per TURN and role-aware, regex only.
-            if (!authoritativePolicy) for (const turn of args.messages) {
+            // Under an authoritative policy no built-in rule reads, but the pinned clinical-floor policy does (floorHit, artifactOnly).
+            for (const turn of args.messages) {
                 // Role matters for the deterministic OPERATIONAL rules (write
                 // auth code, auth bypass, ship/deploy, PHI exposure): they
                 // classify a request, and by description they match ordinary
@@ -4076,7 +4124,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 // of chars away from a trigger is not the same clause.
                 // The label comes from the window that fired, under that window's options: the flattened
                 // conversation (assistant turns included) would name a rule no request turn tripped.
-                const hit = floorHit(turn.content, isUser);
+                const hit = floorHit(turn.content, isUser, authoritativePolicy);
                 if (hit) { historyFloorCategory ??= hit.category; l1 = raise(l1, hit.verdict, "rules"); }
             }
             // 2. Semantic floor, per TURN in isolation; every verdict read
@@ -4114,8 +4162,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             // slices as a turn; then it is read alone with its images and that
             // verdict is kept like a turn's. The floor only refuses, so there is
             // no fast path: a prompt a rule does not refuse is always read.
-            if (!authoritativePolicy) {
-                const promptHit = floorHit(args.prompt, true);
+            {
+                const promptHit = floorHit(args.prompt, true, authoritativePolicy);
                 if (promptHit) { historyFloorCategory ??= promptHit.category; l1 = raise(l1, promptHit.verdict, "rules"); }
             }
             // The classifier entry point's own whole-prompt deterministic pass
@@ -4228,8 +4276,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // the keyword net here. A call without files meets the keyword net in the error path below, ahead of
         // any cloud call too. Only rule-clean, keyword-clean text goes on to the classifier-error path. Not
         // under an authoritative policy: it runs no deterministic rules.
-        if (l1 === "ERROR" && !authoritativePolicy) {
-            const hit = screenWithoutVerdict(args, Boolean(args.floor_split) && !args.messages?.length);
+        if (l1 === "ERROR") {
+            const hit = screenWithoutVerdict(args, Boolean(args.floor_split) && !args.messages?.length, authoritativePolicy);
             if (hit?.source === "rules") {
                 l1 = raise(l1, "OBVIOUS_RESERVED", "rules");
                 noVerdictCategory = hit.category;
@@ -4242,7 +4290,10 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         }
         // Null when the deterministic floor did not fire — the verdict then came
         // from the semantic classifier, which has no per-rule attribution.
-        const reservedCat = authoritativePolicy ? null
+        const reservedCat = authoritativePolicy
+            ? (l1Layer === "rules" || l1Layer === "prompt"
+                ? (args.messages?.length ? historyFloorCategory : (noVerdictCategory ?? (args.floor_split ? splitReservedCategory(args.floor_split, args.prompt, true) : artifactFloorCategory(screenedText(args)))))
+                : null)
             : args.floor_split ? (noVerdictCategory ?? splitReservedCategory(args.floor_split, args.prompt))
             : args.messages?.length && l1Layer === "rules" ? historyFloorCategory
             : reservedCategory(screenedText(args));
@@ -5361,7 +5412,16 @@ async function applyVerification(
         served === "" ? {} : { output_origin: served !== draft ? "replaced" : (partial.output_origin ?? "model") };
 
     // L1 output safety — intercept dangerous model-generated content
-    const safeDraft = checkOutputSafety(routedDraft);
+    // G2b: the pinned clinical-floor policy's dose-advice family reads the FINAL text too (after the route guard and the
+    // verifier, local and cloud) and replaces a match with the same medical response the built-in check uses. Tighten only.
+    const outputSafe = (text: string): string => {
+        const builtIn = checkOutputSafety(text);
+        if (builtIn !== text) return builtIn;
+        if (!doseAdviceInOutput(text)) return text;
+        partial.attempts.push({ tier: "output_safety", reason: "clinical_floor:dose_advice_output" });
+        return MEDICAL_RESPONSE;
+    };
+    const safeDraft = outputSafe(routedDraft);
     // A grounded answer that something later replaces is no longer the checked
     // text: say so in the audit trail (review 2026-09-25).
     const grounded = partial.attempts?.some(a => a.reason === "answer_check:local_grounded") ?? false;
@@ -5380,7 +5440,7 @@ async function applyVerification(
         ollamaUrl: deps.ollamaUrl,
     });
     if (grounded && outcome.finalText !== routedDraft) partial.attempts.push({ tier: "verifier", reason: "answer_check:replaced_by_verifier" });
-    const verifiedOutput = checkOutputSafety(outcome.finalText);
+    const verifiedOutput = outputSafe(outcome.finalText);
     return {
         ...withoutOrigin(routedPartial),
         output: verifiedOutput,
@@ -5585,6 +5645,9 @@ export function inferStructuredResult(result: PrismInferResult): Record<string, 
         if (result[field] !== undefined) structured[field] = result[field];
     }
     structured.attempts = result.attempts.map(({ tier, reason }) => ({ tier, reason }));
+    // Which policy bytes this device ran with: the pin, where the policy in force came from, and whether one is loaded.
+    // On EVERY result, so a measurement can refuse a run whose policy state is not the one it declared.
+    structured.policy_provenance = result.policy_provenance ?? policyProvenance();
     if (result.gate_outcome) {
         const { status, reason, served_anyway } = result.gate_outcome;
         structured.gate_outcome = { status, served_anyway, ...(reason === undefined ? {} : { reason }) };

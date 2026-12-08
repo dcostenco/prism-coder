@@ -19,18 +19,20 @@ import { createHash } from "node:crypto";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "./synaluxJwt.js";
 import { resolvePortalBaseUrl } from "./synaluxSearch.js";
 import type { ClassifierInputPolicy, SecondReadExclusionPolicy } from "./layer1.js";
+import { hasNestedRepetition } from "./patternGuard.js";
+import { parseClinicalFloorPolicy, registerClinicalFloor, clinicalFloorProvenance, clinicalFloorSlot } from "./clinicalFloor.js";
+import { parseClassifierAddendaPolicy, registerClassifierAddenda, classifierAddendaProvenance, classifierAddendaSlot } from "./classifierAddenda.js";
+import { writePolicyCache, type PolicyProvenance, type PolicySlot } from "./policyCache.js";
+export { hasNestedRepetition };
 import { arithmeticExpressions, type AnswerCheckPolicy } from "./answerGrounding.js";
 
-/** The artifact this release runs. Changing it is a release, with its gates. */
-export const SECOND_READ_POLICY_SHA256 = "1b04eb3153b14bb13bff40e142c76eda0d61d21eccfd86c9ff03dd004e107985";
+import { SECOND_READ_POLICY_SHA256, ANSWER_CHECK_POLICY_SHA256, CLASSIFIER_INPUT_POLICY_SHA256 } from "./policyPins.js";
+// The pins live in policyPins.ts (constants only); changing one is a release, with its gates.
+export { SECOND_READ_POLICY_SHA256, ANSWER_CHECK_POLICY_SHA256, CLASSIFIER_INPUT_POLICY_SHA256 };
 /** The evaluator this client implements (layer1.ts secondReadExclusion). */
 export const SECOND_READ_POLICY_EVALUATOR = "second-read-exclusion/1";
-/** The answer-check artifact this release runs. */
-export const ANSWER_CHECK_POLICY_SHA256 = "ba12ab1f6858b68ed36b7c0551aa3381ffb45b6123eb0aacd09c9316efd27993";
 /** The mechanism this client implements (answerGrounding.ts, groundAnswer). */
 export const ANSWER_CHECK_POLICY_EVALUATOR = "answer-check/1";
-/** The classifier-input artifact this release runs. */
-export const CLASSIFIER_INPUT_POLICY_SHA256 = "6b215f9af8cb94c9467852d6bd20f93c3a5c33dd35c649bee77e5f69e0abe4b1";
 /** The mechanism this client implements (layer1.ts classifierCopy). */
 export const CLASSIFIER_INPUT_POLICY_EVALUATOR = "classifier-input/1";
 
@@ -43,108 +45,12 @@ const MAX_WORD_CHARS = 40;
 const MAX_REQUIRED_GROUPS = 4;
 /** A list longer than this is not a policy this client was released with. */
 const MAX_LIST_ENTRIES = 1_000;
-/** A group whose body repeats may be repeated at most this many times. */
-const MAX_BOUNDED_GROUP_REPEAT = 3;
 /** The whole load, JWT exchange included. */
 const LOAD_DEADLINE_MS = 8_000;
 /** After a failed load, conversations run without the second read this long before the next try. */
 const RETRY_AFTER_MS = 30_000;
 
 const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
-
-/**
- * A syntactic guard against exponential backtracking. JavaScript cannot
- * interrupt a match once it starts (a 29-character input held the process for
- * ten seconds on `(a+)+$`), so a pattern from an artifact is refused BEFORE it
- * is compiled.
- *
- * Refused: a group repeated without bound (`+`, `*`, `{n,}`) or more than
- * MAX_BOUNDED_GROUP_REPEAT times whose body can match strings of different
- * lengths (it holds `*`, `+`, `?` or `{n,m}`) or offers alternatives:
- * `(a+)+`, `(?:a{1,4})+`, `(a|aa)+`, `(\w+\s?)*`, `(.*a){20}`. Allowed: a
- * repeated group of fixed-width pieces, `(?:,\d{3})+`; a short bounded repeat,
- * `(?:\S+\s+){0,3}`; alternation that is not repeated. Character classes
- * follow JavaScript's rules (`[]` and `[^]` close at once); an escaped
- * character is literal.
- *
- * It is a conservative check of these nested-repetition shapes, not a proof
- * that a pattern runs in linear time: polynomial cost from adjacent
- * quantifiers is not detected, nor is a shape it does not model. The control is
- * the pin: only an artifact this client was released with is ever compiled,
- * and its patterns are checked before release.
- */
-export function hasNestedRepetition(src: string): boolean {
-    type Frame = { varies: boolean; alternates: boolean };
-    const stack: Frame[] = [{ varies: false, alternates: false }];
-    /** The quantifier at `at`: whether it is unbounded, its maximum, whether the
-     *  width it matches varies (min ≠ max), and where it ends. */
-    const quantifier = (at: number): { unbounded: boolean; max: number; varies: boolean; end: number } | null => {
-        const lazy = (end: number) => end + (src[end] === "?" ? 1 : 0);
-        const ch = src[at];
-        if (ch === "*" || ch === "+") return { unbounded: true, max: Infinity, varies: true, end: lazy(at + 1) };
-        if (ch === "?") return { unbounded: false, max: 1, varies: true, end: lazy(at + 1) };
-        if (ch !== "{") return null;
-        const m = /^\{(\d+)(,(\d*))?\}/.exec(src.slice(at));
-        if (!m) return null;
-        const min = Number(m[1]);
-        const max = m[2] === undefined ? min : m[3] === "" ? Infinity : Number(m[3]);
-        return { unbounded: max === Infinity, max, varies: max !== min, end: lazy(at + m[0].length) };
-    };
-    /** After an atom: a quantifier of varying width makes the enclosing group's width vary. */
-    const afterAtom = (at: number): number => {
-        const q = quantifier(at);
-        if (!q) return at;
-        if (q.varies) stack[stack.length - 1].varies = true;
-        return q.end;
-    };
-    let i = 0;
-    while (i < src.length) {
-        const ch = src[i];
-        if (ch === "\\") { i = afterAtom(i + 2); continue; }
-        if (ch === "[") {
-            // JavaScript: the first unescaped "]" closes the class, even right
-            // after "[" or "[^" ("[]" matches nothing, "[^]" any character).
-            let j = i + 1;
-            if (src[j] === "^") j++;
-            while (j < src.length && src[j] !== "]") j += src[j] === "\\" ? 2 : 1;
-            i = afterAtom(j + 1);
-            continue;
-        }
-        if (ch === "(") {
-            stack.push({ varies: false, alternates: false });
-            i++;
-            if (src[i] === "?") {
-                // (?: (?= (?! (?<= (?<! or a named group (?<name>
-                if (src[i + 1] === "<" && src[i + 2] !== "=" && src[i + 2] !== "!") {
-                    const close = src.indexOf(">", i);
-                    if (close < 0) return true;
-                    i = close + 1;
-                } else {
-                    i += src[i + 1] === "<" ? 3 : 2;
-                }
-            }
-            continue;
-        }
-        if (ch === ")") {
-            if (stack.length === 1) return true;   // unbalanced
-            const body = stack.pop()!;
-            const parent = stack[stack.length - 1];
-            i++;
-            const q = quantifier(i);
-            if (q) {
-                if ((body.varies || body.alternates) && (q.unbounded || q.max > MAX_BOUNDED_GROUP_REPEAT)) return true;
-                if (q.varies) parent.varies = true;
-                i = q.end;
-            }
-            if (body.varies) parent.varies = true;
-            if (body.alternates) parent.alternates = true;
-            continue;
-        }
-        if (ch === "|") { stack[stack.length - 1].alternates = true; i++; continue; }
-        i = afterAtom(i + 1);
-    }
-    return stack.length !== 1;
-}
 
 /** Whether `^(?:src)$` matches `text` (a fragment that does not compile matches nothing). */
 const wholeMatch = (src: string, text: string): boolean => {
@@ -318,10 +224,11 @@ function pinned<T>(pinnedSha: string, parse: (bytes: string, sha: string) => T |
         return promise;
     };
     const reset = () => { generation++; cached = null; inflight = null; retryAt = 0; };
-    return { get, reset };
+    return { get, reset, peek: () => cached };
 }
 
-async function load<T>(o: LoadOptions, baseUrl: string, sha: string, parse: (bytes: string, sha: string) => T | null): Promise<T | null> {
+/** The artifact's exact bytes as the portal served them, verified to hash to `sha`, or null. */
+async function fetchVerified(o: LoadOptions, baseUrl: string, sha: string): Promise<Buffer | null> {
     const f = o.fetchImpl ?? fetch;
     const deadline = Date.now() + (o.deadlineMs ?? LOAD_DEADLINE_MS);
     const left = () => deadline - Date.now();
@@ -354,7 +261,44 @@ async function load<T>(o: LoadOptions, baseUrl: string, sha: string, parse: (byt
     const raw = Buffer.from(await res.arrayBuffer());
     if (raw.byteLength > MAX_ARTIFACT_BYTES) return null;
     if (createHash("sha256").update(raw).digest("hex") !== sha) return null;
-    return parse(raw.toString("utf8"), sha);
+    return raw;
+}
+
+async function load<T>(o: LoadOptions, baseUrl: string, sha: string, parse: (bytes: string, sha: string) => T | null): Promise<T | null> {
+    const raw = await fetchVerified(o, baseUrl, sha);
+    return raw ? parse(raw.toString("utf8"), sha) : null;
+}
+
+/** A pinned SAFETY policy: held in a slot that is read from the verified on-disk cache BEFORE the portal URL is considered, fetched
+ *  at most once at a time, written to disk once verified, and never dropped by a sign-in or sign-out. Without the artifact it is
+ *  absent. Never throws. */
+function safetyPinned<T>(slot: PolicySlot<T>, parse: (bytes: string, sha: string) => T | null, register: (value: T, source: "network") => void) {
+    let inflight: Promise<T | null> | null = null;
+    let retryAt = 0;
+    const get = async (o: LoadOptions = {}): Promise<T | null> => {
+        const local = slot.current();
+        if (local) return local;
+        if (o.cacheOnly) return null;
+        const baseUrl = resolvePortalBaseUrl();
+        if (!baseUrl) return null;
+        if (inflight) return inflight;
+        if (Date.now() < retryAt) return null;
+        const sha = o.expectSha256 ?? slot.pinSha();
+        const promise: Promise<T | null> = (async () => {
+            const raw = await fetchVerified(o, baseUrl, sha);
+            if (!raw) return null;
+            const text = raw.toString("utf8");
+            if (!Buffer.from(text, "utf8").equals(raw)) return null;   // canonical bytes only
+            const value = parse(text, sha);
+            if (value) { register(value, "network"); writePolicyCache(sha, raw); }
+            return value;
+        })().then(value => { if (!value) retryAt = Date.now() + RETRY_AFTER_MS; return value; })
+            .catch(() => { retryAt = Date.now() + RETRY_AFTER_MS; return null; })
+            .finally(() => { if (inflight === promise) inflight = null; });
+        inflight = promise;
+        return promise;
+    };
+    return Object.assign(get, { _reset: () => { inflight = null; retryAt = 0; slot._reset(); } });
 }
 
 const secondRead = pinned(SECOND_READ_POLICY_SHA256, parseSecondReadPolicy);
@@ -367,8 +311,31 @@ export const getAnswerCheckPolicy = (o: LoadOptions = {}) => answerCheck.get(o);
 /** The pinned classifier-input policy, or null. */
 export const getClassifierInputPolicy = (o: LoadOptions = {}) => classifierInput.get(o);
 
-/** Drops every cached policy; the next request loads them again. Called
- *  when the account changes (dashboard sign-in and sign-out). */
+const clinicalFloorLoad = safetyPinned(clinicalFloorSlot(), (b, h) => parseClinicalFloorPolicy(b, h), registerClinicalFloor);
+const classifierAddendaLoad = safetyPinned(classifierAddendaSlot(), (b, h) => parseClassifierAddendaPolicy(b, h), registerClassifierAddenda);
+/** The pinned clinical-floor policy (disk cache first, then the portal), or null: absent. */
+export const getClinicalFloorPolicy = (o: LoadOptions = {}) => clinicalFloorLoad(o);
+/** The pinned classifier-addenda table (disk cache first, then the portal), or null: absent. */
+export const getClassifierAddendaPolicy = (o: LoadOptions = {}) => classifierAddendaLoad(o);
+
+/** Per policy: the pin, where the policy in force came from, and whether one is loaded. The three on-device-only policies are held in
+ *  memory (network) and never on disk. */
+export type PolicyName = "second_read" | "answer_check" | "classifier_input" | "clinical_floor" | "classifier_addenda";
+export function policyProvenance(): Record<PolicyName, PolicyProvenance> {
+    const memory = (sha: string, held: boolean): PolicyProvenance => ({ sha, source: held ? "network" : "absent", loaded: held });
+    return {
+        second_read: memory(SECOND_READ_POLICY_SHA256, secondRead.peek() !== null),
+        answer_check: memory(ANSWER_CHECK_POLICY_SHA256, answerCheck.peek() !== null),
+        classifier_input: memory(CLASSIFIER_INPUT_POLICY_SHA256, classifierInput.peek() !== null),
+        clinical_floor: clinicalFloorProvenance(),
+        classifier_addenda: classifierAddendaProvenance(),
+    };
+}
+
+/** Drops every account-scoped cached policy; the next request loads them again. Called
+ *  when the account changes (dashboard sign-in and sign-out). The pinned SAFETY policies
+ *  (clinical floor, classifier addenda) are not account-scoped and are never dropped: they
+ *  are the same bytes for every account and live on disk. */
 export function clearInferencePolicies(): void {
     secondRead.reset();
     answerCheck.reset();
@@ -378,4 +345,9 @@ export function clearInferencePolicies(): void {
 /** Tests only. */
 export function _resetSecondReadPolicyForTest(): void {
     clearInferencePolicies();
+}
+/** Tests only: forgets the pinned safety policies too (memory and what was tried; never the disk). */
+export function _resetSafetyPoliciesForTest(): void {
+    clinicalFloorLoad._reset();
+    classifierAddendaLoad._reset();
 }

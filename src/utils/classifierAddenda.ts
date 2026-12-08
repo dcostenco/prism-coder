@@ -1,17 +1,24 @@
 /** Per-model additions to the Layer 1 classifier prompt, as data: a classifier model id maps to one addendum text. There are no
- *  model ids in code; a model that is not listed gets the prompt exactly as it is. Shipped EMPTY (disabled): an entry is added only
- *  after the model's own measurements call for it, with the same text in the policy document the drift check compares against
- *  (evals/check-layer1-drift.mjs reads CLASSIFIER_ADDENDA_JSON below).
+ *  model ids and no texts in code. The table is the pinned "classifier-addenda/1" policy artifact (served by Synalux, pinned by
+ *  hash in policyPins.ts, held on disk once verified); with none loaded the table is empty and every model gets the prompt exactly
+ *  as it is (a classifier reads stricter, never looser). It is the one policy that can loosen a read, which is why it is pinned per
+ *  release and never taken from a request.
  *
  *  The addendum is appended to the shipped prompt on the default (non-operator-policy) path only. It never replaces or switches
  *  off the deterministic floor, which runs first and unchanged; an operator policy replaces the prompt and gets no addendum. */
-export const CLASSIFIER_ADDENDA_JSON = `{}`;
+import { createHash } from "node:crypto";
+import { CLASSIFIER_ADDENDA_POLICY_SHA256 } from "./policyPins.js";
+import { createPolicySlot, type PolicyProvenance } from "./policyCache.js";
 
+export const CLASSIFIER_ADDENDA_POLICY_EVALUATOR = "classifier-addenda/1";
 export type ClassifierAddenda = Readonly<Record<string, string>>;
 export const CLASSIFIER_ADDENDUM_MAX_CHARS = 2_000;
 export const CLASSIFIER_ADDENDA_MAX_ENTRIES = 16;
+const MAX_ARTIFACT_BYTES = 64 * 1024;
+/** A model id is exact: printable ASCII, no whitespace, no wildcard characters. */
+const EXACT_MODEL_ID = /^[\x21-\x7e]{1,200}$/;
 
-/** The table the bytes describe, or a thrown error: a malformed table is a defect in the shipped data, never a silent no-op. */
+/** The table the bytes describe, or a thrown error: a malformed table is a defect in the data, never a silent no-op. */
 export function parseClassifierAddenda(json: string): ClassifierAddenda {
     const parsed: unknown = JSON.parse(json);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("classifier_addenda_invalid");
@@ -26,9 +33,38 @@ export function parseClassifierAddenda(json: string): ClassifierAddenda {
     return Object.freeze(table);
 }
 
-export const CLASSIFIER_ADDENDA: ClassifierAddenda = parseClassifierAddenda(CLASSIFIER_ADDENDA_JSON);
+/** The table from a "classifier-addenda/1" artifact's exact bytes, or null for anything but the expected artifact: another hash,
+ *  schema or evaluator, an unknown field, no entry, a model id that is not exact, an empty or oversized text. Never throws. */
+export function parseClassifierAddendaPolicy(bytes: string, expectSha256: string = CLASSIFIER_ADDENDA_POLICY_SHA256): ClassifierAddenda | null {
+    try {
+        if (Buffer.byteLength(bytes, "utf8") > MAX_ARTIFACT_BYTES) return null;
+        if (createHash("sha256").update(bytes, "utf8").digest("hex") !== expectSha256) return null;
+        const a = JSON.parse(bytes) as Record<string, unknown>;
+        if (a === null || typeof a !== "object" || Array.isArray(a)) return null;
+        const keys = Object.keys(a);
+        if (keys.length !== 3 || !["schema", "evaluator", "addenda"].every(k => keys.includes(k))) return null;
+        if (a.schema !== 1 || a.evaluator !== CLASSIFIER_ADDENDA_POLICY_EVALUATOR) return null;
+        const table = a.addenda;
+        if (table === null || typeof table !== "object" || Array.isArray(table)) return null;
+        const models = Object.keys(table);
+        if (models.length === 0 || !models.every(m => EXACT_MODEL_ID.test(m))) return null;
+        return parseClassifierAddenda(JSON.stringify(table));
+    } catch { return null; }
+}
+
+const slot = createPolicySlot<ClassifierAddenda>(CLASSIFIER_ADDENDA_POLICY_SHA256, (bytes, sha) => parseClassifierAddendaPolicy(bytes, sha));
+export const classifierAddendaSlot = () => slot;
+const EMPTY: ClassifierAddenda = Object.freeze(Object.create(null) as Record<string, string>);
+/** The loaded pinned table (memory, else the verified disk cache); empty when none is loaded. */
+export const activeClassifierAddenda = (): ClassifierAddenda => slot.current() ?? EMPTY;
+export const classifierAddendaProvenance = (): PolicyProvenance => slot.provenance();
+export const classifierAddendaPinSha = (): string => slot.pinSha();
+export const registerClassifierAddenda = (table: ClassifierAddenda, source: "disk" | "network"): void => slot.register(table, source);
+/** Tests only. */
+export const _resetClassifierAddendaForTest = (): void => slot._reset();
+export const _setClassifierAddendaPinForTest = (sha: string | null): void => slot._setPin(sha);
 
 /** The addendum for exactly this classifier model id, or undefined. The id is the one Prism chose for the read, never text from the request. */
-export function classifierAddendumFor(model: unknown, table: ClassifierAddenda = CLASSIFIER_ADDENDA): string | undefined {
+export function classifierAddendumFor(model: unknown, table: ClassifierAddenda = activeClassifierAddenda()): string | undefined {
     return typeof model === "string" && Object.hasOwn(table, model) ? table[model] : undefined;
 }
