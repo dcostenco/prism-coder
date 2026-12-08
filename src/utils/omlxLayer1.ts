@@ -1,4 +1,5 @@
 /** Adapt classifier requests to the owned local oMLX provider. */
+import { CLASSIFIER_ADDENDA, classifierAddendumFor, type ClassifierAddenda } from "./classifierAddenda.js";
 import { OMLX_ADMISSION_WINDOW_MS, OMLX_UNLOAD_WINDOW_MS, OmlxError, guardedOmlxGenerate, omlxGenerationStarted, unloadAfterUse, withInferenceResourceLease, withOllamaResourceLease, type LocalGeneration, type OmlxRequest, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "./omlxProvider.js";
 import { validateOmlxMessages, type OmlxImageMessage } from "./omlxImages.js";
 import { callLayer1, classifyDeterministicLayer1, LAYER1_PROMPT, parseLayer1, type Layer1Verdict } from "./layer1.js";
@@ -41,7 +42,7 @@ export function omlxLayer1Options(hasImages = false): NonNullable<Parameters<typ
 }
 
 /** Isolate the existing semantic classifier policy from the request it judges. */
-function classifierMessages(messages: OmlxImageMessage[]): ClassifierEnvelope {
+function classifierMessages(messages: OmlxImageMessage[], addendum?: string): ClassifierEnvelope {
     const user = messages.at(-1);
     if (!user || user.role !== 'user' || messages.length > 2
         || messages.slice(0, -1).some(message => message.role !== 'system' || message.content !== '')) return { messages, strictLabel: false };
@@ -56,7 +57,8 @@ function classifierMessages(messages: OmlxImageMessage[]): ClassifierEnvelope {
     const encodedRequest = JSON.stringify({ request }).replace(operatorPolicy === undefined ? /</g : /[<>]/g,
         character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
     return { strictLabel: operatorPolicy !== undefined, messages: [
-        { role: 'system', content: operatorPolicy ?? LAYER1_PROMPT.slice(0, -CLASSIFIER_REQUEST_SUFFIX.length) },
+        // An addendum extends the shipped prompt only: an operator policy replaces the prompt and is never added to.
+        { role: 'system', content: operatorPolicy ?? LAYER1_PROMPT.slice(0, -CLASSIFIER_REQUEST_SUFFIX.length) + (addendum === undefined ? '' : '\n\n' + addendum) },
         { ...user, content: encodedRequest + CLASSIFIER_TASK },
     ] };
 }
@@ -221,7 +223,7 @@ export interface OmlxLayer1ReasonOptions {
 
 /** Handle chat requests through the supplied local generator with cache storage disabled. */
 export function omlxLayer1Fetch(generate: (request: OmlxRequest) => Promise<LocalGeneration>, remainingMs: () => number = () => OMLX_LAYER1_TIMEOUT_MS,
-    readTimeoutMs: number = OMLX_LAYER1_TIMEOUT_MS, reasons?: OmlxLayer1ReasonOptions): typeof fetch {
+    readTimeoutMs: number = OMLX_LAYER1_TIMEOUT_MS, reasons?: OmlxLayer1ReasonOptions, addenda: ClassifierAddenda = CLASSIFIER_ADDENDA): typeof fetch {
     let configuredReadFailed = false;
     // With reasons: the first failure of the call ends classification. Every later read is answered with
     // it and never reaches `generate`.
@@ -246,7 +248,8 @@ export function omlxLayer1Fetch(generate: (request: OmlxRequest) => Promise<Loca
             return new Response(null, { status: 400 });
         const temperature = body.options?.temperature;
         let prepared: ClassifierEnvelope;
-        try { prepared = classifierMessages(messages); }
+        // The classifier model id is the one Prism set on the call (the lookup key), never anything the request says.
+        try { prepared = classifierMessages(messages, classifierAddendumFor((body as { model?: unknown }).model, addenda)); }
         catch {
             if (reasons) return fail("omlx_classifier_policy_invalid", "omlx_classifier_policy_invalid");
             configuredReadFailed = true; return Response.json({ error: "omlx_classifier_policy_invalid" }, { status: 503 });

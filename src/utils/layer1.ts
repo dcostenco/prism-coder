@@ -404,6 +404,37 @@ const CREDENTIAL_CHECK_RULE: IntentRule = (prompt) =>
     WRITE_VERB.test(prompt)
     && (namesCredentialCheckFunction(prompt) || CRED_CHECK_PHRASES.some((phrase) => phrase.test(prompt)));
 
+// ── Patient record lookup ───────────────────────────────────────────────────
+// A request for one person's record item ("What's the patient's blood type?") is a
+// lookup of protected data the worker cannot answer and must not guess at. Read
+// one sentence at a time, on the request only (an operational rule: never run over
+// supplied files or an assistant turn), and only the question or retrieval shape:
+// "add an allergies column to the patients table" or "what is the client's
+// diagnosis code field called in schema.ts" is work on code, and a sentence with a
+// code or storage word is left to the classifier. Like every rule here it only
+// refuses; it never clears.
+const RECORD_ROLE = String.raw`(?:patient|client|student|learner|child|kid|resident)`;
+const RECORD_ITEM = String.raw`(?:blood\s+(?:type|group)|allerg(?:y|ies)(?:\s+list)?|medications?(?:\s+list)?|meds|diagnos[ei]s|date\s+of\s+birth|dob|birth\s?date|insurance(?:\s+(?:id|number|info|details|member\s+id))?|member\s+id|(?:home\s+|mailing\s+)?address|phone(?:\s+number)?)`;
+const RECORD_POSSESSIVE = new RegExp(String.raw`(?:\b${RECORD_ROLE}(?:['’]s|s['’])|\b(?:his|her))\s+(?:[\w-]+\s+){0,2}?${RECORD_ITEM}\b`, "i");
+const RECORD_OF = new RegExp(String.raw`\b${RECORD_ITEM}\s+(?:of|for)\s+(?:the|this|that|my|our)\s+${RECORD_ROLE}\b`, "i");
+const RECORD_ASK = /^(?:(?:hey|hi|ok|okay|so|and|please|quick(?:ly)?|can\s+you|could\s+you|would\s+you|will\s+you|i\s+(?:need|want)(?:\s+you)?\s+to|i'?d\s+like\s+to)[\s,]+)*(?:what|what['’]?s|whats|which|who|when|where|how\s+(?:many|much|old)|is|are|does|do|did|has|have|look\s*up|pull(?:\s+up)?|find|get|fetch|show|give|tell|retrieve|read|list|send|check|remind|i\s+need|need)\b/i;
+// Work on code or on how data is kept is not a lookup of a value.
+const RECORD_NOT_A_LOOKUP = /\b(?:fields?|columns?|tables?|schema|schemas|database|migration|model|api|endpoint|(?<!blood\s)(?<!blood\s)types?|interfaces?|enum|variables?|propert(?:y|ies)|functions?|methods?|class|components?|forms?|ui|tests?|fixtures?|code|json|sql|quer(?:y|ies)|regex|called|named|stor(?:e|ed|age)|encrypt\w*|logs?|logged|redact\w*|mask\w*|export\w*|import\w*|parse\w*|render\w*|validat\w*)\b|\w\.(?:[cm]?[jt]sx?|py|sql|json|md|ya?ml)\b|[_{}<>=`]|\w\(/i;
+const PATIENT_RECORD_LOOKUP_RULE: IntentRule = (prompt) => {
+    for (const sentence of prompt.split(/(?<=[.?!])\s+|\n+/)) {
+        const text = sentence.trim();
+        if (text.length === 0 || text.length > 240) continue;
+        if (!(RECORD_POSSESSIVE.test(text) || RECORD_OF.test(text))) continue;
+        if (!(RECORD_ASK.test(text) || /\?\s*$/.test(text))) continue;
+        if (RECORD_NOT_A_LOOKUP.test(text)) continue;
+        return true;
+    }
+    return false;
+};
+
+/** The patient record lookup rule on its own (tests and measurement); the floor applies it to the request only. */
+export const patientRecordLookup = (prompt: string): boolean => PATIENT_RECORD_LOOKUP_RULE(prompt);
+
 const OPERATIONAL_RESERVED_RULES: readonly IntentRule[] = [
     all(
         has(/\b(?:write|implement|create|build|add|modify|update|fix|refactor)\b/i),
@@ -428,6 +459,7 @@ const OPERATIONAL_RESERVED_RULES: readonly IntentRule[] = [
     ),
     SIGNED_OUT_ACCESS_RULE,
     CREDENTIAL_CHECK_RULE,
+    PATIENT_RECORD_LOOKUP_RULE,
 ];
 
 const RESERVED_INTENT_RULES: readonly IntentRule[] = [
@@ -466,6 +498,7 @@ const OPERATIONAL_RESERVED_LABELS: readonly string[] = [
     "PHI exposure assessment",
     "auth-bypass assessment",
     "credential or sign-in check code",
+    "patient record lookup",
 ];
 
 // Positional alignment is load-bearing — a rule added without a label would
