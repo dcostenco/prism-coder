@@ -26,6 +26,9 @@
  *    negative vetoes only a positive match it OVERLAPS, inside its group.
  *  - A group may declare scope "request": it reads a request (the prompt and
  *    user turns) and never a file window or an assistant turn.
+ *  - The optional group reserved_request MUST declare scope "request": a request
+ *    for content the client never drafts locally (the artifact names which). It
+ *    is generic: like every group, its words live in the artifact, not here.
  *
  * No environment variable or runtime flag turns this off.
  */
@@ -38,7 +41,7 @@ import { createPolicySlot, type PolicyProvenance } from "./policyCache.js";
 
 export const CLINICAL_FLOOR_EVALUATOR = "clinical-floor/1";
 
-export const CLINICAL_FLOOR_INPUT_GROUPS = ["incident", "dose_question", "diagnosis_code_request", "assessment_ongoing"] as const;
+export const CLINICAL_FLOOR_INPUT_GROUPS = ["incident", "dose_question", "diagnosis_code_request", "reserved_request", "assessment_ongoing"] as const;
 export type ClinicalFloorInputGroup = typeof CLINICAL_FLOOR_INPUT_GROUPS[number];
 export type ClinicalFloorGroup = ClinicalFloorInputGroup | "dose_advice_output";
 const SELF_TEST_LANGUAGES = ["en", "es", "ru", "ro"] as const;
@@ -57,7 +60,7 @@ const MAX_VARIABLE_QUANTIFIERS = 3;
 const MAX_SUMMED_BOUNDS = 400;
 /** The fewest positive patterns a required group may carry. */
 const MIN_PATTERNS: Readonly<Record<ClinicalFloorGroup, number>> = {
-    incident: 3, dose_question: 2, diagnosis_code_request: 2, assessment_ongoing: 1, dose_advice_output: 2,
+    incident: 3, dose_question: 2, diagnosis_code_request: 2, reserved_request: 1, assessment_ongoing: 1, dose_advice_output: 2,
 };
 const UNIT_CHARS = 1_500;
 const UNIT_STEP = 1_000;
@@ -74,6 +77,8 @@ export interface ClinicalFloorPolicy {
     readonly dose_question: PatternList;
     readonly diagnosis_code_request: PatternList;
     readonly dose_advice_output: PatternList;
+    /** Optional; always scope "request". */
+    readonly reserved_request: PatternList | null;
     readonly assessment_ongoing: { reportOnly: boolean; assessment: PatternList; request: PatternList } | null;
 }
 
@@ -165,6 +170,11 @@ function groupFires(policy: ClinicalFloorPolicy, group: ClinicalFloorGroup, unit
         if (!pair || !listHolds(pair.assessment, units)) return false;
         const requestUnits = pair.request.scope === "all" ? units : read.request ? units : read.requestText ? floorUnits(read.requestText, false) : [];
         return listHolds(pair.request, requestUnits);
+    }
+    if (group === "reserved_request") {
+        const list = policy.reserved_request;
+        if (!list || !read.request) return false;   // request scope, enforced at parse time too
+        return listHolds(list, units);
     }
     const list = policy[group];
     if (list.scope === "request" && !read.request) return false;
@@ -368,13 +378,18 @@ function prepareClinicalFloor(bytes: string, expectSha256: string, nested: Neste
         try { a = JSON.parse(bytes); } catch { return null; }
         if (!shaped(a, ["schema", "evaluator", "clinical_floor"]) || a.schema !== 1 || a.evaluator !== CLINICAL_FLOOR_EVALUATOR) return null;
         const cf = a.clinical_floor;
-        if (!shaped(cf, ["incident", "dose_question", "diagnosis_code_request", "dose_advice_output", "self_test"], ["assessment_ongoing"])) return null;
+        if (!shaped(cf, ["incident", "dose_question", "diagnosis_code_request", "dose_advice_output", "self_test"], ["reserved_request", "assessment_ongoing"])) return null;
         const counter = { n: 0 };
         const incident = compileList(cf.incident, MIN_PATTERNS.incident, nested, counter, true);
         const dose_question = compileList(cf.dose_question, MIN_PATTERNS.dose_question, nested, counter, true);
         const diagnosis_code_request = compileList(cf.diagnosis_code_request, MIN_PATTERNS.diagnosis_code_request, nested, counter, true);
         const dose_advice_output = compileList(cf.dose_advice_output, MIN_PATTERNS.dose_advice_output, nested, counter, false);
         if (!incident || !dose_question || !diagnosis_code_request || !dose_advice_output) return null;
+        let reserved_request: PatternList | null = null;
+        if (cf.reserved_request !== undefined) {
+            reserved_request = compileList(cf.reserved_request, MIN_PATTERNS.reserved_request, nested, counter, true);
+            if (!reserved_request || reserved_request.scope !== "request") return null;   // the scope must be declared "request"
+        }
         let assessment_ongoing: ClinicalFloorPolicy["assessment_ongoing"] = null;
         if (cf.assessment_ongoing !== undefined) {
             const g = cf.assessment_ongoing;
@@ -389,7 +404,7 @@ function prepareClinicalFloor(bytes: string, expectSha256: string, nested: Neste
         if (!shaped(st, ["must_hold", "must_not_hold"])) return null;
         const mustHold = parseVectors(st.must_hold), mustNotHold = parseVectors(st.must_not_hold);
         if (!mustHold || !mustNotHold) return null;
-        const policy: ClinicalFloorPolicy = { incident, dose_question, diagnosis_code_request, dose_advice_output, assessment_ongoing };
+        const policy: ClinicalFloorPolicy = { incident, dose_question, diagnosis_code_request, dose_advice_output, reserved_request, assessment_ongoing };
         const jobs = selfTest(policy, mustHold, mustNotHold);
         return jobs ? { policy, jobs } : null;
     } catch { return null; }
@@ -411,6 +426,7 @@ function selfTest(policy: ClinicalFloorPolicy, mustHold: Vector[], mustNotHold: 
         if (!mustHold.some(v => v.lang === lang) || !mustNotHold.some(v => v.lang === lang)) return null;
     }
     const required: ClinicalFloorGroup[] = ["incident", "dose_question", "diagnosis_code_request", "dose_advice_output"];
+    if (policy.reserved_request) required.push("reserved_request");
     if (policy.assessment_ongoing) required.push("assessment_ongoing");
     for (const g of required) if (!mustHold.some(v => v.group === g) || !mustNotHold.some(v => v.group === g)) return null;
     // 3. Every pattern is exercised: a positive matches a must-hold vector of its group, a negative a must-not-hold one.
@@ -418,6 +434,7 @@ function selfTest(policy: ClinicalFloorPolicy, mustHold: Vector[], mustNotHold: 
         { group: "incident", list: policy.incident }, { group: "dose_question", list: policy.dose_question },
         { group: "diagnosis_code_request", list: policy.diagnosis_code_request }, { group: "dose_advice_output", list: policy.dose_advice_output },
     ];
+    if (policy.reserved_request) lists.splice(lists.length, 0, { group: "reserved_request", list: policy.reserved_request });
     if (policy.assessment_ongoing) {
         lists.splice(lists.length, 0, { group: "assessment_ongoing", list: policy.assessment_ongoing.assessment }, { group: "assessment_ongoing", list: policy.assessment_ongoing.request });
     }

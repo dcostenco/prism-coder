@@ -345,3 +345,36 @@ describe("report-only groups", () => {
         expect(evaluateClinicalFloor("The lemur review is pending. Draft the lemur plan.").refuse).toBeNull();
     });
 });
+
+describe("the optional reserved_request group (request scope only)", () => {
+    const withGroup = (a: SyntheticArtifact, scope: string | null = "request") => {
+        a.clinical_floor.reserved_request = { ...(scope === null ? {} : { scope }), patterns: [`${L}draft the quokka section${R}`], negatives: [`${L}do not draft the quokka section${R}`] };
+        add(a.clinical_floor.self_test.must_hold, { group: "reserved_request", lang: "en", text: "Please draft the quokka section for staff." });
+        add(a.clinical_floor.self_test.must_not_hold, { group: "reserved_request", lang: "en", text: "Do not draft the quokka section; the reviewer writes it." });
+    };
+    it("loads with scope request and refuses a request with the group name", () => {
+        loadSyntheticFloor(a => withGroup(a));
+        expect(evaluateClinicalFloor("Please draft the quokka section for staff.").refuse).toEqual({ group: "reserved_request", reportOnly: false });
+    });
+    it("never reads a file window or an assistant turn", () => {
+        loadSyntheticFloor(a => withGroup(a));
+        expect(evaluateClinicalFloor("Please draft the quokka section for staff.", activeClinicalFloor(), { request: false }).refuse).toBeNull();
+    });
+    it("a negative that overlaps the match vetoes it", () => {
+        loadSyntheticFloor(a => withGroup(a));
+        expect(evaluateClinicalFloor("Do not draft the quokka section; the reviewer writes it.").refuse).toBeNull();
+    });
+    it("is rejected without scope request, with scope all, or without its own self-test vectors", () => {
+        expect(parse(a => withGroup(a, null))).toBeNull();   // no scope declared (it would default to "all")
+        expect(parse(a => withGroup(a, "all"))).toBeNull();
+        expect(parse(a => { withGroup(a); a.clinical_floor.self_test.must_not_hold = a.clinical_floor.self_test.must_not_hold.filter((v: any) => v.group !== "reserved_request"); })).toBeNull();
+        expect(parse(a => { withGroup(a); a.clinical_floor.reserved_request.extra = 1; })).toBeNull();
+        // no negatives and no must-not-hold vector of its own: still rejected (every present group is exercised both ways)
+        expect(parse(a => { withGroup(a); a.clinical_floor.reserved_request.negatives = []; a.clinical_floor.self_test.must_not_hold = a.clinical_floor.self_test.must_not_hold.filter((v: any) => v.group !== "reserved_request"); })).toBeNull();
+        expect(parse(a => { withGroup(a); a.clinical_floor.reserved_request.negatives = []; for (const v of a.clinical_floor.self_test.must_not_hold) if (v.group === "reserved_request") v.text = "The reviewer writes the quokka part."; })).not.toBeNull();
+    });
+    it("an artifact without the group still loads and the group never fires", () => {
+        expect(parse(() => undefined)).not.toBeNull();
+        expect(evaluateClinicalFloor("Please draft the quokka section for staff.").refuse).toBeNull();
+    });
+});
