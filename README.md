@@ -94,10 +94,7 @@ executes reviewed local tasks. A host or Synalux cloud role must be handled by
 its host/cloud executor; Prism refuses to replace it with a local worker.
 An explicit local task choice can override the saved role.
 
-![Local AI coding model selectors with separate coder and reviewer assignments](docs/screenshots/local-ai-coding-models.png)
-
-*The screenshot shows the model-selector detail. The current dashboard also
-includes the execution-role controls described in the table above.*
+![Local AI Models panel with coder and reviewer execution roles, the preferred coding backend, and the oMLX coder model with its memory estimates](docs/screenshots/local-ai-coding-models.png)
 
 **Images have their own choice.** Select an oMLX vision model under **Image
 model**, then **Save image preference**. It may be the same model used for

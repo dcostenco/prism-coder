@@ -307,6 +307,8 @@ context window. The page shows, for each listed model, the numbers admission
 uses (the server's size, the context window, the memory available now and the
 reserve). They are inputs, not a promise that a model will fit.
 
+![Fallback models for the coder and reviewer roles, each listed model with its server size, context window, memory available now and reserve](screenshots/local-coding-fallback-models.png)
+
 When a request uses the **saved** role model (no `local_model` on the call), and
 that model cannot start, Prism tries the listed models in order on the same
 server. Only a refusal **before any generation has started** moves on:

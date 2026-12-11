@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.6 — unreleased
 
+- Docs: the README's Local AI Models screenshot now shows the current panel (execution roles, backend, coder memory estimates), `docs/omlx.md` shows the Fallback models section, and seven screenshots that nothing referenced were removed.
 - An Ollama model is now unloaded only by the last request of the process that uses it: a
   request that finishes while another still uses the model reports `in_use` and leaves it,
   and a request that wants a model while an unload of it runs waits for it. The unload is sent
