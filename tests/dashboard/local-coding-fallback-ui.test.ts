@@ -154,6 +154,8 @@ describe("tuning", () => {
             expect(inputStyle.padding).toBe(selectStyle.padding);
             expect(declarationsFor(input)).toEqual(expected);
         }
+        const focusRule = rules.find(rule => rule.selectorText === ".setting-input:focus-visible");
+        expect(focusRule?.style.getPropertyValue("outline").trim(), "settings inputs need a focus-visible outline").toBeTruthy();
     });
     it("shows each value with its bounds, the reserve in GiB, and saves bounded numbers", async () => {
         const f = fixture({ tuning: { maxFallbacks: 2, reserveBytes: 4 * GIB } });
