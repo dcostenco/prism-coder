@@ -2,7 +2,7 @@
 
 **Give your AI agent memory that lasts — and see the cloud tokens it never had to spend.** Persistent sessions, knowledge graphs, offline tool-routing, and an auditable savings meter. Fully local and free.
 
-> **Current release: v20.22.5 — oMLX coding, review, and images**
+> **Versiunea curentă: v20.23.0 — politici fixate și corecții în panoul de control**
 > Save exact coder and reviewer assignments, including models from an existing
 > or managed oMLX server. The image model has its own setting. Compatible oMLX
 > servers support controlled PNG requests with local screening. See the
@@ -243,6 +243,12 @@ or by re-enabling after each run.
 
 <details>
 <summary>Release history (optional)</summary>
+
+## Noutăți în v20.23.0
+
+- Prism preia din portalul Synalux politica de siguranță clinică minimă și anexele clasificatorului fixate prin hash. Verifică hashurile și stochează fișierele în cache.
+- Câmpurile de reglaj folosesc tema întunecată a setărilor. Detaliile rolurilor de execuție apar doar la transferul către gazdă sau când o opțiune salvată nu este disponibilă.
+- Au fost actualizate documentația și capturile de ecran pentru setările AI locale.
 
 ## What's New in v20.22.5
 

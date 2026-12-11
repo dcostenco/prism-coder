@@ -294,6 +294,27 @@ advertisement or successful setup is not a coding-quality qualification.
 The dashboard workflow is tested with controlled downloads/provider state. A
 fresh-machine full download/install has not yet been qualified.
 
+## Tested configuration
+
+| Model | Role in our testing |
+|---|---|
+| [Qwen4 35B-A3B oQ3e MTP](https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ3e-mtp) (revision `ef6dc3d4873ef511aa6303ee7975250b15664bff`) | Coder, reviewer and safety classifier, the current configuration |
+| [prism-coder 9B, 8-bit MLX](https://huggingface.co/dcostenco/prism-coder-9b-mlx-8bit) | Saved fallback for the coder and reviewer roles; the safety classifier before Qwen4 |
+| [Ternary Bonsai 2.5 27B, 2-bit MLX](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit) | Tested earlier as coder, reviewer and classifier; no longer used |
+
+Qwen4 needs about 19 GB of memory when loaded. In oMLX, enable
+`trust_remote_code` and confirm the model's code files. Enable oMLX's SSD offload
+for the lookup table.
+
+The safety classifier is qualified on English input only. It can refuse
+legitimate requests. If it refuses, stop and review the request to determine
+whether it is legitimate.
+
+Choose models in **Settings → Local AI**. This list provides no defaults or model
+recommendations. The starter pack is unchanged.
+
+Every local result needs review before use.
+
 ## Fallback models, tuning and the safety model
 
 All three live under **Settings → Local AI → Models** and change nothing until you

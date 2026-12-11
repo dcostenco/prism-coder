@@ -1,7 +1,6 @@
 /**
- * The SHIPPED state before any clinical-floor content exists: no policy loaded (the pin names an artifact nothing serves). The global test setup
- * loads a synthetic policy so the rest of the suite meets the state a production device has once the content ships; this file runs the key
- * handler behaviours in the other state, with a policy unloaded before every test.
+ * The fallback state before either release artifact is loaded. The global test setup loads a synthetic floor for other tests.
+ * This file exercises handler behaviour with that floor unloaded before every test.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { _resetLayer1HistoryCacheForTest, prismInferHandler, runInfer, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";

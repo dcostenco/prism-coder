@@ -2,9 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## 20.22.6 — unreleased
+## 20.23.0 — unreleased
 
+- The clinical floor and classifier addenda are pinned by SHA-256. Prism fetches the artifacts by hash from the Synalux portal and caches them after verification. The package contains the pins and evaluators only.
+- Settings inputs, including the Tuning fields, match the dialog's dark selects and show a visible keyboard focus outline.
+- Execution-role dropdowns show the full detail below the selection only for host handoffs and unavailable saved choices.
 - Docs: the README's Local AI Models screenshot now shows the current panel (execution roles, backend, coder memory estimates), `docs/omlx.md` shows the Fallback models section, and seven screenshots that nothing referenced were removed.
+- Docs: a [Tested configuration](docs/omlx.md#tested-configuration) section in docs/omlx.md lists the models this release was tested with, with links
 - An Ollama model is now unloaded only by the last request of the process that uses it: a
   request that finishes while another still uses the model reports `in_use` and leaves it,
   and a request that wants a model while an unload of it runs waits for it. The unload is sent
@@ -25,8 +29,7 @@ All notable changes to this project will be documented in this file.
   "mommy gone"; "I am not sad" is not one). Limits: a request with files attached is not the whole
   text, and the cloud reserved flag and label are read over the screened conversation text, assistant
   turns included, so they can name one of these rules for an assistant turn's words.
-- A per-model classifier prompt addendum is data (`src/utils/classifierAddenda.ts`), shipped empty:
-  a listed classifier model id gets its text after the standard prompt; an operator policy gets none.
+- The Synalux portal serves the pinned classifier addenda table. For a listed classifier, Prism appends the corresponding text to the standard prompt. Operator policies use their own prompts.
 - A model that is kept loaded is marked on its owned oMLX requests (`keep_loaded: true` in the
   request body, only when true, from the served model's own Keep loaded setting), so a server that
   reclaims an unpinned model after an owned execution leaves it loaded. An older server ignores

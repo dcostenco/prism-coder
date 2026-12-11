@@ -535,10 +535,13 @@ export function renderDashboardHTML(version: string): string {
       background: white; transition: transform 0.3s;
     }
     .toggle.active::after { transform: translateX(20px); }
-    .setting-select {
+    .setting-select, .setting-input {
       background: var(--bg-primary); border: 1px solid var(--border-glass);
       color: var(--text-primary); padding: 0.4rem 0.6rem;
       border-radius: 6px; font-size: 0.8rem; font-family: var(--font-sans);
+    }
+    .setting-input:focus-visible {
+      outline: 2px solid var(--accent-purple); outline-offset: 2px;
     }
     .setting-section {
       font-size: 0.7rem; font-weight: 600; text-transform: uppercase;

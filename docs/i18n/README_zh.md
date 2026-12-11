@@ -2,7 +2,7 @@
 
 **Give your AI agent memory that lasts — and see the cloud tokens it never had to spend.** Persistent sessions, knowledge graphs, offline tool-routing, and an auditable savings meter. Fully local and free.
 
-> **Current release: v20.22.5 — oMLX coding, review, and images**
+> **当前版本：v20.23.0 — 固定策略版本与仪表板修复**
 > Save exact coder and reviewer assignments, including models from an existing
 > or managed oMLX server. The image model has its own setting. Compatible oMLX
 > servers support controlled PNG requests with local screening. See the
@@ -243,6 +243,12 @@ or by re-enabling after each run.
 
 <details>
 <summary>Release history (optional)</summary>
+
+## v20.23.0 更新内容
+
+- Prism 从 Synalux 门户获取按哈希固定的临床安全底线策略和分类器附录，验证哈希值后将其缓存。
+- 调优输入框与深色设置界面保持一致。仅在移交给宿主或已保存的选项不可用时显示执行角色详情。
+- 更新了本地 AI 设置文档和屏幕截图。
 
 ## What's New in v20.22.5
 

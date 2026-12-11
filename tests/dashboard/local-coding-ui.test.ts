@@ -9,7 +9,7 @@ function fixture(availableMemoryBytes: number | null = 20 * 1024 ** 3) {
     const posts: any[] = [];
     let discoveryErrors: any = {};
     let inventory = [{ id: "new/build", loaded: false, weightBytes: 12 * 1024 ** 3 }];
-    const dom = new JSDOM(localCodingPanelHTML(), { url: "http://127.0.0.1", runScripts: "outside-only" }); windows.push(dom);
+    const dom = new JSDOM(localCodingPanelHTML(), { url: "http://127.0.0.1", runScripts: "dangerously" }); windows.push(dom);
     dom.window.fetch = async (_url: any, init: any) => {
         if (init?.method === "POST") { const body = JSON.parse(init.body); posts.push(body);
             if (String(_url).endsWith('/image-preferences')) {
@@ -128,6 +128,42 @@ describe("local model assignment controls", () => {
         expect(f.posts[0]).toEqual({assignments:{coder:{runtime:'synalux'},reviewer:{runtime:'host',profile:'b'.repeat(64)}},revision:'a'.repeat(64)});
         expect(coder.value).toBe(JSON.stringify({runtime:'synalux'})); expect(reviewer.value).toContain('host');
         expect(f.dom.window.document.getElementById('execution-role-status')!.textContent).toContain('No models were loaded');
+    });
+    it('shows execution role detail only for a host handoff or an unavailable saved choice', async () => {
+        const f = fixture();
+        await f.load();
+        const { document, Event } = f.dom.window;
+        const coder = document.querySelector<HTMLSelectElement>('#execution-role-coder')!;
+        const detail = document.getElementById('execution-role-coder-detail')!;
+        function selectRuntime(runtime: string) {
+            const option = [...coder.options].find(choice => JSON.parse(choice.value).runtime === runtime)!;
+            coder.value = option.value;
+            coder.dispatchEvent(new Event('change', { bubbles: true }));
+            return option;
+        }
+        function expectHiddenDetail() {
+            expect(detail.textContent).toBe('');
+            expect(detail.hidden).toBe(true);
+        }
+
+        expectHiddenDetail();
+        const host = selectRuntime('host');
+        expect(detail.textContent).toBe(host.textContent);
+        expect(detail.textContent).toContain('configured, execution unproved');
+        expect(detail.hidden).toBe(false);
+        expect(detail.getAttribute('aria-live')).toBe('polite');
+        selectRuntime('auto');
+        expectHiddenDetail();
+        selectRuntime('host');
+        const local = selectRuntime('omlx');
+        expectHiddenDetail();
+
+        await (f.dom.window as any).saveExecutionRoles({ preventDefault() {} });
+        f.removeModel();
+        await (f.dom.window as any).loadLocalCoding(true);
+        expect(coder.value).toBe(local.value);
+        expect(detail.textContent).toContain('Unavailable saved choice');
+        expect(detail.hidden).toBe(false);
     });
     it('an inventory refresh cannot lend a stale edited form a newer revision', async () => {
         const f = fixture(); await f.load(); f.externalChange(); await f.load(); await f.save();

@@ -31,7 +31,7 @@ export function localCodingPanelHTML(): string {
       <section aria-labelledby="local-ai-models-title"><h3 class="setting-section" id="local-ai-models-title" style="margin-top:24px">2. Models</h3>
       <p class="setting-desc">Models are detected from your servers. The same model may serve coder and reviewer. Unavailable IDs stay saved; explicit task choices take precedence. Ollama uses its configured local connection.</p>
       <form onsubmit="saveExecutionRoles(event)" style="display:grid;gap:12px;margin-top:18px">
-        ${["coder", "reviewer"].map(role => `<label class="setting-label" for="execution-role-${role}">${role === "coder" ? "Coder" : "Reviewer"} execution</label><select class="setting-select" id="execution-role-${role}" style="width:100%" onchange="renderExecutionRoleDetail('${role}')" disabled></select><p class="setting-desc" id="execution-role-${role}-detail" style="margin:0;overflow-wrap:anywhere" aria-live="polite"></p>`).join("")}
+        ${["coder", "reviewer"].map(role => `<label class="setting-label" for="execution-role-${role}">${role === "coder" ? "Coder" : "Reviewer"} execution</label><select class="setting-select" id="execution-role-${role}" style="width:100%" onchange="renderExecutionRoleDetail('${role}')" disabled></select><p class="setting-desc" id="execution-role-${role}-detail" style="margin:0;overflow-wrap:anywhere" aria-live="polite" hidden></p>`).join("")}
         <p class="setting-desc">Auto follows the local preferences and plan fallback policy. Exact local choices never switch backend or cloud, and a task that names its own model never switches model. A saved oMLX role model may fall back to its listed fallback models, below, before any generation has started. Synalux-managed cloud uses your Synalux plan. Developer subscriptions do not supply API credits.</p>
         <button class="skill-save-btn" id="execution-role-save" type="submit" disabled>Save execution roles</button>
         <p class="setting-desc" id="execution-role-status" aria-live="polite"></p>
@@ -92,20 +92,29 @@ var localCodingRevision = '';
 function renderExecutionRoleDetail(role) {
     var select = document.getElementById('execution-role-' + role);
     var option = select.options[select.selectedIndex];
-    document.getElementById('execution-role-' + role + '-detail').textContent = option ? option.textContent : '';
+    var detail = document.getElementById('execution-role-' + role + '-detail');
+    var showDetail = option && option.hasAttribute('data-show-detail');
+    detail.hidden = !showDetail;
+    detail.textContent = showDetail ? option.textContent : '';
 }
 function renderExecutionRoles(data) {
     var catalog = data.executionCatalog || {}, hosts = catalog.hosts || [];
     ['coder','reviewer'].forEach(function(role) {
         var select = document.getElementById('execution-role-' + role), assigned = data.assignments && data.assignments[role] || {runtime:'auto'};
         select.textContent = '';
-        function add(value, label) { var option = document.createElement('option'); option.value = JSON.stringify(value); option.textContent = label; select.appendChild(option); }
+        function add(value, label, showDetail) {
+            var option = document.createElement('option');
+            option.value = JSON.stringify(value);
+            option.textContent = label;
+            if (showDetail) option.setAttribute('data-show-detail', '');
+            select.appendChild(option);
+        }
         add({runtime:'auto'}, 'Auto — use local preferences and plan policy');
         ['omlx','ollama'].forEach(function(backend) { localCodingModels[backend].forEach(function(model) { add({runtime:backend,model:model.id}, backend + ' · ' + model.id); }); });
         add({runtime:'synalux'}, 'Synalux-managed cloud · ' + (catalog.cloud && catalog.cloud.status || 'unknown'));
-        hosts.forEach(function(host) { add({runtime:'host',profile:host.id}, 'Host handoff · ' + host.provider + ' · ' + host.model + (host.effort ? ' · ' + host.effort : '') + ' · configured, execution unproved'); });
+        hosts.forEach(function(host) { add({runtime:'host',profile:host.id}, 'Host handoff · ' + host.provider + ' · ' + host.model + (host.effort ? ' · ' + host.effort : '') + ' · configured, execution unproved', true); });
         var encoded = JSON.stringify(assigned);
-        if (!Array.prototype.some.call(select.options, function(option) { return option.value === encoded; })) add(assigned, 'Unavailable saved choice · ' + assigned.runtime + (assigned.model ? ' · ' + assigned.model : ''));
+        if (!Array.prototype.some.call(select.options, function(option) { return option.value === encoded; })) add(assigned, 'Unavailable saved choice · ' + assigned.runtime + (assigned.model ? ' · ' + assigned.model : ''), true);
         select.value = encoded; select.disabled = !data.canManage || localCodingBusy;
         renderExecutionRoleDetail(role);
     });

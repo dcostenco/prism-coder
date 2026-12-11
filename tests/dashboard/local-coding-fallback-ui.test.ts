@@ -5,7 +5,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
 import { localCodingPanelHTML, localCodingScript } from "../../src/dashboard/localCodingUI.js";
-import { LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS } from "../../src/utils/localCodingTuning.js";
+import { renderDashboardHTML } from "../../src/dashboard/ui.js";
+import { LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, LOCAL_CODING_TUNING_FIELDS } from "../../src/utils/localCodingTuning.js";
 
 const GIB = 1024 ** 3;
 const PRIMARY = "synthetic-page-primary";
@@ -15,13 +16,14 @@ const windows: JSDOM[] = [];
 afterEach(() => { windows.splice(0).forEach(dom => dom.window.close()); });
 
 interface Options { lists?: Record<string, string[]>; limit?: number; locked?: "environment" | "policy" | null; saved?: string | null; invalid?: boolean;
-    inventory?: Array<Record<string, unknown>>; tuning?: Record<string, number>; tuningInvalid?: boolean }
+    inventory?: Array<Record<string, unknown>>; tuning?: Record<string, number>; tuningInvalid?: boolean; fullDashboard?: boolean }
 function fixture(options: Options = {}) {
     let revision = "a".repeat(64);
     const posts: Array<{ path: string; body: any }> = [];
     const state = { lists: { coder: [] as string[], reviewer: [] as string[], ...(options.lists ?? {}) }, tuning: { ...LOCAL_CODING_TUNING_DEFAULTS, ...(options.tuning ?? {}) }, saved: options.saved ?? null };
     const inventory = options.inventory ?? [PRIMARY, ...MODELS, CLASSIFIER].map(id => ({ id, loaded: false, weightBytes: 6 * GIB, contextTokens: 32_768, residentEstimateBytes: 6 * GIB }));
-    const dom = new JSDOM(localCodingPanelHTML(), { url: "http://127.0.0.1", runScripts: "outside-only" }); windows.push(dom);
+    const html = options.fullDashboard ? renderDashboardHTML("test") : localCodingPanelHTML();
+    const dom = new JSDOM(html, { url: "http://127.0.0.1", runScripts: "outside-only" }); windows.push(dom);
     const reply = (body: unknown, ok = true) => ({ ok, json: async () => body }) as Response;
     dom.window.fetch = async (url: any, init: any) => {
         const path = String(url).replace("/api/local-coding", "");
@@ -125,6 +127,34 @@ describe("fallback models", () => {
 });
 
 describe("tuning", () => {
+    it("styles settings inputs with the same dashboard surface and typography as selects", async () => {
+        const f = fixture({ fullDashboard: true });
+        await f.load();
+        const document = f.dom.window.document;
+        const select = f.el("local-coding-backend");
+        const inputs = [...document.querySelectorAll("input.setting-input")];
+        expect(inputs).toHaveLength(LOCAL_CODING_TUNING_FIELDS.length + 2);
+        expect(f.el("local-tuning-maxFallbacks")).toHaveProperty("disabled", false);
+
+        // JSDOM computes padding and radius but cannot resolve the background custom property.
+        const rules = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules])
+            .filter((rule): rule is CSSStyleRule => "selectorText" in rule);
+        const settingProperties = ["background", "border", "color", "padding", "border-radius", "font-size", "font-family"];
+        const declarationsFor = (element: Element) => {
+            const style = rules.find(rule => element.matches(rule.selectorText) &&
+                settingProperties.every(property => rule.style.getPropertyValue(property)))?.style;
+            return settingProperties.map(property => style?.getPropertyValue(property));
+        };
+        const expected = declarationsFor(select);
+        expect(expected[0]).toBe("var(--bg-primary)");
+        const selectStyle = f.dom.window.getComputedStyle(select);
+        for (const input of inputs) {
+            const inputStyle = f.dom.window.getComputedStyle(input);
+            expect(inputStyle.borderRadius).toBe(selectStyle.borderRadius);
+            expect(inputStyle.padding).toBe(selectStyle.padding);
+            expect(declarationsFor(input)).toEqual(expected);
+        }
+    });
     it("shows each value with its bounds, the reserve in GiB, and saves bounded numbers", async () => {
         const f = fixture({ tuning: { maxFallbacks: 2, reserveBytes: 4 * GIB } });
         await f.load();
