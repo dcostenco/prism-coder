@@ -198,10 +198,24 @@ describe("oMLX transport and resource protection", () => {
         expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => free)).toEqual({ ok: false, reason: "omlx_memory_pressure", generationStarted: true });
     });
     it("enforces a hard timeout even if a generation dependency never resolves", async () => {
-        let signal!: AbortSignal;
-        const r = runtime({ generate: async (_target, _request, s) => { signal = s; return new Promise(() => {}); } });
-        expect(await guardedOmlxGenerate(r, TARGET, { ...REQUEST, timeoutMs: 10 }, () => 8 * 1024 ** 3)).toEqual({ ok: false, reason: "timeout", generationStarted: true });
-        expect(signal.aborted).toBe(true);
+        vi.useFakeTimers();
+        try {
+            const timeoutMs = 10;
+            const generate = vi.fn<OmlxRuntime["generate"]>(() => new Promise(() => {}));
+            const result = guardedOmlxGenerate(runtime({ generate }), TARGET, { ...REQUEST, timeoutMs }, () => 8 * 1024 ** 3);
+
+            // Let the resource probes finish without spending any of the deadline.
+            await vi.advanceTimersByTimeAsync(0);
+            expect(generate).toHaveBeenCalledTimes(1);
+            const signal = generate.mock.calls[0]![2];
+            expect(signal.aborted).toBe(false);
+
+            await vi.advanceTimersByTimeAsync(timeoutMs);
+            expect(await result).toEqual({ ok: false, reason: "timeout", generationStarted: true });
+            expect(signal.aborted).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
     it("bounds resource probes too and never generates after a timed-out probe finishes late", async () => {
         let finish!: (loaded: Set<string>) => void;
