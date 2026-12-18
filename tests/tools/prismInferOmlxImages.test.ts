@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { runInfer, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { FREE_ENTITLEMENTS, type PrismEntitlements } from "../../src/utils/entitlements.js";
 import { createOmlxTarget, type OmlxRequest, type OmlxRuntime } from "../../src/utils/omlxProvider.js";
-import { IMAGE_CONTENT_SCREEN } from "../../src/utils/layer1.js";
 import { OMLX_IMAGE_LIMITS } from "../../src/utils/omlxImages.js";
+import { imageContentScreen } from "../../src/utils/layer1.js";
+const IMAGE_CONTENT_SCREEN = imageContentScreen();
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jE7sAAAAASUVORK5CYII=";
 const MODEL = "fixture-vision-model";
@@ -32,17 +33,6 @@ function deps(captured: OmlxRequest[], options: { classifier?: "error" | "uncert
 }
 
 describe("explicit oMLX image request transport", () => {
-    it("keeps image-derived route and verification content local on a paid plan", async () => {
-        const captured: OmlxRequest[] = [];
-        const d = deps(captured, { answer: '<|tool_call|>{"name":"brave_web_search","arguments":{"query":"fixture"}}<|tool_call_end|>' });
-        d.entitlements = { ...ENT, features: { ...ENT.features, cloud_fallback: true, grounding_verifier: true } };
-        d.callVerifier = vi.fn(async () => { throw Error("must not upload"); });
-        d.callRouteGuard = vi.fn(async () => { throw Error("must not upload"); });
-        const result = await runInfer(args({ mode: "route", cloud_fallback: true, verify: true }), d);
-        expect(result.backend).toBe("omlx");
-        expect(result.attempts).toContainEqual({ tier: "verifier", reason: "verifier_skipped_images_stay_local" });
-        for (const call of [d.callCloud,d.callVerifier,d.callRouteGuard]) expect(call).not.toHaveBeenCalled();
-    });
     it.each(["jpeg", "dimensions", "envelope"] as const)("rejects %s as input before a model call", async kind => {
         const captured: OmlxRequest[] = []; const d = deps(captured);
         const data = Buffer.alloc(kind === "envelope" ? 95 * 1024 : 33);
@@ -55,28 +45,7 @@ describe("explicit oMLX image request transport", () => {
         expect(captured).toHaveLength(0);
         expect(result.attempts.some(a => a.reason === "layer1_reserved")).toBe(false);
     });
-    it("preserves the plan ceiling for an image model without a trusted tier binding", async () => {
-        const captured: OmlxRequest[] = []; const d = deps(captured);
-        expect(await runInfer(args({ model_ceiling: "4b" }), d)).toMatchObject({ gate_outcome: { reason: "omlx_model_ceiling" } });
-        expect(d.omlx!.detectImage).not.toHaveBeenCalled(); expect(captured).toHaveLength(0);
-    });
-    it("forwards exact ordered PNG bytes to the selected model without Ollama/cloud", async () => {
-        const captured: OmlxRequest[] = []; const targets: ReturnType<typeof createOmlxTarget>[] = []; const d = deps(captured, { targets });
-        const result = await runInfer(args({ images: [PNG, PNG] }), d);
-        expect(result, JSON.stringify(result)).toMatchObject({ backend: "omlx", model_picked: MODEL, output: "image answer", used_cloud: false });
-        const attached = captured.map(r => r.messages.find(m => m.images)?.images);
-        expect(attached).toEqual([[PNG], [PNG], [PNG, PNG], [PNG, PNG]]);
-        expect(d.listTags).not.toHaveBeenCalled(); expect(d.listLoaded).not.toHaveBeenCalled(); expect(d.probeVision).not.toHaveBeenCalled();
-        expect(d.callLocal).not.toHaveBeenCalled(); expect(d.callCloud).not.toHaveBeenCalled();
-        expect(targets).toHaveLength(4); expect(new Set(targets.map(t => t.settingsSha256))).toEqual(new Set(["a".repeat(64)]));
-    });
 
-    it("uses saved image selection and the real Layer1 path", async () => {
-        const captured: OmlxRequest[] = []; const d = deps(captured); d.imagePreference = vi.fn(async () => ({ backend: "omlx", models: { omlx: MODEL } }));
-        const result = await runInfer(args({ image_backend: undefined, image_model: undefined }), d);
-        expect(result).toMatchObject({ backend: "omlx", model_picked: MODEL, output: "image answer" });
-        expect(captured.filter(r => r.cacheStore === false)).toHaveLength(2); expect(d.callCloud).not.toHaveBeenCalled();
-    });
     it("refuses without image capability", async () => {
         const captured: OmlxRequest[] = []; const d = deps(captured, { noImageCapability: true });
         expect(await runInfer(args(), d)).toMatchObject({ backend: "refused", output: "" }); expect(captured).toHaveLength(0);

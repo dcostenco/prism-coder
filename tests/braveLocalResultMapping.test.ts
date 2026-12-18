@@ -1,12 +1,13 @@
 /**
- * Local search returned venue NAMES and nothing else: every address, phone,
- * rating and opening hour read "N/A". The name survived only because the
- * formatter happened to fall back to `title`.
+ * Local search must return venue addresses, phones, ratings and opening
+ * hours, not only NAMES (the name survives alone only because the formatter
+ * falls back to `title`, leaving every other field "N/A").
  *
- * The cause is the same wrong-field defect found in the portal proxy: the
- * client read `name`, `address.streetAddress`, `phone`, `openingHours` and
- * `rating.ratingCount`, none of which Brave sends on a POI. The payload below
- * was captured from api.search.brave.com/res/v1/local/pois on 2026-09-16.
+ * The client must read the fields Brave actually sends on a POI —
+ * `postal_address.displayAddress`, `contact.telephone`, `opening_hours` and
+ * `rating.reviewCount` — not `name`, `address.streetAddress`, `phone`,
+ * `openingHours` and `rating.ratingCount`. The payload below has the shape of
+ * api.search.brave.com/res/v1/local/pois.
  */
 import { describe, it, expect } from "vitest";
 import { formatLocalResults } from "../src/utils/braveApi.js";

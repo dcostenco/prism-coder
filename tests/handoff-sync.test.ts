@@ -17,8 +17,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, createHash } from 'node:crypto';
 
-vi.mock('../src/utils/entitlements.js', () => ({
+vi.mock('../src/utils/entitlements.js', async (original) => ({
   getEntitlements: vi.fn(async () => ({ plan: 'standard' })),
+  permitted: (await original<typeof import('../src/utils/entitlements.js')>()).permitted,
 }));
 vi.mock('../src/utils/synaluxJwt.js', () => ({
   getSynaluxJwt: vi.fn(async () => 'test-jwt'),
@@ -38,7 +39,7 @@ beforeEach(() => {
   process.env.PRISM_SYNALUX_BASE_URL = 'https://portal.test';
   delete process.env.PRISM_HANDOFF_SYNC;
   _resetHandoffSyncForTest();
-  vi.mocked(getEntitlements).mockResolvedValue({ plan: 'standard' } as never);
+  vi.mocked(getEntitlements).mockResolvedValue({ plan: 'standard', permissions: { handoff_sync: true } } as never);
   vi.mocked(getSynaluxJwt).mockResolvedValue('test-jwt');
 });
 
@@ -94,8 +95,8 @@ function makeRelay() {
 describe('consent gates — not one request leaves', () => {
   it.each([
     ['disabled (default)', () => {}, 'disabled'],
-    ['free plan', () => { process.env.PRISM_HANDOFF_SYNC = '1';
-      vi.mocked(getEntitlements).mockResolvedValue({ plan: 'free' } as never); }, 'free_plan'],
+    ['a plan without handoff sync', () => { process.env.PRISM_HANDOFF_SYNC = '1';
+      vi.mocked(getEntitlements).mockResolvedValue({ plan: 'standard', permissions: { handoff_sync: false } } as never); }, 'not_entitled'],
     ['signed out', () => { process.env.PRISM_HANDOFF_SYNC = '1';
       vi.mocked(getSynaluxJwt).mockResolvedValue(null); }, 'no_jwt'],
   ])('%s → no request', async (_label, setup, reason) => {
@@ -229,12 +230,11 @@ describe('TOFU pinning', () => {
   });
 
   it('surfaces a key-SWAP under a pinned device_id — TOFU keys on the derived kid, not the portal id', async () => {
-    // Adversarial review Finding 1 (HIGH): the mitigation must catch a
-    // compromised portal that reuses an already-pinned device_id with a
-    // swapped public_key. If TOFU trusted the portal's device_id, this seals
-    // to the attacker with NO warning. It must instead see a new identity
-    // (the kid derived from the swapped key) and warn, and must never seal to
-    // the attacker's key silently.
+    // The mitigation must catch a compromised portal that reuses an
+    // already-pinned device_id with a swapped public_key. If TOFU trusted the
+    // portal's device_id, this seals to the attacker with NO warning. It must
+    // instead see a new identity (the kid derived from the swapped key) and
+    // warn, and must never seal to the attacker's key silently.
     process.env.PRISM_HANDOFF_SYNC = '1';
     const relay = makeRelay();
     const b = otherDevice();

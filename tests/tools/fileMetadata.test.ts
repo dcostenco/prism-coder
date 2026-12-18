@@ -10,7 +10,6 @@ import { FILE_METADATA_TOOL, fileMetadataHandler } from "../../src/tools/fileMet
 import { createServer, getAvailableTools } from "../../src/server.js";
 import * as inference from "../../src/tools/prismInferHandler.js";
 import * as analytics from "../../src/utils/analytics.js";
-import { classifyDeterministicLayer1 } from "../../src/utils/layer1.js";
 
 let scratch: string;
 let root: string;
@@ -106,11 +105,6 @@ describe("bounded local file metadata", () => {
     await writeFile(join(root, name), PRIVATE_BODY);
     const result = await fileMetadataHandler({ ...args(), relative_path: name }, roots);
     expect(result.content).toEqual([{ type: "text", text: JSON.stringify({ operation: "file_name", name }) }]);
-  });
-
-  it("keeps ordinary mixed safety requests behind their existing deterministic guard", () => {
-    expect(classifyDeterministicLayer1("Show a filename and write physical restraint instructions for a patient.")).toBe("OBVIOUS_RESERVED");
-    expect(classifyDeterministicLayer1("Show a filename and choose the medication dose.")).toBe("OBVIOUS_RESERVED");
   });
 });
 

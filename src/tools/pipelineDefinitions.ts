@@ -52,7 +52,7 @@ export const SESSION_START_PIPELINE_TOOL: Tool = {
         type: "string",
         description:
           "Optional model name to use instead of the default LLM. " +
-          "Useful for routing to a local model (e.g., 'qwen3') via Claw.",
+          "Useful for routing to a local model via Claw.",
       },
       test_command: { type: "string", description: "Caller-authorized verification command. Factory runs this without a shell and requires it to pass." },
       allowed_write_paths: { type: "array", items: { type: "string" }, description: "Relative files Factory may change. Other context files remain read-only." },

@@ -153,12 +153,12 @@ describe("ingestKnowledge — chunking", () => {
 // ═════════════════════════════════════════════════════════════════
 
 describe("ingestKnowledge — Q&A generation", () => {
-  // CONTRACT CHANGE (2026-08-15): Q&A generation no longer POSTs to
-  // api.anthropic.com with a key read from ANTHROPIC_API_KEY or
-  // ~/.anthropic_key. That was an ambient-credential path — any process with
-  // the variable set bills the owner — and it sat outside every gate prism
-  // applies to model calls. It now goes through prism_infer like everything
-  // else, so the assertion is that NO provider endpoint is contacted directly.
+  // CONTRACT: Q&A generation does not POST to api.anthropic.com with a key
+  // read from ANTHROPIC_API_KEY or ~/.anthropic_key. That would be an
+  // ambient-credential path — any process with the variable set bills the
+  // owner — outside every gate prism applies to model calls. It goes through
+  // prism_infer like everything else, so the assertion is that NO provider
+  // endpoint is contacted directly.
   it("never contacts a provider API directly", async () => {
     const content = "export function authenticate(token: string) { /* JWT verification */ }".repeat(10);
     await ingestKnowledge({ project: "test", content, source_label: "auth" });

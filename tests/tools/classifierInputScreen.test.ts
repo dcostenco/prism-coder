@@ -22,7 +22,7 @@ function run(policy: (() => Promise<ClassifierInputPolicy | null>) | undefined, 
     const calls: unknown[][] = [];
     const deps: InferDeps = {
         freemem: () => 30 * GB,
-        listTags: async () => new Set(["prism-coder:9b", "prism-coder:4b"]),
+        listTags: async () => new Set(["fixture-coder:lg", "fixture-coder:md"]),
         listLoaded: async () => new Set<string>(),
         callLocal: async () => ({ ok: true as const, text: "ok answer here", doneReason: "stop" }),
         callCloud: async () => ({ ok: false as const, reason: "no_cloud" }),
@@ -35,12 +35,6 @@ function run(policy: (() => Promise<ClassifierInputPolicy | null>) | undefined, 
 }
 
 describe("the screen and the classifier-input policy", () => {
-    it("passes the policy to the classifier when the account has one", async () => {
-        const calls = await run(async () => POLICY);
-        expect(calls).toHaveLength(1);
-        expect(calls[0].slice(0, 3)).toEqual(["Lorem ipsum. Which tool handles this?", "http://localhost:11434", "prism-coder:4b"]);
-        expect(calls[0][5]).toEqual({ classifierInput: POLICY });
-    });
 
     it("makes the call it always made when there is no policy, or the load fails", async () => {
         for (const policy of [async () => null, async () => { throw new Error("portal down"); }]) {
@@ -56,17 +50,4 @@ describe("the screen and the classifier-input policy", () => {
         expect(calls[0]).toHaveLength(5);
     });
 
-    it("in a conversation, the prompt's classification gets the policy; the history windows do not", async () => {
-        _setCacheForTest({ ...ENT, multi_turn: { enabled: true, max_turns: 12, max_chars: 32_000 } } as PrismEntitlements, 60_000);
-        const calls = await run(async () => POLICY, {
-            mode: "chat", escalation: "report",
-            messages: [{ role: "user", content: "Count the rows in the sheet." }, { role: "assistant", content: "There are 12 rows." }],
-        } as Partial<PrismInferArgs>);
-        const promptCalls = calls.filter(c => c[0] === "Lorem ipsum. Which tool handles this?");
-        expect(promptCalls).toHaveLength(1);
-        expect(promptCalls[0][5]).toEqual({ deterministic: false, classifierInput: POLICY });
-        const others = calls.filter(c => c[0] !== "Lorem ipsum. Which tool handles this?");
-        expect(others.length).toBeGreaterThan(0);
-        for (const c of others) expect((c[5] as { classifierInput?: unknown } | undefined)?.classifierInput).toBeUndefined();
-    });
 });

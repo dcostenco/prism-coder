@@ -8,7 +8,6 @@ import {
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { privateIdentifierTerms } from "../scripts/private-identifier-terms.mjs";
 
 const SCRIPT = resolve(process.cwd(), "scripts/check-publish-clean.mjs");
 const tempRepos: string[] = [];
@@ -70,9 +69,8 @@ describe("versioned-manifest coverage", () => {
 });
 
 describe("mcp launcher pin guard", () => {
-  // The plugin catalogs reject unpinned auto-exec MCP launchers (their CI
-  // gate landed 2026-08-19 while prism-coder sat in review with exactly
-  // `npx -y prism-mcp-server`). The pin is now a lockstep surface: this
+  // The plugin catalogs reject unpinned auto-exec MCP launchers (such as
+  // `npx -y prism-mcp-server`). The pin is a lockstep surface: this
   // exercises the exported checker with inline fixtures via the same
   // subprocess pattern the manifest-coverage test documents (top-level
   // import of the .mjs breaks vitest on Windows).
@@ -138,13 +136,10 @@ describe("mcp launcher pin guard", () => {
 
 describe("release-notes version guard", () => {
   // CHANGELOG/README entries are written before the bump, so at publish time
-  // they can announce a version the package does not carry (20.18.0 notes on
-  // a 20.17.3 package, 2026-09-01). The rule is "never AHEAD of package.json",
-  // not "equal": the first draft of this guard demanded equality and was red
-  // on main the day it was written — CHANGELOG had led with 20.15.0 through
-  // five releases (notes lag by convention) — so it would have blocked every
-  // one of those publishes (round-10 review). Only the FIRST versioned
-  // heading is read; older entries are history.
+  // they can announce a version the package does not carry. The rule is
+  // "never AHEAD of package.json", not "equal": notes lag the package by
+  // convention, so demanding equality would block publishes. Only the FIRST
+  // versioned heading is read; older entries are history.
   function docsGuard(cases: string) {
     const out = spawnSync(process.execPath, [
       "-e",
@@ -173,7 +168,7 @@ describe("release-notes version guard", () => {
       "CHANGELOG.md leads with 2.0.0, ahead of package.json 1.0.0",
       "README.md leads with 2.0.0, ahead of package.json 1.0.0",
     ]);
-    expect(behind).toEqual([]); // main's real shape on 2026-09-01: notes lag the bump
+    expect(behind).toEqual([]); // notes lag the bump
     expect(logOnly).toHaveLength(1);
     expect(readmeOnly).toHaveLength(1);
     expect(none).toEqual([]);
@@ -203,16 +198,16 @@ describe("release-notes version guard", () => {
     expect(prerelease).toEqual([]);
     expect(prose).toEqual([]);
     expect(fenced).toEqual([]);
-    // A range announces its newer bound: released → passes; the round-11
-    // case (upper bound ahead, package at the lower) → flagged. Reading the
-    // first capture alone passed it.
+    // A range announces its newer bound: released → passes; an upper bound
+    // ahead with the package at the lower → flagged. Reading the first
+    // capture alone would pass it.
     expect(rangeReleased).toEqual([]);
     expect(rangeAhead).toEqual(["README.md leads with 20.18.0, ahead of package.json 20.17.3"]);
     expect(rangePatchless).toEqual(["README.md leads with 20.8.0, ahead of package.json 20.7.2"]);
     // Both halves scan the whole line: a CHANGELOG regex that stopped at the
     // first version token survived every README range case above.
     expect(changelogRange).toEqual(["CHANGELOG.md leads with 20.18.0, ahead of package.json 20.17.3"]);
-    // The HIGHEST token on the line, not the last one (round-12 review).
+    // The HIGHEST token on the line, not the last one.
     expect(descending).toEqual(["CHANGELOG.md leads with 20.18.0, ahead of package.json 20.17.3"]);
     expect(keepAChangelog).toEqual(["CHANGELOG.md leads with 2.0.0, ahead of package.json 1.0.0"]);
     expect(translated).toEqual(["docs/i18n/README_de.md leads with 2.0.0, ahead of package.json 1.0.0"]);
@@ -315,27 +310,6 @@ describe("npm publish cleanliness guard", () => {
 });
 
 // ── Private-identifier leak guard (mirrors .github/workflows/ci.yml) ─────────
-// The CI guard checked ONE term (the private repo name) and stayed green while
-// a private Vercel team slug and a private client project name shipped in the
-// published npm package. Running it here too means it fails at `npm test`,
-// before a publish, not after. The terms come from the one canonical list, so
-// this file neither repeats nor assembles them (tests/privateIdentifierScan.test.ts
-// covers names assembled from pieces).
-describe("private identifiers must not appear in tracked files", () => {
-  const TERMS = privateIdentifierTerms();
-  const IGNORE = /package-lock\.json|\.github\/workflows\/ci\.yml|tests\/publish-clean-guard\.test\.ts/;
-
-  // Titled by position, never by value: test titles land in CI logs, and the
-  // logs of a public repository are public.
-  it.each(TERMS.map((term, i) => [i + 1, term] as const))("no tracked file contains private identifier #%i", (_index, term) => {
-    const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" })
-      .split("\n").filter(Boolean).filter((f) => !IGNORE.test(f));
-    const hits = spawnSync("grep", ["-ln", term, ...tracked], { encoding: "utf8" })
-      .stdout.split("\n").filter(Boolean);
-    expect(hits, `private identifier leaked into: ${hits.join(", ")}`).toEqual([]);
-  });
-});
-
 describe("published-version conflict guard", () => {
     // The manifest guard proves server.json and package.json AGREE. It says
     // nothing about whether the version ADVANCED — so main accumulated a
@@ -377,9 +351,8 @@ describe("published-version conflict guard", () => {
     });
 
     // The MCP Registry rejects a description over 100 chars with a 422 — at
-    // publish time, on main, after every local gate passed. Measured
-    // 2026-08-06 when a 369-char description rewrite failed exactly there.
-    // The guard must catch it before a PR merges, not after.
+    // publish time, on main, after every local gate passed. The guard must
+    // catch it before a PR merges, not after.
     function repoWithDescription(description: string): string {
         const repo = repoWithPackage("pkg", "1.0.0");
         writeFileSync(
@@ -414,7 +387,7 @@ describe("published-version conflict guard", () => {
     it("--manifest-only skips the published check, because the registry republish runs AFTER npm publish", () => {
         // Without this the guard blocks the very republish it exists to
         // protect: the registry workflow runs post-publish, so "this version
-        // is on npm" is its correct precondition. Observed on 20.7.0.
+        // is on npm" is its correct precondition.
         const repo = repoWithPackage("pkg", "20.6.0");
         const full = runGuardWithPublished(repo, "20.6.0");
         expect(full.status).toBe(1);

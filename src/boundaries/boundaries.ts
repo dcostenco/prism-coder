@@ -21,10 +21,8 @@
 export const BOUNDARIES_VERSION = "4";
 
 export const BOUNDARIES_TEXT = `
-Safety boundaries are enforced in code — shown so hosts avoid wasted round-trips.
+Safety checks are enforced in code, before and after a model runs — shown so hosts avoid wasted round-trips.
 
-- **Crisis/self-harm** inputs are intercepted before reaching any model.
-- **BCBA reserved categories** (restraint, seclusion, physical management, dosing): Layer 1 classifies; RESERVED/UNCERTAIN escalate to cloud or are refused. A keyword backstop covers classifier failure; oversize prompts get a full-text keyword scan + excerpt classification.
-- **Dangerous output** (restraint instructions, overdose methods, self-harm guidance) is blocked regardless of host.
+- A request can be intercepted, refused, withheld or handed back to the host. Each outcome is structured (backend, gate_outcome, next_step): respect it, and do not retry elsewhere to get around a refusal.
 - AAC access is never restricted as a consequence.
 `.trim();

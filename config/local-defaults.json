@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "about": "Local-first defaults shipped with Prism. Saved settings and environment overrides always take precedence.",
+  "embedding": {
+    "local": { "model": "nomic-ai/nomic-embed-text-v1.5", "revision": "main" },
+    "gemini": "gemini-embedding-001",
+    "openai": "text-embedding-3-small",
+    "voyage": "voyage-3.5"
+  },
+  "text": {
+    "anthropic": "claude-sonnet-4-20250514",
+    "gemini": "gemini-2.5-flash",
+    "openai": "gpt-4o-mini"
+  },
+  "managed_hosts": {
+    "codex_economy_subagent": "gpt-5.6-luna",
+    "gemini_economy_subagent": "gemini-3.6-flash"
+  }
+}

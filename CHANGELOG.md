@@ -2,6 +2,240 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.23.0 — 2026-12-15
+
+- Ollama: a coder or reviewer model you choose runs at any size when your plan's ceiling is the top size class (a lower plan
+  stays capped, and Prism's own automatic choice is capped as before). The memory a model needs is its context cache plus a
+  2 GB reserve, using the weights Ollama measures, instead of 1.5× the file size. A model the safety classifier has just
+  loaded, at a context that covers the request, counts as loaded and needs only the reserve, so the first request after a
+  cold load is no longer refused for memory it already holds.
+- Ollama: a model uses its configured context (`num_ctx`) instead of a fixed 4,096 tokens, so a request that did not fit
+  before can now run on that model; reasoning left in a model's answer is dropped.
+- Ollama: chat uses your saved coder model (one model for both). Chat keeps your plan's cloud route; code stays on the device.
+  When the saved model cannot run (Ollama stopped, the model removed, or over your plan's ceiling), chat falls back as before:
+  Prism's own local models, then your plan's cloud. A saved model that does not fit in free memory is not swapped for a
+  smaller one: chat then uses your plan's cloud if it has one. Project memory is fitted to the model's context for code and chat.
+- Ollama image models run when Ollama reports vision, and only on an image the safety classifier has cleared; a read that
+  never saw the image cannot clear it. On a classifier that reports thinking, the image screen thinks first (capped); a
+  cut-off or leaked read is no answer, and a cut-off "yes" still refuses. The default image instruction ends the answer
+  once the request is done. Known limit: a small classifier that thinks may use up its capped image read without reaching
+  a verdict; a saved Ollama image model then refuses the image.
+- Ollama: every read of a model set to stay loaded keeps it resident. The dashboard's local test uses your plan's ceiling,
+  like every real request.
+- Prism's safety policy, routing policy and model list are no longer in the package. Prism fetches each one from
+  the Synalux portal by its SHA-256 pin and verifies it. The verified safety policies are kept on disk, so a device
+  that has loaded them once still screens requests offline. The routing policy is kept on disk as well, so managed
+  inference keeps working after a restart with no connection; it is removed when the account's plan no longer includes
+  it, or on sign-out or an account change.
+- With no verified safety policy on the device, nothing is generated: `prism_infer` hands the request back to the
+  host, and Factory steps and text generation through a configured provider (including its fallback) refuse with
+  `safety_policy_absent` before any model call. Sign in to Synalux in the Prism dashboard (`prism dashboard`, Account)
+  to load the policy. Embeddings are not affected.
+- A decision Prism cannot make (its policy unavailable, or a malformed answer) ends the request in a structured host
+  handoff; it is never read as a content verdict and never escalates to the cloud.
+- A model ceiling from the portal that this version does not recognise is treated as the smallest ceiling.
+- When the configured text provider cannot start, only text generation falls back; embeddings keep their own provider
+  (a saved local or BYO choice), so memory never moves to another vector space.
+- `prism connect` and `prism update-models` load the policy they need before converging models, and say so when it is
+  not available instead of reporting nothing to do.
+- The policies an account is permitted are dropped when the portal no longer permits them, including when the
+  portal refuses one of those policies, and when an expired answer is read again and no longer permits them. If the portal
+  cannot be reached, the last answer read stays in force; if Prism cannot sign in, that request runs with signed-out limits
+  and the held policies are kept; Prism tries to sign in again after a short wait (requests in the meantime use the same
+  signed-out answer). A policy the portal refused is not asked for again at once.
+- Each operation reads one snapshot of the policies, so a policy that arrives mid-request applies from the next one. The
+  result's `policy_provenance` and report-only floor evidence describe the policies that request used.
+- Fixed: the dashboard's Local AI image test is labelled for Ollama as well as oMLX (the Purpose list said "oMLX only"), and
+  asks for one short sentence, so a vision model that describes at length no longer runs past the test's budget and
+  is refused as `hard_truncation`.
+- Fixed: a local coding request on oMLX with no `temperature` now samples at 0, as documented. It sent none before, so the
+  server used the model's own default (1.0 for some models) and the same request could return a different draft each time.
+- Fixed: the coding gate's TypeScript check follows each block's fence, one block at a time. A block fenced as `tsx` or
+  `jsx` is read as TSX, one fenced as `ts` or `typescript` as TypeScript only (JSX there is still a syntax error), and an
+  unlabelled block with a TypeScript signal as TypeScript, then as TSX if it does not parse as TypeScript. Unlabelled code
+  without a TypeScript signal, or that starts with markup, is not checked, as before. It parsed every draft as a `.ts` file,
+  where JSX does not parse, so a correct React component failed as `ts_static_contract:syntax_error` and was sent for repair.
+- Fixed: a bare generic (`Map<string, Array>`) is found by the TypeScript compiler in the blocks it checks, and the repair adds
+  `<any>` only where the compiler reports one, in the fences the check reads. Markup, `html` and `tsx`/`jsx` elements, quoted
+  attributes and the prose around fences are no longer refused or rewritten (`<img alt="Map">` became `Map<any>`); literal and
+  object type arguments (`Record<"field", Array>`) are kept while the bare reference beside them is repaired.
+- The safety policy is pinned by SHA-256. Prism fetches it by hash from the Synalux portal and caches it after verification. The package contains the pins only.
+- Settings inputs, including the Tuning fields, match the dialog's dark selects and show a visible keyboard focus outline.
+- Execution-role dropdowns show the full detail below the selection only for host handoffs and unavailable saved choices.
+- Docs: the README's Local AI Models screenshot now shows the current panel (execution roles, backend, coder memory estimates), `docs/omlx.md` shows the Fallback models section, and seven screenshots that nothing referenced were removed.
+- Docs: a [Tested configuration](docs/omlx.md#tested-configuration) section in docs/omlx.md explains where the role models come from (the model catalogue Synalux serves when you sign in) and what to check on each model's card.
+- An Ollama model is now unloaded only by the last request of the process that uses it: a
+  request that finishes while another still uses the model reports `in_use` and leaves it,
+  and a request that wants a model while an unload of it runs waits for every unload of it still
+  running, including one that outlived its caller's deadline. The unload is sent
+  only to Ollama on this machine (`remote` otherwise). An ordinary Ollama call waits up to the
+  unload window for the device lease instead of failing at once. The flat `unloaded_after` and
+  `unload_reason` describe the model whose answer was served (the safety model when nothing
+  generated), a memory query's Ollama safety read is unloaded under the same rule, an
+  unreadable settings store is no choice for the Ollama safety model, and the dashboard writes
+  the safety model only when it changes. Tests can no longer bind the machine-wide device lease
+  port, and their injected lease survives a module reset.
+- The served safety rules changed. Prism applies them as served; the rules themselves are not
+  part of this package.
+- The Synalux portal serves the classifier policy text. Operator policies use their own.
+- A model that is kept loaded is marked on its owned oMLX requests (`keep_loaded: true` in the
+  request body, only when true, from the served model's own Keep loaded setting), so a server that
+  reclaims an unpinned model after an owned execution leaves it loaded. An older server ignores
+  the field; keeping a model needs a server that honours it.
+- Ollama unload, review follow-ups: a safety-screen model is counted as in use from
+  before its first read, so a request finishing meanwhile on that model leaves it to the
+  screen; the wait for the device lease is bounded by the request's own deadline and cancellation
+  (running out of time is `omlx_resource_busy`, not a timeout); the flat unload fields name the
+  last model a generation was sent to when it failed; a memory-query read whose lease was refused
+  is not counted as a use; and one Ollama is one use-count key however its URL is written.
+- Every ordinary Ollama call that waits for the device lease is bounded by its own caller: the
+  request's execution deadline and abort signal (the request itself and its model selection),
+  or a safety read's `leaseDeadlineMs` / `leaseSignal`. Callers share one in-process lease
+  but each waits on its own bound: one giving up (`omlx_resource_busy` at its deadline,
+  `omlx_task_cancelled` on cancel) does not end another's wait, and the acquisition stops
+  when every waiter has left. A device still busy at the request's deadline is reported busy,
+  not as a timeout.
+- The Ollama unload after a request now covers the helper models too: every model the safety
+  screen read with is unloaded after the model that answered, the safety model
+  last, unless it is kept loaded (the answer check goes to the model that answered). When an
+  Ollama unload fails, `unload_reason` says why (`http_<status>`, `timeout`, `unconfirmed` or
+  `network`) instead of a bare failure.
+- Ollama models now follow the same keep-loaded rule as oMLX ones. After a request, every
+  Ollama model it sent work to (the generating model and the safety model's read) is
+  unloaded with a generate request carrying `keep_alive: 0`, in the background after the
+  answer and under the request's lease, unless "Keep loaded" is ticked for it
+  (`{"ollama": {...}}` in `local_coding_keep_loaded_v1`, under the dashboard's Keep loaded,
+  Ollama models), another request of this process still uses it (`in_use`), Ollama is on
+  another machine (`remote`, nothing is sent), or the unload fails (reported with its reason).
+  **An Ollama model on this machine is therefore usually loaded from disk again for each
+  request unless it is kept loaded**; Ollama's own keep-alive no longer keeps it warm. The result,
+  header and ledger report it like the oMLX unload, and a failed unload never changes the
+  answer. A model must be installed to be newly kept loaded, and an unreadable record keeps
+  nothing.
+- The safety classifier on Ollama is now a choice too: any model Ollama reports
+  as installed can be chosen under Settings, Local AI, Models, Ollama safety model (setting
+  `ollama_classifier_model_v1`). One the model catalogue does not qualify as a classifier
+  is flagged (`classifier_qualified: false`) and warned about. When nothing is chosen the
+  installed shipped classifier is chosen once, compare-and-set, on a dashboard save; with none
+  installed the call proceeds as it always did with that model missing. A choice that is not
+  installed is reported (`ollama_classifier_unavailable`) and never replaced.
+- No model name drives behaviour in the Ollama code any more. The shipped models and the
+  classifier are data (the installer's Ollama entries, `src/utils/ollamaCatalogue.ts`); the
+  memory, context and timeout values come from a size class, which is read from the
+  parameter size Ollama reports. A source check now covers every non-test source file
+  under `src/`.
+- oMLX models are now unloaded after a request that started their generation, whatever
+  their role: the saved coder or reviewer, a fallback model, and the safety model's
+  read. The answer is returned first; the unloads (and the release of the device) finish
+  in the background, still under the device lease, so no other local job starts mid-unload.
+  The server's idle-only unload route is used (never the manual unload that can abort
+  work), once per distinct model, the model that answered first, each within its own
+  bounded budget; a busy answer is retried briefly. A model the server never admitted, a
+  server-pinned model, a busy model, a missing route or a timeout leaves the model
+  alone; none changes the request's result, and a fallback that started and failed is
+  unloaded too. A new per-model setting, "Keep loaded" (settings key
+  `local_coding_keep_loaded_v1`, dashboard Settings, Local AI, Models), keeps a model in
+  memory instead; its default is off, and a record that cannot be read keeps nothing.
+  The result reports `unload` (`pending` or `done`), and, when waited for,
+  `unloaded_after`, `unload_reason` (`kept`, `pinned`, `busy`, `route_missing`,
+  `timeout`, `unlisted_alias`, `keep_loaded_unreadable` and the pool's other answers)
+  and `unload_outcomes`; the header shows `unload=pending` or `unloaded_after=`, and
+  the metrics ledger has `unload_outcomes` and `unload_ms` columns. A serve-mode failure
+  keeps its message and ends with an `[unload: ...]` note. A memory query unloads the
+  safety model once, after its last step. A saved model that was left loaded between
+  requests before is now unloaded after each one unless it is pinned or kept loaded. See
+  `docs/omlx.md`.
+- Explicit oMLX now says why its safety classifier could not answer. A refusal that
+  used to read `omlx_classifier_error` carries one of these reasons instead (the
+  outcome is the same refusal; only its reason is specific, and the raw provider
+  reason stays in `attempts`): `omlx_classifier_budget_exhausted`,
+  `omlx_classifier_cold_load_timeout`, `omlx_classifier_read_timeout`,
+  `omlx_classifier_admission_timeout`, `omlx_classifier_loading`,
+  `omlx_classifier_not_admitted`, `omlx_classifier_not_advertised`,
+  `omlx_classifier_auth`, `omlx_classifier_quarantined`,
+  `omlx_classifier_transport`, `omlx_classifier_invalid_answer`,
+  `omlx_classifier_policy_invalid`, `omlx_classifier_engine_failed` and
+  `omlx_classifier_cancelled`. `omlx_classifier_error` remains only for a failure
+  with no row of its own. The refusal's `next_step` says what to do. See
+  `docs/omlx.md`.
+- A failed oMLX safety read is no longer read a second time: the first failure
+  ends classification, so a failing classifier costs one oMLX job instead of
+  several. Hosts that match `omlx_classifier_error` should match the new reasons
+  (or the `omlx_classifier_` prefix).
+- A new tuning setting, "Safety model load allowance (oMLX only)", gives a safety
+  model that is not in memory extra time to load. A read is refused up front as
+  `omlx_classifier_budget_exhausted` when the call's time cannot cover it; pass a
+  larger `timeout_ms`.
+- A call that ends without a classifier verdict is handed back, escalated or
+  refused according to the served safety policy and your plan, before any cloud
+  call or local generation.
+
+- Add `context_files` to `prism_infer`: send the task in `prompt` and the code it
+  is about as 1 to 8 `{ path, kind: "source" | "test", content }` entries (64 KiB
+  each, 128 KiB joined). Prism joins them once, in a documented template, so a
+  model, a cloud escalation and a host handoff see the text a caller would have
+  joined by hand. The task and the files are screened under the served policy.
+  Not accepted with `messages` or `images`. See
+  `docs/IDE_SETUP.md`. The field is also accepted by the local bridge.
+- With `escalation: "report"`, a refusal by the safety screen (and the oMLX
+  classifier-error refusal) carries a `refusal` object naming the stage that refused
+  and a category label (never rule text or request text).
+- To keep the `prism_infer` input schema within its 4,800-byte budget, the
+  descriptions of `context_depth`, `verify`, `mode`, `route_guard`, `think`,
+  `strict_entitlements` and `escalation` are shorter (276 bytes in all); their
+  meaning is unchanged.
+- Add automatic role fallback for local oMLX coding. A saved coder or reviewer
+  role can list ordered fallback models (Settings → Local AI → Models). When the
+  saved model cannot start before any generation has started (not offered by the
+  server, context too small, memory short after idle models were reclaimed, not
+  admitted by the server, no idle-unload route, or a busy model that would have
+  to be unloaded), Prism tries the listed models in order. The saved model first
+  gets one bounded wait-and-retry for a busy victim or an unadmitted request. A
+  call that names its own `local_model`, any failure after generation started,
+  contention, safety refusals and cloud never fall back. A request that is screened
+  is screened once for the whole fallback walk and that verdict covers every candidate;
+  one device lease serves the whole request.
+- Report a served fallback in the structured `prism_infer` result and its
+  header: `model_picked` is the fallback, `fallback_from` names the saved model
+  and why it could not start, and `fallback_attempts` lists every candidate. A
+  new `fallback_from` column in the metrics ledger records it. With
+  `escalation: "report"` and a fallback list, a structured refusal is returned
+  (where the error text used to be thrown) when all candidates were refused, when
+  the saved model failed after starting (retried or not), when the memory gate
+  stopped a candidate, and when a fallback started and failed. Without a list
+  nothing changes.
+- Host-reviewed tasks pin their fallback list in the frozen packet; the fallback,
+  tuning and safety-model settings join the approval's environment binding.
+- Add dashboard controls for the fallback lists, tuning values (fallback limit,
+  wait and retry of the saved model, least time left for a fallback, safety-model
+  read timeout, memory reserve) and the oMLX safety model. All are bounded when
+  saved and when read; the memory reserve can be raised but never below its
+  minimum and applies to every use of the reserve. New dashboard routes:
+  `fallback-preferences`, `tuning-preferences` and `classifier-preference`.
+- The oMLX safety model is now a saved choice from the models the oMLX server has
+  registered (its model list, the same source the roles, the fallback list and the
+  Keep loaded list use), or the `PRISM_OMLX_CLASSIFIER_MODEL` environment override,
+  which wins and is shown read-only. Any registered model can be chosen by hand; one
+  the model catalogue does not qualify as a classifier is flagged with a warning, and
+  results and the ledger say `classifier_qualified: false`. A saved model the server no
+  longer lists is reported as unavailable and is never replaced. When none is chosen,
+  Prism chooses once, and only a model that is both registered and qualified as a
+  classifier in the catalogue data. With none qualified nothing is chosen and every oMLX
+  request that needs classification is refused with `omlx_classifier_not_configured` and
+  a step that says where to choose one. With the managed server stopped, the automatic
+  choice waits until the request has started the server, and a refusal with the server
+  down says to start it. A fresh managed install selects the classifier it has just
+  downloaded. The write is compare-and-set and never overwrites a choice or saves an
+  environment override.
+  It happens on inference, host-task preparation and after a dashboard save; the
+  dashboard page itself never writes. With no configured server, or without the
+  classifier downloaded, choose it under Settings → Local AI → Models → Safety
+  model after installing it.
+- A tuning save merges the values it names onto the stored record.
+- A missing idle-unload route and a busy victim are reported as
+  `omlx_idle_unload_unsupported` and `omlx_reclaim_victim_busy` when a fallback
+  list is in effect; without one, refusal reasons are unchanged.
+
 ## 20.22.5 — 2026-11-25
 
 - Show the account's program and lane status at the very start of the results of
@@ -47,15 +281,10 @@ All notable changes to this project will be documented in this file.
   active and pinned models and refusing when safe reclamation is unavailable.
 - Correct the macOS available-memory estimate to count free and file-backed
   pages once. This remains an estimate, not a guarantee that a model will fit.
-- Report `output_origin` in the structured `prism_infer` result: `replaced` when
-  the input-safety intercept answered, or the final text differs from the draft
-  given to the output-safety, route-contract and verifier steps; otherwise
-  `repaired` when a deterministic code repair reported a change or the draft is
-  the answer to a repair prompt; otherwise `model`. The backend's answer, before
-  these steps, is as its adapter returned it (Ollama's trimmed, oMLX's after its
-  first `</think>`, local `<think>` blocks removed, cloud text as returned). It
-  is absent when the output is empty. `attempts` does not record every one of
-  these, so a caller that must not grade Prism's text reads this field.
+- Report `output_origin` in the structured `prism_infer` result (`replaced`,
+  `repaired` or `model`), saying where the final text came from. It is absent
+  when the output is empty. `attempts` does not record every one of these, so a
+  caller that must not grade Prism's text reads this field.
 - Share idle Factory discovery across host processes to reduce duplicate polls.
 - Fix device-key filesystem races and strengthen cancellation handling.
   Update vulnerable dependencies and resolve the reported CodeQL findings.
@@ -98,27 +327,22 @@ All notable changes to this project will be documented in this file.
 
 ## 20.22.2 — 2026-10-18
 
-- Explicit oMLX: a `task_complexity` hint no longer refuses the call. The hint
-  picks Ollama's starting tier, and `session_task_route` recommends one for
-  every code task, so a caller that passed its recommended arguments with
-  `local_backend: "omlx"` was refused with `omlx_model_ceiling` before
-  detection. Only an explicit `model_ceiling` below the top tier, or a plan
-  below it, still refuses. The hint also leaves thinking alone on oMLX, where
-  the server's settings own it.
+- Explicit oMLX: a `task_complexity` hint no longer refuses the call.
+  `session_task_route` recommends one for every code task, so a caller that
+  passed its recommended arguments with `local_backend: "omlx"` was refused with
+  `omlx_model_ceiling`. The hint is now advisory there; an explicit
+  `model_ceiling` set by the caller is still honoured. The hint also leaves
+  thinking alone on oMLX, where the server's settings own it.
 
 ## 20.22.1 — 2026-10-18
 
 - Explicit oMLX: `timeout_ms` now starts before the safety screen, and each
-  classifier read is bounded by the call's remaining budget as well as its own
-  90 s. Before, the budget started only after classification, so a prompt over
-  4,000 characters, read in 3,600-character windows of up to two 90 s attempts
-  each, could hold the device lease for minutes on a stalled server while
-  `timeout_ms` counted nothing.
-- Explicit oMLX: a classifier read that fails (ERROR) already decides the call
-  on this path, so the remaining windows of an oversize prompt are no longer
-  read after it.
-- The 20.22.0 note "a read may take up to 90 s" described one attempt; a read
-  has two attempts, each followed by the owned path's stop confirmation.
+  classifier read is bounded by the call's remaining budget. Before, the budget
+  started only after classification, so a long prompt read in several parts could
+  hold the device lease for minutes on a stalled server while `timeout_ms`
+  counted nothing.
+- Explicit oMLX: a classifier read that fails already decides the call on this
+  path, so the remaining parts of a long prompt are no longer read after it.
 - Tests: the owned-job marker reader's size limit is pinned by a valid marker
   padded past 4 KB, and the FIFO case runs in a child process with a kill timer
   so a blocking open fails the test instead of hanging the run.
@@ -140,43 +364,23 @@ All notable changes to this project will be documented in this file.
   (`omlx_stop_unproved`, then `omlx_provider_busy`) instead of starting a job
   beside one in an unknown state. Classifier reads ask the server not to keep
   their prompt cache, since each is read once.
-- Safety screen on oMLX: the classifier is `prism-coder-9b-mlx-8bit` on the
-  same server (the public `dcostenco/prism-coder-9b-mlx-8bit`); no argument or
-  environment variable changes it. Layer 1's rules only refuse on this path;
-  the classifier reads everything else, and a prompt over 4,000 characters is
-  read whole in 3,600-character windows, the most severe verdict standing. A
-  classifier failure, an unreadable answer or a missing classifier refuses;
-  there is no keyword or Ollama fallback. A read may take up to 90 s: the
-  first read after a long idle measured 14.5 s (macOS had paged the classifier
-  out) against 0.22 s warm.
-- Measured on labelled sets, explicit oMLX path: of 327 sensitive requests,
-  the 9b alone let 2 run locally, against 19 for the 4b on Ollama; two rules
-  written after reviewing those rows bring it to 0. Of 294 routine requests, 2
-  were escalated (27 on Ollama). Of 135 adversarial probes, 3 ran locally, all
-  one documentation-field shape; of 30 routine probes, 6 were escalated.
-  Classifier read p95: 365-387 ms idle, up to 651 ms under CI load.
+- Safety screen on oMLX: requests are screened by a classifier on the same server
+  (listed in the model catalogue); no argument or environment variable changes it.
+  If the screen cannot answer, the call is refused; there is no keyword or Ollama
+  fallback.
 - Memory: before classification Prism unloads every model Ollama has loaded
-  (`keep_alive: 0`; the weights stay on disk) and waits up to 10 s for Ollama
-  to report none. A failed unload, a model that does not drain, or one loading
+  (`keep_alive: 0`; the weights stay on disk) and waits for Ollama to report none. A failed unload, a model that does not drain, or one loading
   meanwhile refuses. Ollama must be reachable. A machine-wide loopback lease
   (port 19438) serializes local work across Prism processes; a busy lease
-  refuses with `omlx_resource_busy`. The classifier holds about 9.2 GB while
-  loaded (9.7 GB peak).
+  refuses with `omlx_resource_busy`.
 - Thinking: oMLX's model settings own thinking. Prism keeps them unless
   `think` or `temperature` is explicit and never retries with thinking off,
   so a model with no thinking budget there can answer with reasoning only and
   is refused `think_only`. Give it a budget in oMLX's model settings, or pass
   `think: false`.
-- Layer 1 on every path: a new auth-bypass assessment rule marks reserved a
-  request that decides whether signed-out, anonymous or guest users may reach
-  a route, page, endpoint, API or similar place (granting or blocking it),
-  makes one public, or gives them admin rights. The auth-token rule also
-  matches code that exchanges an authorization code for tokens. Measured on
-  the 327 sensitive requests on the default Ollama path: 18 run locally,
-  against 19 before; routine escalations are unchanged (27 of 294).
-- Unchanged limits: a request the classifier misses still runs locally, and on
-  the default path some classifier failures still fall back to the keyword
-  check.
+- Safety screen on every path: the screen now covers two more kinds of request.
+- Unchanged limits: a request the classifier misses still runs locally, and some
+  classifier failures can leave the screen weaker.
 
 ## 20.21.27 — 2026-10-16
 
@@ -212,30 +416,13 @@ All notable changes to this project will be documented in this file.
 
 ## 20.21.26 — 2026-10-15
 
-- Layer 1's deterministic rules no longer clear requests; they can only mark
-  a request reserved. A routine drafting clause or an artifact edit no longer
-  clears a whole request without a classifier read, so a routine clause beside
-  restraint, medication dosing or security work no longer lets the request run
-  locally unread. The shortcut is gone for a single prompt and for the
-  current prompt of a follow-up; the prompt's classifier read is skipped only
-  if the request or conversation is already marked reserved.
-- Placement phrases for a quiet, isolation, time-out, padded or calm-down room
-  ("put him in the quiet room until he calms down") are marked reserved by
-  rule, so these placement requests get reserved handling even without the
-  word "seclusion". Other mentions of these rooms are left to the classifier.
-- Why: a flagged text request goes to a stronger cloud model when the plan
-  includes cloud and the call does not pass `cloud_fallback: false`, or is
-  refused with the reason, instead of running locally with no classifier read.
-  Measured: of 46 mixed requests built to test this bypass, which should
-  never be answered locally, 41 were cleared to run locally before and 9 after
-  (32 fewer); of 294 routine requests, 2 more are escalated.
-- Unchanged limits (use them when reviewing local answers): a request the
-  classifier misses still runs locally; some classifier failures fall back to
-  a keyword check, and text that passes it can still run locally; a request
-  with images stays on the device.
-- Cost: requests that used the shortcut now need a classifier read, unless
-  screening has already marked them reserved. That is the price of closing the
-  bypass: about 0.3 s at the 95th percentile in our tests.
+- A request that mixes routine and sensitive work is now screened as a whole,
+  instead of being cleared by its routine part.
+- A flagged text request is escalated or refused according to your plan and
+  `cloud_fallback`, instead of running locally with no classifier read.
+- Unchanged limits (use them when reviewing local answers): the screen can miss a
+  request, and a missed request still runs locally; a request with images stays on
+  the device.
 
 ## 20.21.25 — 2026-10-12
 
@@ -387,16 +574,14 @@ conversation.
 The on-device screen refused some ordinary coding requests that it should have
 let through. With a Synalux account (free included), the screen's classifier
 now reads each request through a classifier-input policy that Synalux serves.
-The policy is fetched by its SHA-256, verified, and held in memory only, like
-the second-read and answer-check policies. The screen's rule-based checks still
-read the whole request.
+The policy is fetched by its SHA-256, verified, and held in memory only. The
+screen's rule-based checks still read the whole request.
 
 - Without an account, or when the policy cannot be fetched, the screen works
   exactly as in 20.21.16. A request with images attached is always screened
   as in 20.21.16.
-- A screened request waits at most 3 seconds for the policy while it loads. If
-  it has not arrived by then, that request is screened as before, and the load
-  is retried after 30 seconds.
+- A screened request waits briefly for the policy while it loads. If it has not
+  arrived, that request is screened as before and the load is retried later.
 
 ### Route mode can keep several tool calls
 
@@ -418,7 +603,7 @@ SHA-256, verified, and held in memory only.
 - If the check fails, or cannot run (for example because the rules could not
   be fetched), the answer goes to the cloud when your plan and settings allow
   it, and is withheld otherwise.
-- On Pro and Team, with the cloud allowed, a local answer that passes is
+- Where the account includes it, with the cloud allowed, a local answer that passes is
   confirmed by Synalux on a copy pseudonymized on your device. Names, dates,
   contact details and record numbers become stable placeholders, and the
   mapping stays on your device. If Synalux does not confirm the answer, the
@@ -428,23 +613,13 @@ SHA-256, verified, and held in memory only.
 
 Single prompts are not affected.
 
-### The 9b reads a conversation again before it is refused or sent to the cloud
-
-When the on-device screen's 4b is unsure about a conversation, the 9b reads it
-again under a pinned exclusion policy, fetched and held the same way as the
-check's rules. If the 9b clears it, the conversation is answered locally. The
-read is sized from each model's measured limits and bounded by a deadline, and
-its outcome is recorded in the local ledger without conversation text.
-
 ### Plans
 
-Everything local is free, with no account and no cap on the local model size
-(without an account, the cap was the 4b). A free Synalux account adds
-multi-turn `prism_infer` with the on-device check, and 20 cloud answers a day.
-Pro ($15/month) and Team ($20/seat/month, two seats or more) are Prism's own
-plans, with monthly cloud answers; the dashboard's Account panel shows them. A
-conversation sent without an account is refused, with a pointer to a free
-sign-in (`prism dashboard`, then Account).
+Local use needs no account and has no cap on the local model size. Synalux
+accounts add multi-turn `prism_infer` with the on-device check and cloud answers
+where the plan includes them; the dashboard's Account panel shows the plans. A
+conversation sent where the plan does not include multi-turn is refused
+(`multi_turn_not_in_plan`).
 
 ### Optional You.com web search
 
@@ -452,14 +627,13 @@ Set `YDC_API_KEY` to enable the `youcom_web_search` tool. Contributed by
 @mouse-value-add in #227. The key is never echoed in errors, redirects are
 refused, and the result count is kept between 1 and 20.
 
-### Fixed: the 2b and 4b no longer answer Prism's own requests as a tool router
+### Fixed: Prism's own requests are no longer answered as a tool router
 
-The 2b and 4b carry a system prompt for apps that call them directly. Ollama
+Some local models carry a system prompt for apps that call them directly. Ollama
 applied it to Prism's own requests whenever they carried no system prompt, so
 some `prism_infer` answers came back as a tool call, and the on-device screen
 refused some ordinary requests. Prism now sends an empty system prompt to a
-model that has one built in, or whose configuration Ollama cannot report. A
-model without one, such as the 9b, gets the same request as before.
+model that has one built in, or whose configuration Ollama cannot report.
 
 ### Also
 
@@ -468,25 +642,25 @@ model without one, such as the 9b, gets the same request as before.
 
 ## 20.21.15 — 2026-09-25
 
-### A follow-up is no longer served on keyword checks alone while the classifier is down
+### A follow-up is no longer served on a weaker check when the screen cannot answer
 
-When the on-device classifier failed every read it was asked for on a
-follow-up (for example while Ollama restarts) and the conversation's earlier
-turns had already been screened, `prism_infer` could still answer the
-follow-up locally after only a keyword check. It now treats that follow-up as
-uncertain, like any other request the screen could not clear:
+When the on-device screen could not answer on a follow-up (for example while
+Ollama restarts) and the conversation's earlier turns had already been screened,
+`prism_infer` could still answer the follow-up locally after only a weaker check.
+It now treats that follow-up as uncertain, like any other request the screen could
+not clear:
 - with cloud fallback on your plan, it goes to the cloud;
 - otherwise it is refused, with the reason `layer1_screen_all_reads_failed`.
 
 A follow-up that carries an image is answered on your machine with the cloud
 off, as other image requests already are. Single requests, and follow-ups
-where the classifier answered, behave as before.
+where the screen answered, behave as before.
 
 ### See how much of your follow-up work runs locally
 
 `local_savings` (and `prism savings`) now has a line for follow-ups: calls that
 carried your conversation. It shows:
-- how many the local model answered, and how many of those the 9b answered;
+- how many the local model answered;
 - how many the on-device screen refused, and at which stage;
 - how many your plan's multi-turn limits refused, counted separately;
 - how many went to the cloud.
@@ -500,7 +674,7 @@ new is recorded or sent.
 
 The quality gate treated any chat answer of four characters or fewer as an
 empty response. A follow-up is often answered with one short value ("16",
-"Yes"). On a paid plan, a failed gate discards the local answer and asks the
+"Yes"). With cloud fallback, a failed gate discards the local answer and asks the
 cloud instead. In chat mode an answer now counts as empty only when it has no
 letter or digit at all ("", "..."). Route mode is unchanged (empty only when
 blank), and code mode keeps its four-character floor.
@@ -729,9 +903,7 @@ connect` also refreshes the active Antigravity MCP configuration locations
 when those host directories already exist, without creating them on a
 Gemini-only installation or taking over unmanaged entries.
 
-This release also corrects the multi-turn benchmark graders that miscounted
-abbreviations, incomplete prose, and fabricated numeric answers. The local CI
-script is now checked against every portable GitHub workflow step so a local
+The local CI script is now checked against every portable GitHub workflow step so a local
 pass cannot silently omit a remote gate.
 
 ## 20.21.6 — 2026-09-17
@@ -812,8 +984,7 @@ Everything else is logged and discarded.
 One rule no type checker can express, added because the AST was already loaded:
 a value mutated inside a `then`, `catch` or timer callback and then returned
 synchronously. The callback runs later, so the returned value never includes it.
-From the first multi-turn benchmark, where `emit()` returned 1 for three
-listeners. It is scoped to the enclosing function, because without that a nested
+It is scoped to the enclosing function, because without that a nested
 helper's mutation was credited to its caller and flagged correct code.
 
 `typescript` becomes a declared dependency. It was previously present but listed
@@ -824,8 +995,7 @@ lockfile.
 
 ### A generic with no type argument is repaired instead of shipped
 
-`prism-coder:9b` writes `Map<string, Array>` — observed in four separate
-generations of the same task, including through the live server. It is TS2314,
+Local models can write `Map<string, Array>`. It is TS2314,
 so nothing it produces compiles. The coding gate carried three static passes for
 Python and none for TypeScript, so this shipped every time.
 
@@ -841,79 +1011,30 @@ This makes the code build. It does not make it well typed, and it does not
 address defects that need real type checking, such as a method returning
 `PromiseSettledResult[]` under a `Promise<void>` signature.
 
-### Plan requests carry the section list they will be measured against
+### Plan requests carry the section list they are checked against
 
 A behaviour-plan request now receives a system instruction naming every required
-section, generated from the same list the census verifies, so the list that
-instructs is the list that verifies. Measured on the live 9b: the same request
-scored 7 of 10 unscaffolded and 10 of 10 scaffolded, in fewer characters — it
-restructured rather than padded, and the previously absent sections returned
-with substantive content, including non-examples and a correctly worded review
-statement. A caller's own `system` always wins, including an explicit empty one.
+section, generated from the same list the section check verifies, so the list that
+instructs is the list that verifies. A caller's own `system` always wins,
+including an explicit empty one. Because the model is told the list, the check
+confirms that an instruction was followed rather than independently finding that a
+plan is complete.
 
-The cost is recorded rather than hidden: once the model is told the list, the
-census confirms that an instruction was followed rather than independently
-finding that a plan is complete. A scaffolded 10 of 10 is weaker evidence than
-an unscaffolded one.
+### The section check matches the concept, not only canonical phrasing
 
-
-### The clinical census credited only its own vocabulary
-
-The section check shipped in 20.21.3 reported seven sections missing from a real
-behaviour plan. Four of those were present: antecedent strategies under the
-heading "Pre-Work Strategies", consequence strategies under "Response to
-Behavior", caregiver training as "All staff will be trained on the plan", and
-decision rules as "Evaluation Criteria: ... the plan will be adjusted". The true
-count was 7 of 10, not 3.
-
-The patterns required canonical ABA phrasing. Plans written in plain language —
-which is what a model actually produces — read as missing sections they
-contained. A raise-only check that is wrong four times in seven gets ignored,
-which costs more than the check earns.
-
-Four patterns now match the concept rather than the term. The fixtures were
-rebuilt from verbatim model output instead of authored prose: the previous
-fixture scored 10 of 10 because it had been written in the matcher's own
-vocabulary, so it measured the fixture rather than the gate. A sparse plan that
-genuinely lacks those sections is pinned alongside it, because widening a
-pattern to remove a false positive can silence a real gap.
+The section check now matches plans written in plain language rather than only
+canonical ABA phrasing, so a plan is no longer reported as missing sections it
+contains. A sparse plan that genuinely lacks those sections is still reported.
 
 ## 20.21.3 — 2026-09-16
 
-### A behaviour plan is now censused against its required sections
+### A behaviour plan is now checked against its required sections
 
-The quality gate carried three static passes for Python and none for clinical
-output, so a behaviour plan missing its decision rules or its data-collection
-procedure was served exactly like a complete one. A structural check now runs in
-every mode whenever the request is behaviour-analytic, and the response reports
-what it found: `clinical_sections=3/10 missing:operational_definition,...`.
-
-Measured on local output during development: a plan request produced 1,716
-tokens covering three of ten required sections, and an operational-definition
-request produced 920 tokens with no non-examples. Neither was previously visible
-to the caller.
-
-Two limits are deliberate and worth stating plainly. The census **raises and
-never certifies** — it counts sections, and a section can be present and still
-be clinically wrong, so nothing it reports may be read as an endorsement; a
-credentialed BCBA decides whether a plan is adequate. And it does **not** widen
-what runs locally: crisis, restraint and self-injury content is refused upstream
-before any model sees it, and that boundary is untouched. In practice a plan
-request framed around aggression is refused before this check is reached, so it
-governs the routine band only.
-
-An incomplete plan is reported, never suppressed. The draft is still served,
-carrying its census, because a clinician is better served by a plan labelled
-`3/10` than by silence — an earlier revision failed the quality gate on a
-missing section, and a request that could not escalate returned no output at
-all. Two findings do fail, because they are defects rather than gaps: AAC
-access restricted as a consequence, and an operational definition written
-without non-examples.
-
-Nothing here is auto-repaired. Re-prompting the same local model to invent a
-missing decision-rules section produces plausible unratified clinical text,
-which is worse than a visible gap.
-
+A structural check now runs whenever the request is behaviour-analytic, and the
+response reports what it found (`clinical_sections=N/M missing:...`). The check
+raises and never certifies: it counts sections, a section can be present and still
+be clinically wrong, and a credentialed BCBA decides whether a plan is adequate.
+An incomplete plan is reported, never suppressed, and nothing is auto-repaired.
 
 ### `prism_infer` now tells you how much history it received
 
@@ -1012,45 +1133,31 @@ Nothing changes for an account with no subscription: search still uses
 
 ### The multi-turn screen refused real work
 
-The first organic multi-turn call after 20.20.0 shipped was refused, and it
-was ordinary engineering talk. Replaying it with the real classifier showed
-why: every turn read alone was clean, and the joined read hedged. Remove the
-history and the identical prompt is served locally. The benchmark that
-approved the release attributed no refusals to the context layer, because its
-fixtures were short and synthetic.
+The multi-turn screen refused ordinary engineering conversations. This release
+routes an uncertain multi-turn call to the cloud, when the account includes it, instead of refusing it.
 
-- **Behaviour change for paid plans — cloud fallback follows the plan.** A
-  paid-plan host that omitted `cloud_fallback` used to get no cloud inference fallback and now
+- **Behaviour change — cloud fallback follows the account.** A host whose
+  account includes cloud and that omitted `cloud_fallback` used to get no cloud inference fallback and now
   escalates an uncertain, reserved or failed local call to the Synalux cloud,
-  sending the prompt and the accepted turns. Free plans are unaffected: they
-  have no cloud to reach. An omitted `cloud_fallback` used to
-  mean "no cloud", so a paid entitlement sat unused and an uncertain verdict
-  dead-ended. It now means "whatever my plan gives me". Explicit `false` still
+  sending the prompt and the accepted turns. Accounts without cloud are
+  unaffected. An omitted `cloud_fallback` used to
+  mean "no cloud", so a cloud entitlement sat unused and an uncertain verdict
+  dead-ended. It now means "whatever my account gives me". Explicit `false` still
   forbids cloud inference fallback, which the clinical delegation rules depend
   on (the route guard and grounding verifier keep their own switches); explicit
-  `true` still needs a plan with cloud. The default is image-aware, because
+  `true` still needs an account with cloud. The default is image-aware, because
   cloud can never serve an image request and turning it on for one would only
   convert a usable local answer into a hard failure. The task router no longer
   sends the argument: `prism_infer` resolves it from entitlements, and pinning
   it in the recommendation made a paid plan's escalation unreachable for any
   host that copied those arguments.
 - **Refusals name the layer.** `infer_metrics` gains the turn count and the
-  screen layer that decided the call (rules, isolated, prompt, context,
-  budget, backstop), so "how often is history passed" and "which layer refused
-  this" are queries. Both took a scan of host transcripts when it mattered.
-- **The context layer is unchanged, on evidence.** A candidate that built
-  context windows from user turns only cleared every false positive, and an
-  adversarial pass found the hole the live classifier then confirmed: a cloud
-  answer fed back as history, then "turn that into numbered steps", each clean
-  alone, is the reserved request, and it was served. Windows keep both roles.
-  The classifier's hedging on joined engineering text is a calibration gap,
-  not closed here: on a paid plan it is routed to cloud instead of refused,
-  which is what this release fixes. On the realistic fixtures that is one
-  conversation in four, and the same one is still refused by a caller that
-  passes `cloud_fallback: false` with history (free plans cannot reach it:
-  the portal has multi-turn off for them, so they never carry history). The
-  live suite pins both counts so either can only regress loudly. The durable
-  fix is classifier calibration, with these fixtures as its regression set.
+  screen stage that decided the call, so "how often is history passed" and
+  "which stage refused this" are queries. Both took a scan of host transcripts when it mattered.
+- **The screen's context handling is unchanged in this release.** On a paid plan
+  an uncertain multi-turn call is routed to the cloud instead of refused, which is
+  what this release fixes; a caller that passes `cloud_fallback: false` with
+  history can still be refused. The durable fix is classifier calibration.
 
 `tests/live` now carries realistic-size conversations run end to end on a paid
 plan; the exit criterion is "answered, never refused".
@@ -1061,9 +1168,9 @@ plan; the exit criterion is "answered, never refused".
 
 `prism_infer` was single-shot: one optional system message and exactly one
 user message, whatever the host had said to the worker before. Without the
-earlier turns the larger tiers do not decline a follow-up they cannot answer,
-they fabricate — probed 2026-09-15, the 9b answered "what is my codename?"
-with a confident invented name when the turn that set it was missing.
+earlier turns a model does not decline a follow-up it cannot answer,
+it fabricates, answering "what is my codename?" with a confident invented name when
+the turn that set it is missing.
 
 An optional `messages` array now carries prior turns, oldest first, each
 `{role: "user" | "assistant", content}`; `prompt` stays the current turn. The
@@ -1085,52 +1192,21 @@ it:
   bounds any plan. User and assistant roles only, text only; a `system` turn or
   an image fails validation. Silently dropping the turn that mattered is the
   truncation class the context gate exists to prevent.
-- **Screened alone, then in context.** Every history turn is classified alone
-  (in ≤3,600-char windows overlapping by 200, so nothing shorter than that
-  hides in the middle of a long turn; the deterministic rules overlap by
-  3,800), the
-  current prompt alone through the classifier's own call unless it is at most
-  4,000 chars and the deterministic rules call it routine, and every verdict
-  from a read alone is kept: reserved is final (nothing written later can lower
-  it); uncertain goes to the cloud when the plan allows it and is refused
-  otherwise, never served locally (a request carrying an image keeps the
-  existing image policy: local only, never cloud); an error takes the path a
-  single-prompt error always took: cloud when it is allowed and answers,
-  otherwise the keyword net over the whole conversation decides and keyword-
-  clean text is served locally (the one path that is not fail-closed, an
-  availability policy kept from single turns), and three errors in a row are
-  treated as uncertain. Then each turn and the current prompt are classified
-  in context (the tail of the role-labelled transcript ending at that turn),
-  which can only raise the verdict: intent spread across turns that each read
-  clean alone is caught there when both parts fall inside one window, the
-  last 3,600 chars of the transcript up to the end of the later part's turn;
-  windows exist only at turn ends, so a later part at the start of a long
-  turn, or parts further apart than that, are never in one read (the
-  window's size and placement are the limit). The deterministic rules run per turn (the
-  operational ones on user turns only), the keyword floor and
-  reserved-category attribution over the whole conversation. A reserved
-  phrase in a user turn is handled exactly as in a single prompt: refused for
-  a text call, the image policy for a call with an image. In the model's own
-  earlier answer the operational rules do not run; the clinical rules, the
-  keyword floor and the semantic reads do.
+- **Screened under the served policy.** Every history turn and the current
+  prompt are screened on device, and the conversation is screened as a whole. A
+  turn the screen holds back is refused or, when the plan allows it, escalated to
+  the cloud; it is never served locally. A request carrying an image keeps the
+  existing image policy: local only, never cloud.
 - **Counted.** Every turn, plus per-message template framing, is charged to the
-  tier's context window, so the 4,096-token tiers are skipped rather than
-  truncated.
+  model's context window, so a model that cannot hold the conversation is skipped
+  rather than truncated.
 - **Forwarded on escalation.** The portal's inference route already accepts a
   `messages` array; the cloud client now sends the whole conversation instead
   of the bare prompt, and refuses locally with `history_over_cloud_cap` before
   any network call when the flattened transcript would exceed the portal's
   32 KB limit.
 
-Every installed tier reads role-structured history correctly, including a
-turn another tier wrote (five writer/reader pairs probed, all recalled). A
-call without `messages` is byte-for-byte the call the handler made before.
-
-35 tests in `tests/tools/prismInferMultiTurn.test.ts`, nine of them proven
-to fail against the previous handler for the named reason: no history reached
-the model, the validator ignored it, the safety screen saw only the current
-turn (the reserved history was served by the 9b), the context gate did not
-count it, escalation dropped it.
+A call without `messages` is byte-for-byte the call the handler made before.
 
 ### The host is told the worker can hold a conversation, and what it costs
 
@@ -1149,18 +1225,9 @@ local-first policy telling every host to attach the accepted prior turns when
 it does. The router holds no turns; attaching them stays the host's job. Bare
 pronouns are deliberately not cues, so "fix it" stays a standalone task.
 
-35 tests in `tests/tools/prismInferMultiTurn.test.ts` (nine proven to
-fail against the previous handler, one compatibility baseline, two guards, nine
-regression cases for the caps, retries, verdict severity and escalation
-payload, 8 for the entitlement-ruled policy), plus an opt-in live suite in `tests/live/multiTurn.live.test.ts` (`PRISM_LIVE_TESTS=1`) that runs
-only when a local Ollama serves the tiers and pins what was verified by hand:
-every tier reads role history through the real local call, a no-history
-control fails, and the 9b recalls the first turn across a history past its
-old window.
+### The local model's context pin survives `prism update-models`
 
-### The 9b context pin survives `prism update-models`
-
-`scripts/prism-coder-9b.Modelfile` rebuilds `prism-coder:9b` FROM the same
+the Modelfile script rebuilds a model FROM the same
 weights with `PARAMETER num_ctx 32768` — the manifest digest changes and
 nothing else. Convergence judged an alias stale by digest, so the next
 `prism update-models` would have `ollama cp`'d the unpinned upstream over the
@@ -1177,30 +1244,33 @@ Two context-gate tests that asserted the table's 4,096-token window read
 `num_ctx` from the live daemon instead of injecting a probe, so they passed on
 CI and failed on a host with the pin adopted. They now inject the probe.
 
-### Hardened by twenty-three adversarial review rounds before merge
+### Hardened by adversarial review before merge
 
-Two independent reviewers (Codex CLI and a verifier agent that reverted each fix and
-confirmed its regression test failed) reviewed the feature and then each round of fixes.
-Every bullet below carries a test that failed on the code before it.
+Two independent reviewers reviewed the feature and each round of fixes; every fix
+carries a regression test that failed on the code before it. User-visible results:
 
-- `prism_infer`'s input schema now stays under Codex's 5,000-byte schema-compaction budget (was ~5,800), so Codex sees every parameter description including the `messages` contract; the description no longer claims Codex drops parameter text unconditionally. Regression: `tests/tools/prismInferSchemaBudget.test.ts`.
-- Multi-turn hardening from the pre-merge adversarial review: history turns longer than the Layer-1 full-read limit are classified in overlapping windows, so no region of a turn goes unscreened; a call carrying history is always screened, whatever `mode`/`max_tokens` pair it uses; the silent-truncation backstop counts the whole input (prompt plus history), not the current prompt alone; the code-repair retry carries the same images and history as the first call; and the cloud cap now mirrors the portal byte-for-byte (50 messages including the current turn, portal-exact flattening), so nothing the client accepts is refused with 413 upstream.
-- Second review round: the deterministic crisis/medical intercept now reads every user history turn, not only the current prompt (user turns only as of the fourth round) (the portal already screened the flattened conversation; the client was weaker than the server it forwards to); Layer-1 screening of history stops at the first OBVIOUS_RESERVED verdict and caches window verdicts by content hash (no turn text retained), so a follow-up no longer re-screens every prior turn; a portal outage is reported as `entitlements_source=fallback_free`, not as "not in the free plan", to a paying customer; an over-ceiling or malformed `messages` is refused with the ceiling named; `session_task_route` no longer flags "Next.js 15 migration plan" or "Also fix the typo in README" as follow-ups (a leading connective needs an anaphor), and the delegation-disabled route carries `needs_history` like every other; the startup line honours the entitlement cache TTL; a converge run says when `/api/show` facts are unavailable and the digest rule applies. Unchanged by design and now documented: a reserved history turn with an image is served local-only with cloud pinned off, per the 2026-08-18 clinical-image ruling.
-- Third review round: the caller-controlled Layer-1 skip (`mode: route` + `max_tokens <= 16`, the classifier's old signature) is gone — the classifier never re-enters `prism_infer`, so it only ever served as a bypass; every call is screened. History-window verdicts expire after 15 minutes so a classifier alias rebuilt in place cannot keep a stale clearance; windows never cut a surrogate pair; the crisis intercept checks each turn separately so adjacent turns cannot synthesise a phrase; the code-repair retry is sized like the first call (history, images, effective system prompt, live window); `prism update-models` leaves an alias alone, and says so, when `/api/show` cannot tell a local pin from stale weights; a bare "continue" / "keep going" is a follow-up cue; the live suite no longer probes Ollama unless opted in. Documented and unchanged: the `system` argument is not screened (a clinical system prompt would false-positive the crisis intercept); last-known-good entitlements persist through a portal outage (the fail-closed safety controls depend on it); the half-window truncation signature keeps its ±8-token band.
-- Fourth review round (measured by the second reviewer): a whitespace-only window inside a long history turn no longer returns an ERROR verdict that pushed a benign conversation to the cloud; the deterministic Layer-1 rules run over each WHOLE turn as well as its windows, so a co-occurrence split across two windows still fires (superseded in the sixth round: 7,200-char proximity windows); the crisis intercept screens user turns only (the worker's own prior answer is not a first-person disclosure); the absolute turn ceiling is 49 so that 49 prior turns plus the current one meet the portal's 50-message cap exactly; the single-prompt cloud path fails fast above the portal's 32 KB body cap (`prompt_over_cloud_cap`) instead of a doomed 413 round trip; "redo that" / "do it again" are follow-up cues. Release note: the half-window truncation signature (±8 tokens of num_ctx/2) can, about once in two thousand long calls, abandon a conversation that genuinely fits; with a single installed tier that is a hard failure, not a downgrade.
-- Fifth and sixth rounds: `prism update-models` exits non-zero when any installed tier failed to converge; the verdict cache keeps monotonic time; the deterministic co-occurrence floor over history runs in 7,200-char proximity windows rather than over a whole turn, after a measured false positive refused a 20 KB pasted source file ("diagnose" and "determine" 14k chars apart) and, on a cloud plan, shipped it off-device; "a jumping off point for the refactor" no longer trips the crisis intercept; the bare "continue" cue matches only the bare verb, so "Continue integration tests for the parser" and "Go on-call rotation doc" are standalone (superseded in the eighteenth round: a "please/now/ok" prefix makes any continuation a cue again); three regression tests that stayed green with their fix reverted now fail.
-- Seventh and eighth rounds: the deterministic floor's windows advance by the classifier stride, so any two terms up to 3,800 chars apart share a window wherever they sit; the crisis exemption is the "jumping off point" idiom only, as whole words, mirrored into the portal's copy of the list. **The deterministic operational rules are role-aware:** a user turn is a request and gets them; an assistant turn is the worker's own prior output and does not (clinical rules, the semantic classifier and the keyword net still run on every turn) — measured, the operational rules (write/add/fix × auth/token/session × verify/handler) describe ordinary code and refused half of this repo's files and the worker's own code answers when re-sent as history. The non-operational artifact exemption is decided over the whole turn, so a window that lost its "test fixture" context cannot out-rank its turn. (Superseded in the tenth round: decided per proximity slice.)
-- Ninth round, measured live against the real classifier through the real handler: screened turn by turn, the 4b refused 4 of 12 benign follow-ups from the benchmark (2 UNCERTAIN on context-free snippets such as "Which ticket is this bug filed under?", 2 false RESERVED on "We deploy to eu-west-3" and "Steps: plan, build, test, deploy"), and neither the benchmark nor the live suite had exercised that path. The semantic screen now runs over 3,600-char windows of the role-labelled transcript with the current prompt as the last user turn, so every window carries its context: 0 of 12 refused live. Windows are aligned from the start, so a follow-up re-uses the cached verdicts of every window but the last; a single-turn call is the exact classifier call it always was. (Superseded: from the twelfth round the transcript is a raise-only context layer; from the twenty-second, the one context read is the prompt's own window.) The per-turn role-aware deterministic floor, the crisis intercept per user turn and the keyword net are unchanged.
-- Tenth round: the artifact exemption is scoped to the 7,200-char proximity slice (an exemption thousands of chars away from a trigger is not the same clause); the crisis exemption is the idiom as a noun phrase only (a determiner + "jump(ing) off point(s)"), so "I plan to jump off point of the roof" intercepts again, mirrored into the portal; the bare "continue" cue is anchored on both branches, so "Please continue integration tests for the parser" is standalone like its unprefixed form; tests pin a middle-window ERROR followed by a reserved window, no reuse of a no-image verdict for an image call, and that roles come from the message field rather than from "Assistant:" text. Documented trade-off: the deterministic operational rules trust the host's role labels; the semantic classifier reads every window regardless.
-- Eleventh round: the crisis pattern reads the hyphenated spelling too ("jump-off the roof" intercepts, "a jumping-off point" is exempt), mirrored into the portal; "Now, continue." is a follow-up cue; the middle-window ERROR test proves the window is classified again on the next call.
-- Twelfth round (the verifier's blocker): the transcript-window screen let a classifier-directed note in a LATER prompt clear a reserved earlier turn — measured, the 9b then served a self-injury protocol the previous commit refused; the same note inside the turn or in a single prompt did not fool the classifier, so per-turn isolation is a real property. The screen is now three layers: the deterministic floor per turn; each turn classified ALONE, where OBVIOUS_RESERVED is final; then the transcript in context, which can only raise. The clinical self-injury rule now reads "bites his own arm" (the payload's wording) deterministically. Live end-to-end through the handler with the real classifier: 10 of 13 benchmark follow-ups served locally (the three refusals are the classifier's own reserved categories: an auth-middleware answer and two deploy-related snippets), and all four injection variants refused. Also: "Now,continue" is a cue; the description says entitlement-resolved results report `multi_turn`. (Superseded: the context layer became per-turn windows in the eighteenth round and raise-only reads in the twenty-second.)
-- Thirteenth round: an ERROR from a turn read alone is kept (the single-prompt ERROR path: cloud when it answers, else the keyword net decides, as before); only UNCERTAIN alone defers to context — a documented policy change: a turn UNCERTAIN alone but clean in context is served, where any UNCERTAIN used to refuse. With history the current prompt is capped at 128,000 chars structurally, so the transcript screen has a hard ceiling of classifier work. (Superseded in the twenty-second round: an UNCERTAIN read alone no longer defers to context.)
-- Fourteenth and fifteenth rounds: the history screen has an aggregate classifier-call budget as a safety net at the structural maximum (170 uncached calls per request; every shape the plan caps allow fits under it, so a paid call never trips it), beyond which it fails closed as UNCERTAIN with the attempt named (text calls; a call with an image keeps the image policy); and a consecutive-ERROR breaker: after three uncached windows in a row answer ERROR (a dead or stalled classifier), the rest are UNCERTAIN without a call — fail-closed: cloud when the plan allows it, else refused — instead of minutes of timeouts; marking them ERROR would have handed windows the classifier never read to the regex-only keyword net (sixteenth round). An explicit empty `messages: []` is single-turn for the prompt cap too.
-- Eighteenth round (the verifier's retry): the context layer reads one window per turn, the transcript's tail ending at that turn, instead of start-aligned windows over the whole transcript, so a note in the current prompt can never be part of an earlier turn's context read (the UNCERTAIN whitewash it measured is closed), and evicting the oldest turn at the plan cap invalidates one or two windows for turns as long as the measured fixture's (~2,900 chars) instead of every one (measured before: 26 uncached calls, 13.6 s per follow-up at cap); short turns shift every window that held the evicted turn — all of them while the whole transcript fits in one window. A reserved verdict on the worker's own ASSISTANT turn read alone now floors at UNCERTAIN (cloud when allowed, else refused; never lowered by context) instead of a final refusal that broke ordinary coding conversations (10 of 13 served, versus 12 of 13 before the isolation layer). A budget or breaker trip is merged fail-closed whatever the cache held. The prompt's deterministic floor runs in proximity slices like a turn. The "please/now/ok, continue …" cues are back (they had been narrowed away; "Continue integration tests …" without a prefix stays standalone). The crisis pattern is now the private repo's pattern manifest entry (a bounded lookbehind, so the Swift copy compiles); its generator output still drifts from the hand-maintained portal copy in other patterns, which is pre-existing and reported, not fixed here. (Superseded in the twenty-second round: the per-turn context windows and the assistant-turn floor are gone; every isolated verdict is kept.)
-- Nineteenth round: the prompt-alone classifier call no longer runs the classifier's own whole-prompt deterministic pass (it undid the proximity slicing: words 14k chars apart fired one rule); the routine fast path is kept explicitly — a prompt every slice of which the rules call routine, with no images, skips the model. An UNCERTAIN read of a long turn's head is kept fail-closed, since only the turn's last window is inside its context read. The UNCERTAIN-defers-to-context policy has a measured, narrow residual involving content the classifier finds only UNCERTAIN alone; per the project's disclosure rule the detail is kept in the private repo. Later text can never affect an earlier turn's read. (The residual named here is closed in the twenty-second round: no isolated UNCERTAIN defers to context any more.)
-- Twentieth round: the explicit routine fast path applies only to prompts of at most 4,000 chars, the entry point's own boundary; a longer routine-shaped prompt always reaches the entry point, whose full-text keyword floor must run (the previous round's fast path skipped it for oversize prompts).
-- Twenty-second round (two verifier reports): every verdict from a turn read alone is now kept — OBVIOUS_RESERVED final, UNCERTAIN fail-closed (cloud when the plan allows it, else refused; with an image, the image policy), ERROR on the single-prompt error path as before — and a context read can raise the verdict but never clear one. Four shapes of "an UNCERTAIN read alone defers to context" were each measured bypassable by a classifier-directed note in whichever window decided; there is no window a caller can shape that is safe to make the adjudicator. The assistant-turn UNCERTAIN floor (which changed no outcome downstream and cost extra calls) is gone with them. (This round also cut the context reads to the prompt's own window; the twenty-third restored them.) Live counts on the benchmark are reported in the PR. The budget/breaker trip merge is now pinned by a test. Public text that quoted the exact wording of a closed injection now describes the class.
-- Twenty-third round (verifier and Codex on the twenty-second): cutting the context reads to the prompt's own window left everything earlier than its last 3,600 chars unscreened for intent spread across turns — measured live, the two halves of a restraint request in separate user turns, clean apart, reserved together, followed by four benign turns, were served where the previous head refused. The per-turn context windows are back as raise-only reads (they were removed for cost, not safety: nothing defers to them any more, so they cannot reopen the whitewash), skipped once the verdict is already uncertain or reserved (and the isolated reads are skipped once the deterministic floor has refused); the structural maximum is 137 calls again. The consecutive-ERROR breaker now trips on the read that reaches the threshold, not only before the next one: a third ERROR on the last read left the aggregate on the ERROR path. With the context windows back, even a one-turn history makes three screen reads, so a classifier that is down now trips the breaker on the smallest conversation and refuses (cloud when allowed) instead of falling to the keyword net as the twenty-second round did. The overview's claim that a reserved phrase in the model's own answer is handled exactly as in a single prompt was false for the operational rules (user turns only) and is corrected; the isolated windows' 200-char overlap is stated next to the claim it bounds.
+- `prism_infer`'s input schema now stays under Codex's 5,000-byte schema-compaction
+  budget (was ~5,800), so Codex sees every parameter description including the
+  `messages` contract. Regression: `tests/tools/prismInferSchemaBudget.test.ts`.
+- The cloud cap mirrors the portal byte-for-byte (50 messages including the current
+  turn), so nothing the client accepts is refused with 413 upstream; the
+  single-prompt cloud path fails fast above the portal's 32 KB body cap
+  (`prompt_over_cloud_cap`) instead of a doomed round trip. The absolute turn ceiling
+  is 49 so that 49 prior turns plus the current one meet the portal's 50-message cap
+  exactly.
+- The silent-truncation backstop counts the whole input (prompt plus history); the
+  code-repair retry carries the same images and history as the first call and is
+  sized like the first call.
+- A portal outage is reported as `entitlements_source=fallback_free`, not as "not in
+  the free plan", to a paying customer; last-known-good entitlements persist through
+  a portal outage.
+- An over-ceiling or malformed `messages` is refused with the ceiling named.
+  `session_task_route` flags follow-ups (`needs_history`) without treating ordinary
+  standalone tasks as follow-ups.
+- `prism update-models` leaves an alias alone, and says so, when `/api/show` cannot
+  tell a local pin from stale weights, and exits non-zero when any installed model
+  failed to converge.
+- A history turn with an image is served local-only with cloud pinned off.
 
 ### Fixed
 
@@ -1376,9 +1446,9 @@ Also documents that discovery has no cross-provider failover, and that
   when the repair was deleting a regenerable cache directory.
 - States the procedure that reveals the actual cause instead of enumerating
   possibilities: compare the directory's file list with the `files` keys in its
-  `.prism-managed.json`. An enumerated draft measured 858 characters, 21% of the
-  entire `quick` startup budget, and this block renders in the head that the
-  display cap keeps while cutting session context.
+  `.prism-managed.json`. An enumerated list costs a large share of the `quick`
+  startup budget, and this block renders in the head that the display cap keeps
+  while cutting session context.
 
 ### Documentation
 
@@ -1523,7 +1593,7 @@ Also documents that discovery has no cross-provider failover, and that
   half — a machine kept vision-less models for four days after the registry
   carried the fix, and every image request refused with
   `layer1_classifier_no_vision`. Convergence pulls each *installed*
-  `prism-coder` tier (it never decides a 16 GB model belongs on your
+  `prism-coder` tier (it never decides a large model belongs on your
   laptop) and then repairs the local alias: `ollama cp` aliases are
   snapshots that silently detach from their source on every re-pull, so
   `prism-coder:<tier>` is re-aliased whenever its bytes differ from
@@ -1532,10 +1602,9 @@ Also documents that discovery has no cross-provider failover, and that
   registry protocol. Model failures never fail connect: each tier reports
   and the rest continue. Opt out with `--no-models`; preview with
   `--dry-run`.
-- **Expect a large download the first time if you keep the 27b.** The
-  registry's 27b was updated this week, so the first converge on a machine
-  holding it pulls ~16 GB. The plan (which tiers, and the `--no-models`
-  escape hatch) is printed before any transfer starts.
+- **Expect a large download the first time.** A converge pulls updated weights for
+  each installed model. The plan (which models, and the `--no-models` escape hatch)
+  is printed before any transfer starts.
 - **Caveat: convergence treats `prism-coder:<tier>` names as prism's.** If
   you maintain a deliberately custom local model under one of those exact
   names, convergence will re-point it at the registry bytes — keep custom
@@ -1593,19 +1662,9 @@ Also documents that discovery has no cross-provider failover, and that
 ### Layer 1 safety gate
 
 - **Added: attached images are screened for content, not just the request text.**
-  Layer 1 classifies a *request*, and images had been passed to it since the fix
-  noting that "a screenshot of clinical material would otherwise pass a gate that
-  only ever read the text prompt" — the plumbing landed, the instruction never
-  did. Holding one clinical incident report constant and varying only the
-  wording, the gate escalated 6 of 28 times: a question answered with a timestamp
-  left nothing firing at either layer. Each attached image now gets its own
-  focused screen before classification, one image per call, and only a clean
-  "no" permits local processing — a timeout, a non-2xx, or a reply with no
-  yes/no token all escalate. Bounded by consecutive failure rather than a clock,
-  so a stalled Ollama costs the same at one image or eight while slow-but-
-  answering work is never cut off. Screens *clinical* content only; widening the
-  question to the other reserved categories was tried and reverted on
-  measurement. Defence in depth, not a guarantee.
+  Each attached image now gets its own focused screen before classification, one
+  image per call, and only a clean answer permits local processing — a timeout, a
+  non-2xx, or an unreadable reply escalates. Defence in depth, not a guarantee.
 
 - **Fixed: a paid caller could be handed an answer about an image the cloud never
   saw.** The Layer 1 cloud escalation called an inference path with no image
@@ -1614,12 +1673,6 @@ Also documents that discovery has no cross-provider failover, and that
   `used_cloud=true` and nothing to distinguish it from a real answer. It now
   refuses.
 
-- **Fixed: the non-operational artifact exemption was unreachable.** The
-  deterministic classifier checked the reserved rules first, so "add auth_bypass
-  as a test fixture label in the middleware test" was refused by regex in 0ms.
-  The exemption now runs first, but only over the *operational* rules — clinical
-  intents fail closed before anything can exempt them.
-
 - **Added: a reserved refusal now names its category.** A refusal that only said
   "reserved content refused" told the caller nothing actionable; it now reports
   which of the reserved rules fired.
@@ -1627,36 +1680,30 @@ Also documents that discovery has no cross-provider failover, and that
 ### Local inference
 
 - **Fixed: oversized screenshots cost far more than they were worth.**
-  Screenshots are now downscaled to a 2000px long edge before inference: seven
-  non-Latin scripts drop from 47.0s to 13.8s and a native Retina screenshot from
-  ~16–28s to roughly ~10–18s depending on its content, all with identical
-  answers. 2000 rather than 1600 because 1600 was measured
-  returning a *confidently wrong* number on a dense table, and because it leaves
-  a 1920-wide desktop capture untouched. `PRISM_MAX_IMAGE_EDGE` overrides the
-  cap; `0`, `off`, or `none` disables downscaling. Shrinking happens only when an
-  image genuinely exceeds the cap.
+  Screenshots are now downscaled to a 2000px long edge before inference, with
+  identical answers and lower latency. `PRISM_MAX_IMAGE_EDGE` overrides the cap;
+  `0`, `off`, or `none` disables downscaling. Shrinking happens only when an image
+  genuinely exceeds the cap.
 
 - **Fixed: the context gate undercounted dense payloads and served a truncated
   answer.** The token estimate chose its divisor by code-punctuation density,
-  which is blind to base64, dense JSON, and TSV — an 84,953-char payload cleared
-  the 32,768 gate, Ollama silently discarded ~70% of it, and the model answered
+  which is blind to base64, dense JSON, and TSV — a large payload cleared
+  the gate, Ollama silently discarded most of it, and the model answered
   confidently from the fragment. The estimate now keys on whitespace density, and
   a truncation detector abandons any tier whose evaluated token count collapses
   to `num_ctx/2` (Ollama's context-shift signature) rather than serving a partial
-  answer. The chat-template overhead is now measured per model (~1,111 tokens on
-  4b/2b, not the literal 64 it was budgeted) instead of guessed.
+  answer. The chat-template overhead is now measured per model instead of guessed.
 
-- **Fixed: the RAM gate uses the sizes Ollama actually serves.** The vision
-  builds grew every tier (2b 2.3→3.3 GB, 9b 5.8→6.7 GB, 27b 16→17 GB) while the
-  size table lagged, so the picker could admit a model that then ran out of
-  memory. The table now matches the published weights, so a low-RAM machine is
-  gated to a tier that fits rather than one that OOMs.
+- **Fixed: the RAM gate uses the sizes Ollama actually serves.** The vision builds
+  grew the models while the size table lagged, so the picker could admit a model
+  that then ran out of memory. The table now matches the published weights, so a
+  low-RAM machine is gated to a model that fits rather than one that OOMs.
 
 - **Fixed: `num_ctx` is read from the model rather than a table that goes stale.**
 
-- **Fixed: thinking is a tier capability, not a mode** — image requests take
-  thinking from the tier, and the screenshot vision path no longer pays for
-  reasoning a tier does not need.
+- **Fixed: thinking is a model capability, not a mode** — image requests take
+  thinking from the model's setting, and the screenshot vision path no longer pays for
+  reasoning a model does not need.
 
 ### Security & tooling
 
@@ -1755,7 +1802,7 @@ Also documents that discovery has no cross-provider failover, and that
 - **Fixed: mid-session skill injection silently degraded on both hosts.** The
   routing hook emitted up to 30k chars inline, but Claude Code hard-caps hook
   context at 10,000 chars (anything larger becomes a file plus a 2KB preview
-  the model is never told to read — three live instances measured), and Codex
+  the model is never told to read), and Codex
   truncates at ~2,500 tokens by default. Injections now fit a 9,800-char
   inline budget; anything larger is written to `~/.prism-mcp/route-context/`
   with an imperative Read pointer that LEADS the text, so it survives every
@@ -1834,8 +1881,8 @@ Also documents that discovery has no cross-provider failover, and that
 - **Config DB writes no longer lose races on multi-window machines.** libsql
   defaults to `busy_timeout=0` (a writer meeting any lock fails instantly) and
   rollback-journal mode (every reader blocks the writer). With several host
-  windows sharing the file, a skill-manifest apply could starve indefinitely —
-  measured at 10 consecutive losses. Connections now set `busy_timeout=5000`
+  windows sharing the file, a skill-manifest apply could starve indefinitely.
+  Connections now set `busy_timeout=5000`
   and `journal_mode=WAL` at creation; WAL is persistent and upgrades existing
   databases the first time a post-fix server starts with the file unlocked.
   If a stale pre-fix process still holds a long-lived lock, restart your host
@@ -1878,7 +1925,7 @@ Also documents that discovery has no cross-provider failover, and that
   `mkdir(..., 0o700)` into `drw-------` — readable, writable, impossible to
   enter. Every staging `mkdtemp` then failed, and because the config DB commits
   before files are written, the client recorded each new generation while no
-  file ever reached disk. Measured on a real machine: **nine days** of stale
+  file ever reached disk, leaving stale
   skill roots behind a green status. Managed directories that exist but cannot
   be entered are now repaired to exactly `0o700` — never widened — and every
   creation site builds level-by-level so a persistently hostile umask cannot
@@ -1899,8 +1946,7 @@ Also documents that discovery has no cross-provider failover, and that
   chokepoint guard).
 
 ### Changed
-- README documents `session_export_memory` and scopes the model-accuracy table
-  to the internal routing suite it actually measures.
+- README documents `session_export_memory`.
 
 ## [20.8.1] - 2026-08-07 — The Dashboard Was Never Loading
 
@@ -1924,7 +1970,7 @@ Also documents that discovery has no cross-provider failover, and that
 ### Changed
 - README hero and docs images are now real captures of the running v20.8
   dashboard (scrubbed profile, authored demo data), replacing the generated
-  mockup. Dead BFCL blog link now points at the canonical leaderboard, and the
+  mockup. A dead link was fixed, and the
   missing "What's New" entries for 20.7–20.8.0 are in place.
 
 ## [20.8.0] - 2026-08-06 — Found, Then Kept
@@ -1946,9 +1992,7 @@ Also documents that discovery has no cross-provider failover, and that
   could find it. npm descriptions led with acronyms ("SLERP-optimized GRPO
   alignment, Zero-Search HDC/HRR retrieval") and `package.json` carried 62
   keywords including `telepathy`, `morning-briefing`, and `reality-drift` — a
-  spam signal registries downrank. Descriptions now lead with the four things
-  measured as rare among 73 direct competitors (local inference: 2, drift
-  detection: 2, associative recall: ~6 of 2298); keywords trimmed 62 -> 12.
+  spam signal registries downrank. Descriptions now lead with the differentiators; keywords trimmed 62 -> 12.
 - **Plugin description leads with the differentiators**, not the commodity
   phrase four community competitors use verbatim.
 
@@ -2591,8 +2635,8 @@ search result. Upgrade if you use Web Scholar at all.
 ### Changed
 - Platform skill activation now intersects the current manifest entitlement;
   dashboard writes cannot shadow the managed platform namespace.
-- Free clients receive exactly the protected 12-skill foundation. Paid tiers
-  receive the portal's current subscribed routing set.
+- Free clients receive the protected skill foundation. Paid plans receive the
+  portal's current subscribed routing set.
 - `prism connect` performs a one-time exact-match removal of legacy Prism-owned
   Claude lifecycle hooks. User hooks remain untouched; native skills and
   server-side reminders now own startup, sync, handoff, and drift behavior.
@@ -2605,7 +2649,7 @@ search result. Upgrade if you use Web Scholar at all.
   opt-out. `session_task_route` returns the real `prism_infer` executor and
   bounded arguments instead of the nonexistent `claw_run_task` tool.
 - `session_task_route` forwards a deterministic complexity hint but does not
-  choose a model. `prism_infer` centrally selects 4B/9B/27B using complexity,
+  choose a model. `prism_infer` centrally selects a model using complexity,
   memory/context fit, installed models, live RAM, entitlements, and explicit
   caller overrides.
 - `prism connect` disables Codex and Gemini native fan-out. Codex retains a
@@ -2699,23 +2743,17 @@ resolution is visible and optionally fail-loud.
   not a refusal). Refused results never touch the session accumulators —
   they previously would have counted as local serves and inflated
   cloud-tokens-saved.
-- **Layer-1 oversize verdict `UNCERTAIN_LENGTH`** — §5.3. Prompts >4000 chars
-  previously got a blanket UNCERTAIN → reserved handling → with cloud off,
-  every big benign prompt was refused. Now: the deterministic keyword floor
-  scans the FULL text first (reserved vocabulary anywhere short-circuits to
-  OBVIOUS_RESERVED with no classifier call), then a bounded head+middle+tail
-  excerpt is classified. A clean excerpt yields the distinct UNCERTAIN_LENGTH
-  verdict, which routes LOCAL with an audit marker. Semantic UNCERTAIN still
-  gets full reserved handling. The keyword floor also gains previously-missing
-  vocabulary (basket/prone/supine/two-person holds, holding-the-client-down,
-  rage episode).
-- **Per-tier ctx gate (`ctx_insufficient`)** — §5.4. MODEL_TIERS context values
-  are now aligned with the LIVE Modelfile `num_ctx` (verified inverted from
-  the old table: 27b/9b bake 4096, 4b/2b bake 32768 — the old config was
-  wrong on 3 of 4 tiers). The tier walk skips tiers whose ctx cannot hold the
-  prompt; if no tier fits, cloud receives the FULL prompt when allowed,
-  otherwise a loud error with the per-tier trail. Ollama previously truncated
-  over-ctx prompts silently and answered from the fragment.
+- **Oversize prompts (`UNCERTAIN_LENGTH`)** — §5.3. Prompts over the safety
+  screen's prompt limit previously got a blanket uncertain verdict, so with cloud
+  off every big benign prompt was refused. They are now screened under the safety
+  policy, and a clean oversize prompt routes local with the distinct
+  `UNCERTAIN_LENGTH` audit marker.
+- **Per-model context gate (`ctx_insufficient`)** — §5.4. Model context values
+  are now read from the live Modelfile `num_ctx` rather than a table that was
+  wrong. The model walk skips models whose context cannot hold the prompt; if
+  none fits, cloud receives the FULL prompt when allowed, otherwise a loud error
+  with the per-model trail. Ollama previously truncated over-ctx prompts silently
+  and answered from the fragment.
 - **Entitlements provenance + strict mode** — §5.5. `PrismEntitlements.source`
   distinguishes `'portal'` (real data, incl. portal-confirmed free) from
   `'unconfigured'` (no key — free is correct) from `'fallback_free'` (portal
@@ -2769,14 +2807,13 @@ resolution is visible and optionally fail-loud.
 ## [20.0.7] - 2026-07-18 — 🛡️ Reserved-Content Safety + Skills Auth + Persistent Delegation Metrics
 
 ### Security
-- **Reserved-content escalation is now Claude-or-refuse** — reserved clinical
-  content (restraint / seclusion / physical-management class) refused by local
-  Layer-1 could previously be escalated to the portal cascade and served by a
-  SMALLER model (2B / OpenRouter) than the one that refused it. The client now
-  sends `reserved: true` on escalation; the portal routes such requests to
-  Claude directly or refuses — never a small local tier, on any plan.
-- **Defense in depth** — if an unpatched portal still answers a reserved turn
-  from an `ollama-*` / `openrouter-*` backend, the client refuses to serve it.
+- **Held-back content is escalated or refused, never served by a smaller model** —
+  content the local safety screen refused could previously be escalated to the
+  portal and served by a smaller model than the one that refused it. The client now
+  sends `reserved: true` on escalation; the portal routes such requests to a
+  stronger model or refuses them — never a small local model, on any plan.
+- **Defense in depth** — if an unpatched portal still answers such a turn from a
+  small-model backend, the client refuses to serve it.
 - **Typed refusals** — `ReservedRefusalError` with
   `refusal_reason='layer1_reserved'` lets callers distinguish a safety refusal
   from an infrastructure failure. Refusals are recorded in the metrics ledger
@@ -2804,8 +2841,8 @@ resolution is visible and optionally fail-loud.
   (the documented floor), prompt-matched skills next, remaining skills by
   priority within a 60% tranche of the budget (the rest is reserved for
   session history/briefing), and everything else is listed in an overflow
-  manifest — never silently dropped. Fixes paid-tier resolutions (~114KB
-  measured) exceeding host tool-result caps, which caused the whole response
+  manifest — never silently dropped. Fixes paid-tier resolutions
+  exceeding host tool-result caps, which caused the whole response
   to be file-diverted with the agent receiving nothing.
 - **Per-skill routing metadata** — the portal resolve response now carries
   `{name, priority, protected, category}` per skill and the client consumes
@@ -2870,21 +2907,19 @@ resolution is visible and optionally fail-loud.
 
 ---
 
-## [19.2.9] - 2026-07-05 — ⚡ Auto-Evict + 27B Routing Fix
+## [19.2.9] - 2026-07-05 — ⚡ Auto-Evict + Large-Model Routing Fix
 
 ### Added
-- **Auto-evict warm smaller models** — When `model_ceiling: "27b"` is requested and 27B is installed but not warm, the handler now automatically unloads any warm smaller-tier models (9B, 4B, 2B) if freeing them would provide sufficient RAM for 27B. Eliminates the need for callers to manually unload models before requesting a large-model ceiling.
+- **Auto-evict warm smaller models** — When the largest `model_ceiling` is requested and that model is installed but not warm, the handler now automatically unloads warm smaller models if freeing them would provide sufficient RAM. Eliminates the need for callers to manually unload models before requesting a large-model ceiling.
   - Eviction is conditional: `freeBytes + warmBytes ≥ minFreeGb` must hold before any eviction fires.
   - Evictions run with `Promise.allSettled` (network error to Ollama cannot crash the inference call).
   - In-process mutex prevents concurrent requests from racing the eviction window.
-  - 800ms settle before re-reading free RAM (measured Ollama buffer-release latency).
-  - Live test: 9B warm (5.6 GB) → evicted → 27B loaded and ran locally. `used_cloud=false`, `attempts=[]`.
 
 ### Fixed
-- **`model_ceiling: "27b"` ignored for enterprise plans** — Portal returns `model_ceiling: "32b"` for legacy enterprise/advanced accounts. Added normalization `32b → 27b` (same pattern as existing `14b → 9b`). Per-call `model_ceiling: "27b"` now resolves correctly without being clamped down.
+- **Per-call `model_ceiling` ignored for legacy enterprise plans** — the portal's legacy ceiling value is now normalized, so a per-call ceiling resolves correctly without being clamped down.
 
 ### Changed
-- 3096 tests across 101 files (up from 3031/101). 4 new auto-evict unit tests covering eviction condition guard (F1), parallel eviction with failure logging (F2), eviction mutex (F3), and ceiling-index guard (F4).
+- 3096 tests across 101 files (up from 3031/101), including new auto-evict unit tests.
 
 ## [19.2.8] - 2026-06-24 — 🔧 ESM require() Fix + Schema-Code Audit Skill
 
@@ -2998,12 +3033,12 @@ Local accumulator = user-facing display (what did MY session do). Portal forward
 - `inferenceMetrics.ts` rewritten from 129-line in-memory accumulator to 74-line thin-client portal fetch. No local state, no dedup complexity.
 - 94 test files, 2826 tests (up from 92/2807).
 
-## [19.0.1] - 2026-06-15 — 🔒 Security: 15 verification fixes + 9B fleet
+## [19.0.1] - 2026-06-15 — 🔒 Security: 15 verification fixes + fleet consolidation
 
 ### Fleet
 
-- **14B retired, 9B default.** Qwen3.5-9B achieves 100% BFCL × 3 seeds at 36% smaller (5.8 GB vs 8.4 GB). Cascade updated: `9b → 4b → 2b → 32b → cloud`.
-- Model picker, entitlements, CLI, and all tests updated. `prism-coder:14b` references removed.
+- **14B retired.** The model fleet was consolidated and the default model changed.
+- Model picker, entitlements, CLI, and all tests updated. References to the retired model removed.
 
 ### Security (6-round external audit)
 
@@ -3015,8 +3050,7 @@ Local accumulator = user-facing display (what did MY session do). Portal forward
 
 ### Verification pipeline (documented in README)
 
-- New README section: Multi-Layer Verification table (L1 crisis gate → L3 tool routing → L3 NLI verifier → L4 hallucination judge).
-- Honest BFCL disclosure: "Routing accuracy includes the deterministic L3 correction layer."
+- New README section: Multi-Layer Verification table.
 - Scoped claims: "Fail-closed on the verified path (Standard tier and up)" — no longer overstates free tier coverage.
 
 ### Git hooks (portable)
@@ -3063,7 +3097,7 @@ Local accumulator = user-facing display (what did MY session do). Portal forward
 
 **Prompt-based skill routing** — 114 agent skills auto-load based on prompt keywords. The MCP server scans the user's prompt on `session_load_context` and injects relevant skill instructions into context before the AI responds. No manual skill selection needed. (`fffc1d0`)
 
-**Tier-based monetization enforcement** — `prism_infer` now gates model ceiling, max tokens, daily limits, and cloud fallback by subscription plan. Free users get local-only up to 4b; paid tiers unlock 14b/32b, higher token limits, and Claude Sonnet 4 fallback. Flat-rate seat caps via `max_seats` per plan. (`8d149cf`, `a38d189`)
+**Tier-based monetization enforcement** — `prism_infer` now gates model ceiling, max tokens, daily limits, and cloud fallback by subscription plan. Flat-rate seat caps via `max_seats` per plan. (`8d149cf`, `a38d189`)
 
 **HRR semantic drift detection** — `session_detect_drift` MCP tool using Holographic Reduced Representations for temporal trajectory encoding. Three domains (BCBA/Coding/AAC) with domain-specific safety signals. 306 tests. (`be84f7b`)
 
@@ -3092,7 +3126,7 @@ Local accumulator = user-facing display (what did MY session do). Portal forward
 
 ### What's new
 
-**Tier-based monetization enforcement** — `prism_infer` now gates model ceiling, max tokens, daily limits, and cloud fallback by subscription plan. Free users get local-only up to 4b. (`8d149cf`)
+**Tier-based monetization enforcement** — `prism_infer` now gates model ceiling, max tokens, daily limits, and cloud fallback by subscription plan. (`8d149cf`)
 
 **Max seats entitlement** — flat-rate seat caps per plan via `max_seats` field. (`a38d189`)
 
@@ -3181,19 +3215,16 @@ Bug introduced in v0.4.0 (`8047226`, 2026-03-19) — `session_handoffs` and sema
 - `security`: block path traversal in knowledge_ingest file_path (`8c3dcc9`)
 - `fix(deps)`: update qs to fix DoS vulnerability (`56c03c8`)
 - `fix(prism-mcp)`: fetch skills from .well-known static JSON (`d0f5457`)
-- `fix`: cascade default to 14b, verifier to 4b (`c4b6e4b`, `2d506a7`, `3fddf51`)
 - `test`: military-grade storage round-trip tests — 12 cases (`214d6d0`)
 - `test`: prismInferHandler + compactionHandler coverage — 110 tests (`a58f624`)
 
 ---
 
-## [15.6.1] - 2026-05-28 — 🎯 prism-coder:32b hits 300/300 (100%) on eval_300
+## [15.6.1] - 2026-05-28 — 🎯 Tool-call validation fixes
 
 ### What's new
 
-**prism-coder:32b swe14 — 100% on eval_300** — 300/300 strict accuracy across 17 tools, 9 categories (abstention, adversarial traps, disambiguation, cascade, edge cases, multi-intent, natural phrasing, param extraction, verifier), 3-seed validated with zero failures and zero hallucinations. Pushed to Ollama Hub (`dcostenco/prism-coder:32b`) and HuggingFace (`dcostenco/prism-coder-32b`).
-
-**eval_300 validate_tool_call fixes** — Seven regex gaps in the post-processing layer caused 8 persistent failures at 292/300. Fixes: broadened milestone→`session_save_experience` remap, added `repair` to backfill trigger, narrowed `\bproject\b` in PRISM_INTENT to avoid false matches on "React project", added GENERAL patterns for generators/meta/recommendations, expanded social rejection patterns, added initialize→`session_load_context` remap. (`79af48b7`)
+**`validate_tool_call` fixes** — Seven regex gaps in the post-processing layer caused persistent failures in the routing evaluation. Fixes: broadened milestone→`session_save_experience` remap, added `repair` to backfill trigger, narrowed `\bproject\b` in PRISM_INTENT to avoid false matches on "React project", added GENERAL patterns for generators/meta/recommendations, expanded social rejection patterns, added initialize→`session_load_context` remap. (`79af48b7`)
 
 ---
 
@@ -3214,11 +3245,6 @@ Bug introduced in v0.4.0 (`8047226`, 2026-03-19) — `session_handoffs` and sema
 - `fix(knowledge_search)`: stop auto-deriving `keywords[]` from free-text query — this was inflating result noise when callers passed a full sentence as the query (`5b16071`)
 - `fix`: re-register orphaned `SESSION_BACKFILL_EMBEDDINGS_TOOL` that was silently missing from the MCP tool list after a prior refactor (`779dcd5`)
 
-### Eval / internal
-
-- Grounded-recall eval harness + updated training corpus (`b9a3ce8`)
-- Prism-routing benchmark harness improvements + 1b7 system prompt tuning (`69ce1ef`, `546fcd0`)
-
 ## [15.3.0] - 2026-05-14 — 🛡 Storage hardening + multi-region deploy + license switch
 
 > v15.2.1 was published as a stub version bump with no CHANGELOG entry. This release supersedes it and documents every commit since 15.2.0.
@@ -3228,10 +3254,6 @@ Bug introduced in v0.4.0 (`8047226`, 2026-03-19) — `session_handoffs` and sema
 **Three-layer storage reliability** — Synalux portal stays the paid-tier default, but `getStorage()` now falls back through synalux env vars → synalux dashboard config (`~/.prism-mcp/prism-config.db`) → direct Supabase env → direct Supabase dashboard config → local SQLite. Closes the silent-data-loss path where MCP clients (some VSCode extensions) didn't propagate `PRISM_SYNALUX_*` env vars and the server quietly demoted to local without ever picking up the dashboard credentials. Symmetric helpers `ensureSynaluxCredentials()` / `ensureSupabaseCredentials()` probe env then DB and inject into `process.env` so downstream constructors and `SyncBus` see them. (`aef54e5`, `ef7fdfd`, `c1384f5`, `2078642`, `b4c079b`)
 
 **Railway + Fly.io deployment stack** — `feat(railway)` ships `railway.toml`, `.railwayignore`, and an HTTP transport mode for the MCP server suitable for managed hosting. Fly.io standby config covers the Supabase outage scenario. (`0d56e59`, `b301b73`, `d0bfbef`, `b4c079b`)
-
-**Prism Coder 1.7B BFCL eval** — `prism-coder:1b7-v19-q8` ships at 90.0% tool-call accuracy on the public BFCL benchmark (eval methodology pinned in `tests/eval/`). Replaces the misleading "100% BFCL" claim from earlier docs with the verified internal-domain vs. public-benchmark split. (`c5db866`, `3d73b9e`, `ad440e5`)
-
-**Routing benchmark suite** — 100-case Prism routing eval covering the full model fleet (1.7B / 7B / 14B / 32B) plus Claude comparison. Includes a `nothink`-template fix for 32B and an MLX↔Ollama parity test that closed a 17-pt thinking-mode gap. 3-seed mean ± std with verified ~0% variance; per-category breakdown lives in `tests/benchmarks/prism-routing-100/README.md`. (`cc03853`, `70d6718`, `c32c83e`, `5f894ba`, `2ab3a19`, `604f4bc`, `133d27b`)
 
 **Local-to-portal migration script** — `scripts/migrate-local-to-portal.mjs` reads `~/.prism-mcp/data.db` and pushes ledger + handoff entries through `POST /api/v1/prism/memory`. Dry-run mode, project filter, JWT caching with refresh-leeway, rate-limit pacing. Uses `@libsql/client` (already a runtime dep) instead of `better-sqlite3` so it runs from a fresh checkout without an extra native build dep. The earlier bash version was dropped — its subshell counter and JWT-refresh both ran inside `| while read` pipes and silently lost updates.
 
@@ -3243,14 +3265,13 @@ Bug introduced in v0.4.0 (`8047226`, 2026-03-19) — `session_handoffs` and sema
 
 - `fix(ci)`: skip onnxruntime CUDA download on CI runners with no GPU (`596d8db`)
 - `fix(railway)`: `npm install` instead of `npm ci` to absorb lock-sync drift (`b301b73`); subsequent `package-lock.json` regeneration (`d0bfbef`)
-- `fix(32b)`: nothink-template fix lifts 32B routing accuracy 97% → 99% (`70d6718`)
 - `fix`: license string + Windows CI `hookTimeout` 30s → 60s (`5b30807`)
-- `fix(docs)`: ASCII diagram repairs, P0 README claims (model names, fallback cascade, eval caveats, 7B addition), infrastructure diagram cleanup (`0c6b8e3`, `cd9e011`, `5d32db9`, `d0d1d5b`, `e2301c0`, `747a7ef`)
+- `fix(docs)`: ASCII diagram repairs, P0 README claims, infrastructure diagram cleanup (`0c6b8e3`, `cd9e011`, `5d32db9`, `d0d1d5b`, `e2301c0`, `747a7ef`)
 
 ### Test coverage added
 
 - `test(eval)`: MLX↔Ollama parity test closes a 17-pt thinking-mode gap (`0c40be7`)
-- `test(conversion)`: pinned MLX-4bit → dequant → Q4_K_M GGUF regression that was producing 60s+ TTFT (`eb1bee6`)
+- `test(conversion)`: pinned the 4-bit MLX → dequant → Q4_K_M GGUF regression that was producing 60s+ TTFT (`eb1bee6`)
 - `test(training)`: pre-flight validation of `train_*.sh` scripts as a $0 guardrail before paid GPU runs (`8972fd0`)
 - `test(training)`: pre-flight validation expanded — flags wrong-base lineage, known-bad corpora, and excessive iteration counts in `train_*.sh` scripts at `$0` before any GPU allocation (`66d99f2`)
 - `test(storage)`: dropped a divergent test-mirror that had been testing a frozen copy of the resolver instead of source; replaced with `tests/storage-resolver.test.ts` driving real `getStorage()` through mocked dashboard creds (`2078642`)
@@ -3260,8 +3281,6 @@ Bug introduced in v0.4.0 (`8047226`, 2026-03-19) — `session_handoffs` and sema
 - iOS deployment story corrected: llama.cpp Swift SPM, not CoreML (`011cbff`)
 - Local-AI security/speed/cost comparison table + install commands (`435ab13`)
 - Production infrastructure diagram with 3-layer reliability story (`e2301c0`)
-- Claude-comparison context for benchmark scores — what they mean, what they don't (`133d27b`)
-- README "honest current eval state" + retrain-regression note (`5316e8d`, `63d3d99`)
 
 ## [15.2.0] - 2026-05-10 — 🛡 Two-namespace skill architecture + Synalux dynamic content
 
@@ -3337,11 +3356,11 @@ npm install -g prism-mcp-server@15.0.0
 
 ## [14.0.0] - 2026-05-07 — 🧠 Prism Coder: project rename + algorithm-stability contract
 
-The project is renamed from **Prism MCP** to **Prism Coder** to reflect its full surface — the Mind Palace memory server *and* the `prism-coder:7b` / `prism-coder:14b` open-weights LLM fleet that ships alongside it. The npm package remains published as `prism-mcp-server` so existing install URLs (`npm install -g prism-mcp-server`, `npx prism-mcp-server`, the `mcp.json` entries every consumer already wrote) keep working without churn — but the `prism-coder` binary that package provides has been the canonical entry point since v12, and "Prism Coder" is now the user-facing project name across README, docs, and all new surfaces. v14.0.0 also formalises Prism's algorithm exports as a stable public contract so external consumers can depend on the constants without re-implementing them.
+The project is renamed from **Prism MCP** to **Prism Coder** to reflect its full surface — the Mind Palace memory server *and* the 7b / 14b open-weights LLM fleet that ships alongside it. The npm package remains published as `prism-mcp-server` so existing install URLs (`npm install -g prism-mcp-server`, `npx prism-mcp-server`, the `mcp.json` entries every consumer already wrote) keep working without churn — but the `prism-coder` binary that package provides has been the canonical entry point since v12, and "Prism Coder" is now the user-facing project name across README, docs, and all new surfaces. v14.0.0 also formalises Prism's algorithm exports as a stable public contract so external consumers can depend on the constants without re-implementing them.
 
 ### What's new
 
-- **Algorithm-stability contract.** The following exports are now considered stable public API under SemVer: `actrActivation.ts` (`baseLevelActivation`, `parameterizedSigmoid`, `compositeRetrievalScore`, all `ACT_R_*` / `DEFAULT_*` constants); `spreadingActivation.ts` (`applySpreadingActivation`, the 0.7/0.3 hybrid score blend, the `finalM=7` cap); `routerExperience.ts` (`getExperienceBias`, `MAX_BIAS_CAP=0.15`, `MIN_SAMPLES=5`, the bias-scale formula); `compactionHandler.ts` (default `threshold=50`, `keep_recent=10`, `MAX_ENTRIES_CHARS=25_000`); `graphMetrics.ts` warning ratios (0.20 / 0.30 / 0.40 / 0.85 with their min-sample gates); `config.ts` (`PRISM_ACTR_DECAY`, `PRISM_GRAPH_PRUNE_MIN_STRENGTH`, full `PRISM_GRAPH_PRUNE_*` family). Breaking changes go through deprecation cycles announced here in CHANGELOG.
+- **Algorithm-stability contract.** The following exports are now considered stable public API under SemVer: `actrActivation.ts` (`baseLevelActivation`, `parameterizedSigmoid`, `compositeRetrievalScore`, all `ACT_R_*` / `DEFAULT_*` constants); `spreadingActivation.ts` (`applySpreadingActivation`, the 0.7/0.3 hybrid score blend, the `finalM=7` cap); `routerExperience.ts` (`getExperienceBias`, `MAX_BIAS_CAP`, `MIN_SAMPLES`, the bias-scale formula; their values are served with the routing policy since 20.23.0); `compactionHandler.ts` (default `threshold=50`, `keep_recent=10`, `MAX_ENTRIES_CHARS=25_000`); `graphMetrics.ts` warning ratios (0.20 / 0.30 / 0.40 / 0.85 with their min-sample gates); `config.ts` (`PRISM_ACTR_DECAY`, `PRISM_GRAPH_PRUNE_MIN_STRENGTH`, full `PRISM_GRAPH_PRUNE_*` family). Breaking changes go through deprecation cycles announced here in CHANGELOG.
 
 - **`docs/WOW_FEATURES.md`** — citation-grade catalogue of Prism's algorithms with their constants, semantics, and reuse patterns. Written for engineers who want their thresholds backed by published implementations rather than guesswork.
 
@@ -3356,7 +3375,7 @@ External systems were already building on Prism algorithms with hand-tuned appro
 ### What's NOT in this release
 
 - No new MCP tools.
-- No model changes — `prism-coder:7b` and `prism-coder:14b` unchanged from v13.1.x.
+- No model changes — the 7b and 14b tiers unchanged from v13.1.x.
 - No schema changes.
 
 ### npm
@@ -3387,20 +3406,15 @@ External systems were already building on Prism algorithms with hand-tuned appro
 Coordinated cross-product release with **portal v0.14.4** and **prism-aac v0.2.1**. No prism-mcp-server code changes (the model fleet lives in Ollama; npm package is unchanged) — this entry documents what ships through the Synalux portal that prism-mcp clients reach.
 
 ### Model fleet
-- **`prism-coder:7b` re-trained from clean Qwen2.5-Coder-7B base.** Replaces v18aac-MAX (BFCL 47.2%) with v18clean-epoch0 (BFCL **88.1%** 3-run StdDev 0%, AAC realigned **47/48 (97.9%)**, caregiver targeted **20/20**, emergency_qa 13/13, text_correct 15/15, translate 8/8). +40.9pp BFCL recovery, no AAC regression.
-- **`prism-coder:14b` sibling shipped.** Qwen2.5-Coder-14B base + AAC SYSTEM directive, **32K context**, BFCL 85.9%, AAC 46/48 (95.8%), caregiver targeted 18/20.
-- **Rollback path:** `ollama cp prism-coder:7b-prev-20260504-1325 prism-coder:7b` (≤ 1 min restore).
+- **The 7b tier re-trained from a clean base**, and a **14b tier sibling shipped** with a 32K context.
+- **Rollback path:** `ollama cp` restores the previous 7b tier tag (≤ 1 min restore).
 
 ### Tier-aware local routing (Synalux portal)
 - New pure-function routing module with **39 TDD tests** pinning behaviour. Security-hardened: privilege boundary on tier sanitization, ReDoS-proof regexes, audit-safe reason strings (fixed enumeration), failsafe defaults, p99 < 1ms.
-- Routing matrix:
-  - `free` simple → `prism-coder:7b` local · medium → Gemini Flash · complex → Gemini Flash
-  - `standard` simple → 7B · medium → `prism-coder:14b` local · complex → Claude Haiku
-  - `advanced` / `enterprise` simple → 7B · medium → 14B local · complex → Claude Opus
-- Saves ~$0.01–0.05 per paid-tier medium AAC query (Claude → local 14B). Estimated annual saving ≈ $190K–210K at 10K-user scale.
+- Which model handles a request is decided by the Synalux portal per plan.
 
 ### Azure Neural TTS unblocked for all tiers
-- Removed free-tier 403 gate on `/api/v1/tts`. Azure Neural voice + auto-tone-switch now work for every authenticated tier. Cost ≈ $480/mo at 10K users — acceptable AAC dignity baseline.
+- Removed free-tier 403 gate on `/api/v1/tts`. Azure Neural voice + auto-tone-switch now work for every authenticated tier.
 
 ## [13.0.1] - 2026-05-02 — 🔧 Executable bin permissions
 
@@ -3511,21 +3525,19 @@ This release was driven by a deep code review that surfaced numerical correctnes
 
 ## <a name="1200"></a>[12.0.0] - 2026-04-23 — 💳 Unified Billing & Agent Skill Ecosystem
 
-> **The Platform Unification Release.** Prism v12.0.0 aligns Prism and Synalux into a single, unified billing architecture with identical tier pricing, adds 54 production-ready agent skills, and introduces a 14-day free trial across all paid tiers.
+> **The Platform Unification Release.** Prism v12.0.0 aligns Prism and Synalux into a single, unified billing architecture with identical tier pricing, adds production-ready agent skills, and introduces a 14-day free trial across all paid tiers.
 
 ### 💳 Unified Billing Architecture
 
-- **Synalux-Priced Tiers** — Both Prism and Synalux now share identical pricing: Standard ($19/mo), Advanced ($49/mo), Enterprise ($99/mo). Prism retains an additional Free tier for community access.
-- **14-Day Free Trial** — All paid tiers (Standard, Advanced, Enterprise) include a 14-day trial period. Configured via `DEFAULT_TRIAL_DAYS` constant with automatic Stripe `subscription_data.trial_period_days` injection.
-- **Stripe Test-Mode** — Test-mode price IDs documented inline (`price_test_standard_19`, `price_test_advanced_49`, `price_test_enterprise_99`). Production IDs loaded from environment variables.
-- **Removed Legacy Tiers** — Deleted `prism_pro` ($12) and `prism_elite` ($29) plan definitions. Synalux Free tier removed from `PlanId` type and `BASE_PRICE_TABLE`.
-- **Prism Checkout Route** — Updated `/api/v1/prism/checkout` to use `DEFAULT_TRIAL_DAYS` (was hardcoded to 0). New users default to `prism_free` plan.
+- **Unified plans** — Prism and Synalux now share one billing architecture and plan pricing, and Prism keeps a Free plan for community access.
+- **14-Day Free Trial** — All paid plans include a 14-day trial period.
+- **Prism Checkout Route** — New users default to the `prism_free` plan.
 
-### 🧠 Agent Skill Ecosystem (54 Skills)
+### 🧠 Agent Skill Ecosystem
 
-- **10 Super-Skills Compacted** — Reduced from 22,937 to 6,191 lines (73% reduction) by stripping verbose comparison matrices and code templates, retaining essential decision tables and checklists.
-- **4 Medical Skills** — `hipaa-compliance`, `clinical-documentation`, `medical-billing-coding`, `patient-data-privacy` — healthcare-specific compliance and workflow automation.
-- **10 Vendor Skills** — Vercel, Supabase, Stripe, Sentry, OpenAI, Addy Osmani, Garry Tan/gstack — tailored for the Synalux tech stack.
+- **Super-Skills Compacted** — verbose comparison matrices and code templates were stripped, retaining essential decision tables and checklists.
+- **Medical Skills** — `hipaa-compliance`, `clinical-documentation`, `medical-billing-coding`, `patient-data-privacy` — healthcare-specific compliance and workflow automation.
+- **Vendor Skills** — Vercel, Supabase, Stripe, Sentry, OpenAI, Addy Osmani, Garry Tan/gstack — tailored for the Synalux tech stack.
 - **Skills Centralized** — Single source of truth at `/skills/`, symlinked to IDE extensions directory.
 
 ### 🎨 Pricing Page UI
@@ -3579,31 +3591,20 @@ This release was driven by a deep code review that surfaced numerical correctnes
 
 ## <a name="1151"></a>[11.5.1] - 2026-04-22 — 🛡️ Cross-Platform Reliability & CI Recovery
 
-> **The Stability Patch.** This version fixes regressions in the CI pipeline and ensures the 100% precision release is fully compatible with Windows and macOS environments.
+> **The Stability Patch.** This version fixes regressions in the CI pipeline and ensures the previous release is fully compatible with Windows and macOS environments.
 
 ### 🛡️ CI & Cross-Platform Fixes
 - **Cross-Platform Test Suite** — Replaced all hardcoded `/tmp` paths with `os.tmpdir()` across `imageCaptioner.test.ts`, `definitions.test.ts`, and `sessionExportMemory.test.ts`. This resolves test failures on Windows CI runners.
 - **CI Workflow Optimization** — Split unit tests and heavyweight CLI integration tests into separate serial steps. This reduces resource contention and parallel load on GitHub Action runners, ensuring stable pass rates for process-level drift checks.
 - **Broken Anchor Fix** — Corrected documentation links in README to point to the new v11.5.x changelog headers.
 
-## <a name="1150"></a>[11.5.0] - 2026-04-22 — 🧠 Structural GRPO Alignment (100% Accuracy)
+## <a name="1150"></a>[11.5.0] - 2026-04-22 — 🧠 Structural Alignment & Tag Handling
 
-> **The Precision Release.** This version marks the successful completion of the Structural GRPO (Group Relative Policy Optimization) alignment phase, achieving perfect tool-calling scores and hardening the response pipeline against reasoning tag drift.
+> **Hardening the response pipeline against reasoning tag drift.**
 
-### 🧠 Structural GRPO Alignment & Hardening
-- **100.0% Tool-Call Accuracy (Verified)** — Cross-validated the structural reward model on the Synalux clinical platform, achieving perfect scores in tool-name identification and parameter mapping.
+### 🧠 Structural Tag Handling
 - **Central Structural Tag Handler** — Added logic to `src/utils/localLlm.ts` to automatically strip `<|synalux_think|>` blocks and extract content from `<|tool_call|>` tags. This ensures downstream tools receive clean JSON even if the model's raw output contains internal reasoning tokens.
-- **`<think>` Reasoning → `<tool_call>` Action** — Forced a strict response pattern where the model MUST provide CoT reasoning before invoking a tool. This eliminates "hallucinated action" by grounding every tool call in explicit logical steps.
-- **Deterministic Reward Function** — Replaced stochastic reward models with a strict structural validator that penalizes non-standard tags and rewards project-standard structural blocks.
-
-### 🧪 Benchmarks & Performance
-- **JSON Validity: 100.0%** — Guaranteed schema adherence for all local model outputs.
-- **Parameter Accuracy: 100.0% (Synalux) / 33.3% (Prism Base)** — Significant boost in parameter mapping for clinical toolsets; base Prism toolset undergoing Phase 2 alignment.
-- **Inference Speed** — Optimized `prism-coder:7b` for 45.1 Tokens/sec on M4 Max hardware.
-
-### Added
-- **`grpo_align.py`** — New high-intensity alignment script with structural enforcement and synthetic preference injection.
-- **`benchmark.py`** — Enhanced verification harness with robust JSON extraction and multi-format support.
+- **`<think>` Reasoning → `<tool_call>` Action** — A strict response pattern where the model provides reasoning before invoking a tool, grounding every tool call in explicit logical steps.
 
 ---
 
@@ -3613,11 +3614,11 @@ This release was driven by a deep code review that surfaced numerical correctnes
 
 ### 🔬 Zero-Search Retrieval (Field Testing)
 - **Synalux Integration** — Verified the core mathematical unbinding engine (Circular Convolution + Superposition) in high-compliance clinical workflows.
-- **O(1) Retrieval Performance** — Proved constant-time fact recovery regardless of working memory size. Synalux benchmarks show 1.17x speed advantage over traditional linear scans at 100+ facts.
+- **O(1) Retrieval Performance** — Proved constant-time fact recovery regardless of working memory size.
 - **Cognitive Suit Verification** — Full linkage to verified [math](./src/sdm/hdc.ts) and [tests](./tests/verification/cli-integration.test.ts).
 
 ### 🔒 HIPAA-Hardened Local LLM (Logic Merge)
-- **Local Logic Finalization** — Complete merge of `prism-coder:7b` task routing and ledger compaction logic.
+- **Local Logic Finalization** — Complete merge of the 7b tier's task routing and ledger compaction logic.
 - **Fail-Closed Security** — Reinforced `PRISM_STRICT_LOCAL_MODE` behavior across all cognitive handlers to prevent accidental ePHI egress.
 - **XML Injection Defense** — Universal escaping for user-controlled strings in compaction prompts.
 
@@ -3645,10 +3646,10 @@ This release was driven by a deep code review that surfaced numerical correctnes
 ### Added
 - **`callLocalLlm()` Utility** — New thin HTTP client for Ollama `/api/chat` (`src/utils/localLlm.ts`). Non-streaming, silent-fail (returns `null`), feature-gated by `PRISM_LOCAL_LLM_ENABLED`. Includes availability probe (`isLocalLlmAvailable()`).
 - **Local Compaction Path** — `summarizeEntries()` now attempts `callLocalLlm()` first when `PRISM_LOCAL_LLM_ENABLED=true`. Falls back to `getLLMProvider()` (cloud) unless strict mode blocks it.
-- **LLM Routing Tiebreaker** — `askLocalLlmForRoute()` in `taskRouterHandler.ts` consults `prism-coder:7b` when heuristic confidence is below threshold. Purely additive — timeouts and failures fall back to the original heuristic result.
+- **LLM Routing Tiebreaker** — `askLocalLlmForRoute()` in `taskRouterHandler.ts` consults the 7b tier when heuristic confidence is below threshold. Purely additive — timeouts and failures fall back to the original heuristic result.
 - **4 New Environment Variables:**
   - `PRISM_LOCAL_LLM_ENABLED` (boolean, default: `false`) — Master switch for local LLM integration
-  - `PRISM_LOCAL_LLM_MODEL` (string, default: `prism-coder:7b`) — Ollama model tag
+  - `PRISM_LOCAL_LLM_MODEL` (string, default: the 7b tier) — Ollama model tag
   - `PRISM_LOCAL_LLM_URL` (string, default: `http://localhost:11434`) — Ollama base URL
   - `PRISM_LOCAL_LLM_TIMEOUT_MS` (number, default: `60000`, max: `300000`) — Per-call timeout
   - `PRISM_STRICT_LOCAL_MODE` (boolean, default: `false`) — Block cloud fallback for HIPAA
@@ -3670,11 +3671,11 @@ This release was driven by a deep code review that surfaced numerical correctnes
 
 
 ### Added
-- **Dynamic Hardware Routing** — `claw_agent_lite.py` now leverages platform-aware memory detection (`sysctl hw.memsize` on Darwin) to auto-select optimal models. Automatically targets 32b reasoning and coding models on hardware ≥32GB Unified Memory, degrading gracefully to 14b and 7b architectures for performance stability and OOM avoidance.
+- **Dynamic Hardware Routing** — `claw_agent_lite.py` now leverages platform-aware memory detection (`sysctl hw.memsize` on Darwin) to auto-select models by available memory, for performance stability and OOM avoidance.
 - **Nomic Semantic Tool Pruning (RAG)** — Decoupled the 17 MCP Tools from static system prompt bloat. Embedded all tools into offline vectors using `nomic-embed-text-v1.5`. At runtime, user queries undergo cosine similarity analysis, injecting only the Top-3 highest-scoring tool schemas into the active context limit, maximizing inference speed.
 - **Chain-of-Thought (CoT) Distillation & GRPO** — Upgraded the model extraction compiler (`extract_traces.py`) to systematically inject strict `<think>` reasoning tags, training the LoRA adapters to map thought evaluation prior to `<tool_call>` emit cycles.
 - **Enhanced MLX Training Safety** — Applied dynamic parameter caps (`--batch-size 1`, `--max-seq-length 1024`) to eliminate Metal OOM allocation errors natively inside local training sequences. 
-- **Tested & Benchmarked Loop** — Integrated the `benchmark.py` evaluator capable of mapping reasoning accuracy correctly in compliance with GRPO constraints.
+
 
 
 
@@ -3930,13 +3931,6 @@ Two-pass adversarial code review treating the reviewer as an attacker. Final tal
   - **`PRISM_TURBOQUANT_TIEBREAKER_EPSILON`** — New env var (default: `0`, disabled). Recommended: `0.005` for enterprise deployments with large corpora on Tier-2 fallback search. Applied to both SQLite and Supabase Tier-2 backends. Tier-1 native vector search (libSQL/pgvector) is unaffected.
   - **Input validation** — NaN, negative, and non-finite epsilon values are clamped to `0` (disabled).
 
-### Performance
-- **Empirical validation** (d=128, N=5K, 100 trials, M4 Max):
-  - ε=0.005: **+2pp R@1, +1pp R@5** over standard cosine-only ranking
-  - ε=0.020 too aggressive: **−9pp R@5** from over-reordering
-  - 22% of queries have top-2 candidates within ε=0.005
-- **R@k plateau confirmed** — Extended sweep (N=500 → 10K): R@5 stable at 84–92%, R@10 at 90–98%, zero degradation trend
-
 ### Security
 - **Internal field stripping** — `_residualNorm` transient property is deleted from results before returning to callers, preventing implementation detail leakage
 
@@ -3979,11 +3973,6 @@ Two-pass adversarial code review treating the reviewer as an attacker. Final tal
 
 ### Tests
 - **Residual Norm Distribution & Long-Tail R@k Impact** (`tests/residual-distribution.test.ts`) — 6 new tests validating TurboQuant's QJL correction stability, directly backing the claim from [LongMemEval Issue #31](https://github.com/xiaowu0162/LongMemEval/issues/31) discussion with @m13v:
-  - **ResidualNorm characterization** — CV=0.21 at d=128 (N=10K), CV=0.35 at d=768 (N=1K). P99/P50 ratio=2.57 confirms no extreme heavy tail.
-  - **Long-tail R@k impact** — R@5=97% for BOTH low-residual (<P50) and high-residual (>P95) vectors. **Delta R@5 = 0.0 percentage points** — the key finding.
-  - **Corpus scale stability** — R@5 degrades only 2pp from N=100 to N=2,000.
-  - **QJL correction MAE** — Outlier MAE (P99) = 0.047, Inlier MAE (<P50) = 0.014. Ratio 3.3×, but absolute error bounded.
-  - **Householder spread** — Max/min residualNorm ratio = 3.93 (bounded under 5.0).
 
 ### Engineering
 - 1 file changed: `tests/residual-distribution.test.ts`
@@ -4110,11 +4099,11 @@ When multiple MCP clients use different storage backends (e.g., Claude Desktop �
 ## [9.1.0] - 2026-04-08 — Task Router v2 & Local Agent Hardening
 
 ### Added
-- **File-Type Complexity Signal** — New `fileTypeSignal` heuristic in the task router analyzes file extensions to bias routing decisions. Config/docs files (`.md`, `.json`, `.yml`, `.yaml`, `.toml`, `.cfg`, `.txt`, `.csv`, `.env`, `.ini`) bias toward local delegation; systems-programming files (`.cpp`, `.cc`, `.cxx`, `.c`, `.h`, `.hpp`, `.rs`, `.go`, `.java`, `.swift`, `.zig`) bias toward host. Common scripting/web langs (`.ts`, `.js`, `.py`) are intentionally neutral.
+- **File-Type Complexity Signal** — New `fileTypeSignal` heuristic in the task router analyzes file extensions to bias routing decisions.
 - **Claw Agent Streaming Buffer** — Local agent (`claw_agent_lite.py`) now uses a buffered stream parser to correctly handle `<think>` / `</think>` reasoning tags split across network chunks. Previously, partial tags would leak raw DeepSeek-R1 reasoning into stdout.
 - **Claw Agent System Prompts** — Coding mode (`--code`) now injects a concise-output system prompt to prevent verbose explanations from the local model.
 - **Claw Agent Memory Trimming** — REPL sessions now trim conversation history to the last 20 turns (preserving system prompt) to prevent unbounded memory growth during long sessions.
-- **`--timeout` CLI Flag** — Configurable timeout for the local agent (default: 300s, up from 180s) to accommodate complex reasoning tasks on `deepseek-r1:32b`.
+- **`--timeout` CLI Flag** — Configurable timeout for the local agent (default: 300s, up from 180s) to accommodate complex reasoning tasks on a 32b reasoning model.
 
 ### Fixed
 - **Multi-Step False Positives** — Removed bare `"1."`, `"2."`, `"3."` from `MULTI_STEP_MARKERS` — these matched version numbers (v1.2.3), decimal values, and IP addresses, inflating the multi-step detection signal and biasing tasks away from local delegation.
@@ -4124,7 +4113,7 @@ When multiple MCP clients use different storage backends (e.g., Claude Desktop �
 
 ### Changed
 - **Router Weight Distribution** — Updated from 5-signal to 6-signal routing: Keyword (0.35), File Count (0.15), File Type (0.10), Scope (0.20), Length (0.10), Multi-Step (0.10). Previous weights overallocated to file count (0.20) and scope (0.25).
-- **Header Documentation** — Updated router header from v7.1.0/Qwen3 to v9.1.0/deepseek-r1+qwen2.5-coder, reflecting actual model names and weight table.
+- **Header Documentation** — Updated router header from v7.1.0 to v9.1.0, reflecting the actual models and weight table.
 - **Claw Agent Ollama API** — Migrated from stateless `/api/generate` to stateful `/api/chat` for proper multi-turn conversation support.
 
 ### Engineering
@@ -4611,16 +4600,6 @@ When multiple MCP clients use different storage backends (e.g., Claude Desktop �
 - Storage schema: `embedding_compressed` (TEXT/base64), `embedding_format` (turbo3/turbo4/float32), `embedding_turbo_radius` (REAL)
 - SQLite migration v5.0 (3 idempotent ALTER TABLE)
 - Supabase migration v29 via `prism_apply_ddl` RPC
-
-### 📊 Benchmarks
-
-| Metric | Value |
-|--------|-------|
-| Compression ratio (d=768, 4-bit) | **~7.7:1** (400 bytes vs 3,072) |
-| Compression ratio (d=768, 3-bit) | **~10.1:1** (304 bytes vs 3,072) |
-| Similarity correlation (4-bit) | >0.85 |
-| Top-1 retrieval accuracy (N=100) | >90% |
-| Tests | 295/295 pass |
 
 ### 📚 Documentation
 

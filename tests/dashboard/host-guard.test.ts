@@ -108,8 +108,8 @@ describe("dashboard DNS-rebinding host guard (GHSA-9cvx-7x8q-3g6m)", () => {
 
   // The guard's route scoping must match the router's NORMALIZED pathname, or a
   // dot-segment path slips past a raw-string prefix check while the router still
-  // serves the data. This class was a live bypass caught in adversarial review:
-  // `--path-as-is /x/../api/settings` with a forged Host returned 200 + settings.
+  // serves the data: `--path-as-is /x/../api/settings` with a forged Host must
+  // not return 200 + settings.
   describe("guarded-route scoping (path normalization)", () => {
     it.each([
       "/api/settings",

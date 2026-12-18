@@ -111,7 +111,7 @@ training/bfcl_*.txt
 __pycache__/
 results.json
 
-# Private evaluation and routing assets
+# Evaluation and routing assets kept outside this repository
 # Canonical copies are maintained outside this public repository.
 /scripts/eval-layer1.mjs
 /tests/benchmarks/

@@ -19,7 +19,7 @@ export interface PipelineSpec {
   /** Optional files to strictly scope context */
   contextFiles?: string[];
   
-  /** Optional model override to use for reasoning inside the factory (e.g. qwen3) */
+  /** Optional model override to use for reasoning inside the factory (a model name the local runtime knows) */
   modelOverride?: string;
   allowedWritePaths?: string[];
   testCommand?: string;

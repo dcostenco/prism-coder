@@ -6,24 +6,22 @@
  * carries only what a tool call carries. session_route_prompt (the MCP tool)
  * therefore depends on the model deciding to call it — near-automatic at
  * best. A UserPromptSubmit hook is the only mechanism that fires on EVERY
- * prompt regardless of model behaviour, on both hosts, which is what the
- * operator requires ("i need automatic").
+ * prompt regardless of model behaviour, on both hosts.
  *
  * WHY A SECOND EVENT. Compaction discards the bootstrap with the rest of the
  * transcript, and nothing the MCP server can do brings it back — the server
  * is never told a compaction happened. Both hosts run SessionStart hooks
  * with source "compact" before the next model request (Claude Code:
- * matcher "compact"; Codex hooks reference, verified 2026-09-01: "SessionStart
- * hooks that match source: compact run before the next model request"). The
- * same script answers that event with `prism floor-digest` — the protected
- * floor, one line per rule — so the model does not spend the rest of the
- * session re-reading SKILL.md files it can no longer see. Once per
- * compaction, zero per-prompt cost.
+ * matcher "compact"; Codex hooks reference: "SessionStart hooks that match
+ * source: compact run before the next model request"). The same script
+ * answers that event with `prism floor-digest` — the protected floor, one
+ * line per rule — so the model does not spend the rest of the session
+ * re-reading SKILL.md files it can no longer see. Once per compaction, zero
+ * per-prompt cost.
  *
- * WHY SELF-INSTALLING. The previous generation of prism hooks was provisioned
- * by a bootstrap script once, then hand-maintained per machine — which is why
- * this machine has them and the other team machines do not. This module is
- * called from three places so no machine can miss it:
+ * WHY SELF-INSTALLING. Hooks provisioned once by a bootstrap script and then
+ * hand-maintained per machine are missing on every machine the script never
+ * reached. This module is called from three places so no machine can miss it:
  *   1. `prism connect`      — the explicit path,
  *   2. npm postinstall      — the upgrade path,
  *   3. MCP server startup   — the safety net for installs that skip scripts.
@@ -549,13 +547,12 @@ function ensureRegistered(configPath: string, scriptPath: string, host: "claude"
   // Codex truncates hook additionalContext at ~2,500 tokens by default —
   // a head-and-tail preview of our payload, which defeats the injection.
   // additionalContextLimit: 0 passes the full context through — per the Codex
-  // hooks reference (learn.chatgpt.com/docs/hooks, verified 2026-08-13):
-  // "Setting to 0 passes full context directly to the model". NOT an in-repo
-  // guarantee: if Codex ever re-reads 0 as a literal zero cap, injection dies
-  // silently there — re-verify with a live codex probe after any Codex
-  // upgrade. The payload is already bounded by HOOK_INLINE_SAFE_CHARS on the
-  // emitting side, so the pass-through is not unbounded. Claude Code has no
-  // such field (its 10k-char cap is not configurable) — never write unknown
+  // hooks reference: "Setting to 0 passes full context directly to the model".
+  // NOT an in-repo guarantee: if Codex ever re-reads 0 as a literal zero cap,
+  // injection dies silently there — re-verify with a live codex probe after
+  // any Codex upgrade. The payload is already bounded by HOOK_INLINE_SAFE_CHARS
+  // on the emitting side, so the pass-through is not unbounded. Claude Code has
+  // no such field (its 10k-char cap is not configurable) — never write unknown
   // keys into settings.json (a manually-added stray field there is left
   // alone, not stripped).
   const wantsLimit = host === "codex";

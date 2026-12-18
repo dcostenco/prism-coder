@@ -6,17 +6,10 @@
  * PrismInferResult.multi_turn's own doc says it rides "on every result, so the
  * host learns its budget from the first call instead of from a refusal".
  *
- * Neither reached the host. Both fields were set on the result and written to
- * the SQLite ledger, but `headerBase` never rendered them, so a caller had no
- * way to see what the model received.
- *
- * Measured cost, 2026-09-16: an agent benchmarked "prism multi-turn vs a cloud
- * model" over three turns, passed no `messages` at all, and published that the
- * 9b suffers "type regression at turn 2" and "architectural amnesia at turn 3".
- * The ledger showed history_turns NULL and prompt_tokens 44/42/45 on a run
- * whose first turn alone emitted 1,264 tokens. With history actually attached
- * the same model preserved the generic map. A visible `history_turns=0` on
- * each of those three responses would have caught it before it was written up.
+ * Both fields are set on the result and written to the SQLite ledger, and
+ * `headerBase` must render them, or a caller has no way to see what the model
+ * received. A visible `history_turns=0` shows immediately when a caller
+ * forgot to pass `messages` at all.
  *
  * These assert the pure header formatter, so they cover the contract without
  * standing up Ollama.
@@ -27,7 +20,7 @@ import { inferResponseHeader, type PrismInferResult } from "../../src/tools/pris
 const base: PrismInferResult = {
     output: "hi",
     backend: "ollama-9b",
-    model_picked: "prism-coder:9b",
+    model_picked: "fixture-coder:lg",
     ram_free_mb: 14_000,
     latency_ms: 1_234,
     used_cloud: false,
@@ -80,7 +73,7 @@ describe("the response header reports the history the call carried", () => {
         for (const part of [
             "[prism_infer]",
             "backend=ollama-9b",
-            "model=prism-coder:9b",
+            "model=fixture-coder:lg",
             "plan=enterprise",
             "free_ram=14000MB",
             "latency=1234ms",
@@ -98,7 +91,7 @@ describe("the response header reports the history the call carried", () => {
                 history_turns: 1,
                 multi_turn: PAID,
                 quality_gate_failed: true,
-                attempts: [{ tier: "prism-coder:27b", reason: "ctx_insufficient" }],
+                attempts: [{ tier: "fixture-coder:xl", reason: "ctx_insufficient" }],
             } as PrismInferResult,
             { project: "prism", depth: "standard" },
         );

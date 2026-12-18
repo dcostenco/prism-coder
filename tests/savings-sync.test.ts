@@ -20,8 +20,9 @@ import {
 } from '../src/storage/inferMetricsLedger.js';
 
 // Entitlements/JWT are module-mocked: these tests must never touch the portal.
-vi.mock('../src/utils/entitlements.js', () => ({
+vi.mock('../src/utils/entitlements.js', async (original) => ({
   getEntitlements: vi.fn(async () => ({ plan: 'standard' })),
+  permitted: (await original<typeof import('../src/utils/entitlements.js')>()).permitted,
 }));
 vi.mock('../src/utils/synaluxJwt.js', () => ({
   getSynaluxJwt: vi.fn(async () => 'test-jwt'),
@@ -41,7 +42,7 @@ beforeEach(() => {
   process.env.PRISM_SYNALUX_BASE_URL = 'https://portal.test';
   delete process.env.PRISM_SAVINGS_SYNC;
   _resetInferLedgerForTest();
-  vi.mocked(getEntitlements).mockResolvedValue({ plan: 'standard' } as never);
+  vi.mocked(getEntitlements).mockResolvedValue({ plan: 'standard', permissions: { savings_sync: true } } as never);
   vi.mocked(getSynaluxJwt).mockResolvedValue('test-jwt');
 });
 
@@ -62,10 +63,10 @@ afterEach(async () => {
 async function seedLedger() {
   const now = Date.now();
   await appendInferMetricBatch([
-    { ts: now - 1 * DAY, backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false, prompt_tokens: 1_000, completion_tokens: 200 },
+    { ts: now - 1 * DAY, backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false, prompt_tokens: 1_000, completion_tokens: 200 },
     { ts: now - 1 * DAY, backend: 'cloud', model: 'synalux', used_cloud: true, prompt_tokens: 400, completion_tokens: 100 },
     { ts: now - 2 * DAY, backend: 'refused', model: null, used_cloud: false, prompt_tokens: 50_000, completion_tokens: 0 },
-    { ts: now - 2 * DAY, backend: 'ollama-4b', model: 'prism-coder:4b', used_cloud: false, prompt_tokens: 300, completion_tokens: 50 },
+    { ts: now - 2 * DAY, backend: 'ollama-4b', model: 'fixture-coder:md', used_cloud: false, prompt_tokens: 300, completion_tokens: 50 },
   ]);
 }
 
@@ -91,13 +92,13 @@ describe('pushSavings — consent gates', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it('sends NOTHING on a free plan even when enabled', async () => {
+  it('sends NOTHING when the plan does not include savings sync, even when enabled', async () => {
     await seedLedger();
     process.env.PRISM_SAVINGS_SYNC = '1';
-    vi.mocked(getEntitlements).mockResolvedValue({ plan: 'free' } as never);
+    vi.mocked(getEntitlements).mockResolvedValue({ plan: 'standard' } as never);
     const spy = okFetch();
     const r = await pushSavings(spy);
-    expect(r).toEqual({ pushed: false, reason: 'free_plan' });
+    expect(r).toEqual({ pushed: false, reason: 'not_entitled' });
     expect(spy).not.toHaveBeenCalled();
   });
 

@@ -1,5 +1,6 @@
 import { OMLX_SETUP_MODELS, OMLX_SETUP_SOURCE_URL, OMLX_UPSTREAM_RELEASES_URL } from "../utils/omlxSetup.js";
 import { localImagePanelHTML, localImageScript } from "./localImageUI.js";
+import { localCodingFallbackPanelHTML, localCodingFallbackScript } from "./localCodingFallbackUI.js";
 const LOCAL_AI_RESULT_COPY = {
     reference: "Reference facts", observations: "AI observations",
     note: "AI output is not verified against the reference.", unavailable: "Reference information unavailable for this response.",
@@ -30,8 +31,8 @@ export function localCodingPanelHTML(): string {
       <section aria-labelledby="local-ai-models-title"><h3 class="setting-section" id="local-ai-models-title" style="margin-top:24px">2. Models</h3>
       <p class="setting-desc">Models are detected from your servers. The same model may serve coder and reviewer. Unavailable IDs stay saved; explicit task choices take precedence. Ollama uses its configured local connection.</p>
       <form onsubmit="saveExecutionRoles(event)" style="display:grid;gap:12px;margin-top:18px">
-        ${["coder", "reviewer"].map(role => `<label class="setting-label" for="execution-role-${role}">${role === "coder" ? "Coder" : "Reviewer"} execution</label><select class="setting-select" id="execution-role-${role}" style="width:100%" onchange="renderExecutionRoleDetail('${role}')" disabled></select><p class="setting-desc" id="execution-role-${role}-detail" style="margin:0;overflow-wrap:anywhere" aria-live="polite"></p>`).join("")}
-        <p class="setting-desc">Auto follows the local preferences and plan fallback policy. Exact local choices never switch models or cloud. Synalux-managed cloud uses your Synalux plan. Developer subscriptions do not supply API credits.</p>
+        ${["coder", "reviewer"].map(role => `<label class="setting-label" for="execution-role-${role}">${role === "coder" ? "Coder" : "Reviewer"} execution</label><select class="setting-select" id="execution-role-${role}" style="width:100%" onchange="renderExecutionRoleDetail('${role}')" disabled></select><p class="setting-desc" id="execution-role-${role}-detail" style="margin:0;overflow-wrap:anywhere" aria-live="polite" hidden></p>`).join("")}
+        <p class="setting-desc">Auto follows the local preferences and plan fallback policy. Exact local choices never switch backend or cloud, and a task that names its own model never switches model. A saved oMLX role model may fall back to its listed fallback models, below, before any generation has started. Synalux-managed cloud uses your Synalux plan. Developer subscriptions do not supply API credits.</p>
         <button class="skill-save-btn" id="execution-role-save" type="submit" disabled>Save execution roles</button>
         <p class="setting-desc" id="execution-role-status" aria-live="polite"></p>
       </form>
@@ -48,17 +49,18 @@ export function localCodingPanelHTML(): string {
         <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-coding-save" type="submit" disabled>Save coding preference</button><button class="skill-upload-btn" type="button" onclick="loadLocalCoding(false)">Check saved connection</button><button class="skill-upload-btn" id="local-coding-reload" type="button" title="Replace unsaved coding and role edits with the saved choices" onclick="loadLocalCoding(true)">Reload saved choices</button></div>
       </form>
       <p id="local-coding-saved" class="setting-desc" aria-live="polite"></p>
+      ${localCodingFallbackPanelHTML()}
       ${localImagePanelHTML()}
       <details style="margin-top:16px"><summary class="setting-label">Optional coding starter pack</summary>
       <p class="setting-desc">oMLX coding and review require the text safety classifier below. Image requests use the selected vision model for screening. The full pack needs at least 32 GiB unified memory and the disk space reported above.</p>
-      <ul class="setting-desc" style="line-height:1.8;padding-left:20px">${OMLX_SETUP_MODELS.map(model => `<li><a href="https://huggingface.co/${model.repo}" target="_blank" rel="noopener noreferrer">${model.label}</a> — about ${model.approximateGB} GB</li>`).join("")}</ul>
+      <ul class="setting-desc" style="line-height:1.8;padding-left:20px">${OMLX_SETUP_MODELS().map(model => `<li><a href="https://huggingface.co/${model.repo}" target="_blank" rel="noopener noreferrer">${model.label}</a> — about ${model.approximateGB} GB</li>`).join("")}</ul>
       <p class="setting-desc">Review model licenses before downloading. This pack does not restrict your choices. Managed setup chooses an available port, limits cache to 10 GB, and preserves existing oMLX and Ollama processes.</p>
       <button class="skill-upload-btn" type="button" id="local-coding-install" onclick="localCodingAction('install')" disabled>Install oMLX + recommended models</button>
       </details></section>
       <section aria-labelledby="local-ai-test-title"><h3 class="setting-section" id="local-ai-test-title" style="margin-top:24px">3. Test</h3>
       <p class="setting-desc">Run a bounded request using a saved choice and your account entitlement. Tests may load models. Refreshing inventory never runs inference. A passing test proves execution, not accuracy or future RAM fit.</p>
       <label class="setting-label" for="local-ai-test-backend">Backend</label><select class="setting-select" id="local-ai-test-backend" onchange="clearLocalAiTestResult()" style="width:100%;margin:8px 0"><option value="omlx">oMLX</option><option value="ollama">Ollama</option></select>
-      <label class="setting-label" for="local-ai-test-purpose">Purpose</label><select class="setting-select" id="local-ai-test-purpose" onchange="clearLocalAiTestResult()" style="width:100%;margin:8px 0"><option value="coder">Coder</option><option value="reviewer">Reviewer</option><option value="image">Image (oMLX only)</option></select>
+      <label class="setting-label" for="local-ai-test-purpose">Purpose</label><select class="setting-select" id="local-ai-test-purpose" onchange="clearLocalAiTestResult()" style="width:100%;margin:8px 0"><option value="coder">Coder</option><option value="reviewer">Reviewer</option><option value="image">Image</option></select>
       <button class="skill-save-btn" id="local-ai-test" type="button" onclick="testLocalAi()" disabled>Test saved model</button>
       <p id="local-ai-test-result" class="setting-desc" aria-live="polite">${LOCAL_AI_RESULT_COPY.initial}</p>
       <div id="local-ai-image-result" hidden aria-live="polite" style="margin-top:12px;padding:12px;border:1px solid var(--border-color);border-radius:8px;overflow-wrap:anywhere">
@@ -90,20 +92,29 @@ var localCodingRevision = '';
 function renderExecutionRoleDetail(role) {
     var select = document.getElementById('execution-role-' + role);
     var option = select.options[select.selectedIndex];
-    document.getElementById('execution-role-' + role + '-detail').textContent = option ? option.textContent : '';
+    var detail = document.getElementById('execution-role-' + role + '-detail');
+    var showDetail = option && option.hasAttribute('data-show-detail');
+    detail.hidden = !showDetail;
+    detail.textContent = showDetail ? option.textContent : '';
 }
 function renderExecutionRoles(data) {
     var catalog = data.executionCatalog || {}, hosts = catalog.hosts || [];
     ['coder','reviewer'].forEach(function(role) {
         var select = document.getElementById('execution-role-' + role), assigned = data.assignments && data.assignments[role] || {runtime:'auto'};
         select.textContent = '';
-        function add(value, label) { var option = document.createElement('option'); option.value = JSON.stringify(value); option.textContent = label; select.appendChild(option); }
+        function add(value, label, showDetail) {
+            var option = document.createElement('option');
+            option.value = JSON.stringify(value);
+            option.textContent = label;
+            if (showDetail) option.setAttribute('data-show-detail', '');
+            select.appendChild(option);
+        }
         add({runtime:'auto'}, 'Auto — use local preferences and plan policy');
         ['omlx','ollama'].forEach(function(backend) { localCodingModels[backend].forEach(function(model) { add({runtime:backend,model:model.id}, backend + ' · ' + model.id); }); });
         add({runtime:'synalux'}, 'Synalux-managed cloud · ' + (catalog.cloud && catalog.cloud.status || 'unknown'));
-        hosts.forEach(function(host) { add({runtime:'host',profile:host.id}, 'Host handoff · ' + host.provider + ' · ' + host.model + (host.effort ? ' · ' + host.effort : '') + ' · configured, execution unproved'); });
+        hosts.forEach(function(host) { add({runtime:'host',profile:host.id}, 'Host handoff · ' + host.provider + ' · ' + host.model + (host.effort ? ' · ' + host.effort : '') + ' · configured, execution unproved', true); });
         var encoded = JSON.stringify(assigned);
-        if (!Array.prototype.some.call(select.options, function(option) { return option.value === encoded; })) add(assigned, 'Unavailable saved choice · ' + assigned.runtime + (assigned.model ? ' · ' + assigned.model : ''));
+        if (!Array.prototype.some.call(select.options, function(option) { return option.value === encoded; })) add(assigned, 'Unavailable saved choice · ' + assigned.runtime + (assigned.model ? ' · ' + assigned.model : ''), true);
         select.value = encoded; select.disabled = !data.canManage || localCodingBusy;
         renderExecutionRoleDetail(role);
     });
@@ -145,7 +156,7 @@ function renderLocalCodingMemory() {
         ['coder','reviewer'].forEach(function(role) {
             var id = document.getElementById('local-coding-' + backend + '-' + role).value;
             var model = localCodingModels[backend].filter(function(item) { return item.id === id; })[0];
-            var text = !id ? 'Uses the backend default. No role-specific model is saved.' : !model ? (localCodingDiscoveryErrors[backend] ? 'Inventory unavailable; model availability and memory are unknown.' : 'Saved model is unavailable. It will be refused rather than replaced.') :
+            var text = !id ? 'Uses the backend default. No role-specific model is saved.' : !model ? (localCodingDiscoveryErrors[backend] ? 'Inventory unavailable; model availability and memory are unknown.' : 'Saved model is unavailable. Without listed fallback models it is refused rather than replaced; with them, Prism tries those in order before generation starts.') :
                 localModelMemoryText(backend, model);
             if (backend === 'omlx' && model) {
                 var classifier = localCodingModels.omlx.filter(function(item) { return item.id === localCodingClassifier; })[0];
@@ -215,6 +226,7 @@ function loadLocalCoding(reset) {
         if (reset || !localCodingLoaded) {
             localCodingRevision = data.revision || '';
             renderExecutionRoles(data);
+            renderLocalFallbackPanel(data);
         }
         localCodingLoaded = true;
         document.getElementById('local-coding-memory').textContent = 'Host RAM estimate: ' + localAvailableRamText(data.availableMemoryBytes) + '. Load and prefill peaks depend on the request and current model residency. Runtime admission checks still apply.';
@@ -346,5 +358,5 @@ function testLocalAi() {
         } else if (data.output) result.textContent += localAiTestCopy.response + data.output;
     }).catch(function(error) { if (sequence === localAiTestSequence) { clearLocalAiImageResult(); result.textContent = localAiTestCopy.failed + error.message; } }).then(function() { button.disabled = false; });
 }
-` + localImageScript();
+` + localCodingFallbackScript() + localImageScript();
 }

@@ -202,14 +202,14 @@ export async function runWebScholar(overrideTopic?: string, overrideProject?: st
     // users from Synalux-side credentials and everyone else from their own
     // BRAVE_API_KEY, so either one makes web discovery available.
     //
-    // This used to read `BRAVE_API_KEY && FIRECRAWL_API_KEY`, which was wrong
-    // twice over: a portal-configured user holding no local key was demoted to
-    // the free academic path even though the portal would have served them,
-    // and a user who set only BRAVE_API_KEY was demoted for want of a Firecrawl
+    // Requiring local BRAVE_API_KEY && FIRECRAWL_API_KEY would be wrong twice
+    // over: a portal-configured user holding no local key would be demoted to
+    // the free academic path even though the portal would serve them, and a
+    // user who set only BRAVE_API_KEY would be demoted for want of a Firecrawl
     // key that nothing spends (scraping is always scrapeArticleLocal).
     //
-    // Google Custom Search used to take priority over both; now removed
-    // because Google discontinues that API on 2027-01-01.
+    // Google Custom Search is not used: Google discontinues that API on
+    // 2027-01-01.
     const useWebSearch = synaluxSearchAvailable() || !!BRAVE_API_KEY;
 
     const topic = overrideTopic || await selectTopic();
@@ -241,9 +241,9 @@ export async function runWebScholar(overrideTopic?: string, overrideProject?: st
         const braveData = JSON.parse(braveResponse);
         urls = (braveData.web?.results || []).map((r: any) => r.url).filter(Boolean);
       } catch (err) {
-        // The portal refuses web search for free plans (403) and for stale
+        // The portal refuses web search when the plan does not include it (403) and for stale
         // credentials (401), and a direct Brave key can be bad or rate-limited.
-        // Before the capability gate above, a signed-in free account never
+        // Before the capability gate above, a signed-in account whose plan lacks web search never
         // reached the portal from here — the gate looked only for a local key —
         // so it took the free academic path below. Fall back to exactly that
         // path. The transport (braveApi.ts portalFirst) has already applied the
@@ -334,7 +334,7 @@ export async function runWebScholar(overrideTopic?: string, overrideProject?: st
     await hivemindBroadcast(topic, scrapedTexts.length);
     // The ledger keeps the clean report; the caller (tool result, dashboard)
     // is told when the sources were not the ones its credentials implied, so
-    // a paid account's portal outage is never a silent downgrade.
+    // a signed-in account's portal outage is never a silent downgrade.
     if (webSearchFailure !== null) {
       return `Note: web search was unavailable (${webSearchFailure}); this report used the free academic sources.\n\n${summary}`;
     }

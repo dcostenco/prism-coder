@@ -102,11 +102,10 @@ describe("extractSkillTriggers — frontmatter shapes", () => {
 
 describe("safety — user-authored patterns run on the startup path", () => {
   it("REFUSES every catastrophic family, not just the textbook one", () => {
-    // The first heuristic here only caught (a+)+. Adversarial review found it
-    // accepted 5 of 6 real bypasses, including (a|aa)+ — the canonical ReDoS
-    // example, which has no inner quantifier at all and took 447ms on 36 chars,
-    // growing exponentially. A trigger inside the length cap could therefore
-    // hang startup for every member of a team it is shared with.
+    // A heuristic that only catches (a+)+ accepts real bypasses, including
+    // (a|aa)+ — the canonical ReDoS example, which has no inner quantifier at
+    // all and grows exponentially. A trigger inside the length cap could
+    // otherwise hang startup for every member of a team it is shared with.
     const attacks = ["(a+)+$", "((a+))+$", "(a|aa)+$", "(\\w+\\s?)*$", "(.*a){20}$", "(?:ab|a)+$"];
     for (const attack of attacks) {
       const { triggers, errors } = extractSkillTriggers("evil", skill(`prompt_triggers:\n  - "${attack}"`, "evil"));
@@ -202,7 +201,7 @@ describe("routing — matched scoped skills join the prompt category", () => {
   });
 });
 
-describe("round-5 review — prototype-named trigger patterns", () => {
+describe("prototype-named trigger patterns", () => {
   // A trigger whose TEXT is an inherited Object.prototype property name made
   // the plain-object accumulator idiom `(triggers[pattern] ||= []).push(…)`
   // throw ("push is not a function" on the inherited value). The throw
@@ -225,7 +224,7 @@ describe("round-5 review — prototype-named trigger patterns", () => {
     expect(Object.prototype.constructor).toBe(Object);
   });
 
-  it("one hostile skill cannot destroy a benign sibling's trigger (the exact round-5 repro)", () => {
+  it("one hostile skill cannot destroy a benign sibling's trigger ", () => {
     for (const order of [0, 1]) {
       const bodies: Array<[string, string]> = [
         ["hostile-skill", skill('prompt_triggers:\n  - "__proto__"', "hostile-skill")],

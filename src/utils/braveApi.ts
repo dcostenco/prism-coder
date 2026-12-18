@@ -58,7 +58,7 @@ function requireBraveApiKey(): string {
  * a quota, or an expired login never turns into a direct provider call
  * with the original query.
  *
- * The one exception is the portal's PLAN refusal (403 on a free plan). That
+ * The one exception is the portal's PLAN refusal (403 when the plan lacks it). That
  * account is not entitled to portal search at all, so a user who configured
  * their own key gets it used — the same footing as a user who never signed
  * in. Without an own key the refusal propagates unchanged.
@@ -486,9 +486,9 @@ export function formatLocalResults(
     (poisData.results || [])
       .map((poi) => {
         // Brave sends postal_address.displayAddress, contact.telephone and
-        // opening_hours. The streetAddress/phone/openingHours shapes below have
-        // never appeared on a POI, which is why every venue came back N/A while
-        // the name resolved through the title fallback. Measured 2026-09-16.
+        // opening_hours. The streetAddress/phone/openingHours shapes below do
+        // not appear on a POI, so reading only them would leave every venue
+        // N/A while the name resolved through the title fallback.
         const today = poi.opening_hours?.current_day?.[0];
         const hours = (poi.openingHours || []).join(", ")
           || (today?.opens && today?.closes ? `${today.opens}-${today.closes}` : "")

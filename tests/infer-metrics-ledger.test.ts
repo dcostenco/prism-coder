@@ -1,5 +1,5 @@
 /**
- * Persistent inference-metrics ledger tests (plan v2 §5.6).
+ * Persistent inference-metrics ledger tests.
  * Writes to a TEMP DB via PRISM_INFER_LEDGER_DB_PATH — never the real config store.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -39,8 +39,8 @@ afterEach(async () => {
 });
 
 async function flush(expectTotal?: number) {
-  // appendInferMetric is fire-and-forget; poll until rows land (Windows CI has
-  // measured multi-second SQLite first-writes — a fixed sleep is flaky there).
+  // appendInferMetric is fire-and-forget; poll until rows land (Windows CI can
+  // take multiple seconds for SQLite first-writes — a fixed sleep is flaky).
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     const agg = await queryInferMetrics();
@@ -52,8 +52,8 @@ async function flush(expectTotal?: number) {
 
 describe('infer metrics ledger', () => {
   it('appends rows and aggregates them', async () => {
-    appendInferMetric({ backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false, prompt_tokens: 70, completion_tokens: 90, latency_ms: 2000, mode: 'code' });
-    appendInferMetric({ backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false, prompt_tokens: 30, completion_tokens: 10, latency_ms: 1000 });
+    appendInferMetric({ backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false, prompt_tokens: 70, completion_tokens: 90, latency_ms: 2000, mode: 'code' });
+    appendInferMetric({ backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false, prompt_tokens: 30, completion_tokens: 10, latency_ms: 1000 });
     appendInferMetric({ backend: 'synalux-cloud', model: null, used_cloud: true, latency_ms: 3000 });
     await flush(3);
 
@@ -69,7 +69,7 @@ describe('infer metrics ledger', () => {
   });
 
   it('persists across module reset (simulated server restart)', async () => {
-    appendInferMetric({ backend: 'ollama-4b', model: 'prism-coder:4b', used_cloud: false, latency_ms: 500 });
+    appendInferMetric({ backend: 'ollama-4b', model: 'fixture-coder:md', used_cloud: false, latency_ms: 500 });
     await flush(1);
     _resetInferLedgerForTest(); // same DB path, fresh client — like a new process
     const agg = await queryInferMetrics();
@@ -78,12 +78,12 @@ describe('infer metrics ledger', () => {
   });
 
   it('reopens the ledger after repeated resets without losing persisted rows', async () => {
-    appendInferMetric({ backend: 'ollama-4b', model: 'prism-coder:4b', used_cloud: false });
+    appendInferMetric({ backend: 'ollama-4b', model: 'fixture-coder:md', used_cloud: false });
     await flush(1);
 
     _resetInferLedgerForTest();
     _resetInferLedgerForTest();
-    appendInferMetric({ backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false });
+    appendInferMetric({ backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false });
     await flush(2);
 
     const agg = await queryInferMetrics();
@@ -93,7 +93,7 @@ describe('infer metrics ledger', () => {
   });
 
   it('records gate outcome for degraded serves (Phase-1 contract slot)', async () => {
-    appendInferMetric({ backend: 'ollama-2b', model: 'prism-coder:2b', used_cloud: false, gate_outcome: 'gate_failed_served', latency_ms: 800 });
+    appendInferMetric({ backend: 'ollama-2b', model: 'fixture-coder:sm', used_cloud: false, gate_outcome: 'gate_failed_served', latency_ms: 800 });
     await flush(1);
     const agg = await queryInferMetrics();
     expect(agg!.total).toBe(1);
@@ -117,7 +117,7 @@ describe('infer metrics ledger', () => {
   });
 
   it('sinceTs filters the window', async () => {
-    appendInferMetric({ backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false, latency_ms: 100 });
+    appendInferMetric({ backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false, latency_ms: 100 });
     await flush(1);
     const future = Date.now() + 60_000;
     const agg = await queryInferMetrics(future);
@@ -144,7 +144,7 @@ describe('infer metrics ledger — sandbox honoring', () => {
     delete process.env.PRISM_INFER_LEDGER_DB_PATH;
     process.env.PRISM_DATA_DIR = dir; // simulate tests/setup.ts sandbox
     _resetInferLedgerForTest();
-    appendInferMetric({ backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false });
+    appendInferMetric({ backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false });
     const deadline = Date.now() + 15_000;
     let agg = null;
     while (Date.now() < deadline) {

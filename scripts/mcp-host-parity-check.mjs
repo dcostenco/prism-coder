@@ -91,27 +91,24 @@ const names = (tools.result?.tools ?? []).map((t) => t.name);
 console.log(`prism_infer exposed: ${names.includes("prism_infer")}`);
 if (!names.includes("prism_infer")) { s.close(); process.exit(1); }
 
-// Deterministic cases — same shape as local-capability-bench, driven through MCP.
+// Deterministic cases, driven through MCP.
 const CASES = [
     {
-        name: "code/4b",
-        args: { prompt: "Write a JavaScript function named addOne(n) that returns n + 1. Return ONLY a fenced javascript code block.", mode: "code", model_ceiling: "4b", max_tokens: 400, escalation: "report", cloud_fallback: false },
-        verify: (t) => /function\s+addOne\s*\(\s*n\s*\)/.test(t) && /n\s*\+\s*1/.test(t),
+        name: "code",
+        args: { prompt: "Write a JavaScript function named double(n) that returns n * 2. Return ONLY a fenced javascript code block.", mode: "code", model_ceiling: "4b", max_tokens: 400, escalation: "report", cloud_fallback: false },
+        verify: (t) => /function\s+double\s*\(\s*n\s*\)/.test(t) && /n\s*\*\s*2/.test(t),
     },
     {
-        name: "parse/4b",
-        // mode:"code", NOT "route". Route mode applies the MCP tool-call guard
-        // and replaces any non-tool-call answer with NO_TOOL
-        // (route_guard=local:suppressed:malformed_tool_call), so extraction
-        // cannot use it. With thinking now tier-gated off on 4b/2b, "code" is
-        // the extraction mode on the small tiers: free text, no reasoning spend.
-        args: { prompt: 'Extract fields into JSON.\n\nLINE:\n2026-08-14T09:12:44Z ERROR [billing.worker] tenant=acme-42 attempt=3 code=card_declined\n\nReturn ONLY a JSON object with keys: level, tenant, code. No prose.', mode: "code", model_ceiling: "4b", max_tokens: 200, escalation: "report", cloud_fallback: false },
-        verify: (t) => /"?level"?\s*:\s*"ERROR"/.test(t) && /acme-42/.test(t) && /card_declined/.test(t),
+        name: "parse",
+        // mode "code", not "route": route mode applies the MCP tool-call guard and
+        // replaces any non-tool-call answer, so free-text extraction cannot use it.
+        args: { prompt: 'Extract fields into JSON.\n\nLINE:\nWARN [cache.worker] region=west-7 retries=2 reason=timeout\n\nReturn ONLY a JSON object with keys: level, region, reason. No prose.', mode: "code", model_ceiling: "4b", max_tokens: 200, escalation: "report", cloud_fallback: false },
+        verify: (t) => /"?level"?\s*:\s*"WARN"/.test(t) && /west-7/.test(t) && /timeout/.test(t),
     },
     {
-        name: "classify/2b",
-        args: { prompt: 'Classify as exactly one word: BUG, FEATURE, or QUESTION.\n\nTicket: "The checkout button does nothing on Safari 17."\n\nAnswer (one word):', mode: "route", model_ceiling: "2b", max_tokens: 8, escalation: "report", cloud_fallback: false },
-        verify: (t) => /\bBUG\b/i.test(t),
+        name: "classify",
+        args: { prompt: 'Classify as exactly one word: RED, GREEN, or BLUE.\n\nItem: "The sky on a clear afternoon."\n\nAnswer (one word):', mode: "route", model_ceiling: "2b", max_tokens: 8, escalation: "report", cloud_fallback: false },
+        verify: (t) => /\bBLUE\b/i.test(t),
     },
 ];
 

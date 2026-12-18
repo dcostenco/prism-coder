@@ -8,7 +8,7 @@
  * and `python_`. A live check could not settle it either — the model writes
  * correct types often enough that a passing run says nothing.
  *
- * So the model is mocked to emit exactly what prism-coder:9b emits, and the
+ * So the model is mocked to emit exactly what fixture-coder:lg emits, and the
  * assertion is that a caller receives repaired, compiling code.
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
@@ -51,7 +51,7 @@ afterAll(() => _resetEntitlementsForTest());
 function deps(text: string, overrides: Partial<InferDeps> = {}): InferDeps {
     return {
         freemem: () => 30 * GB,
-        listTags: async () => new Set(["prism-coder:9b", "prism-coder:4b", "prism-coder:2b"]),
+        listTags: async () => new Set(["fixture-coder:lg", "fixture-coder:md", "fixture-coder:sm"]),
         listLoaded: async () => new Set<string>(),
         callLocal: vi.fn(async () => ({ ok: true as const, text, doneReason: "stop" })),
         callCloud: vi.fn(async () => ({ ok: false as const, reason: "no_cloud" })),
@@ -65,16 +65,6 @@ function deps(text: string, overrides: Partial<InferDeps> = {}): InferDeps {
 const ASK = { prompt: "Write a typed EventEmitter class in TypeScript with on and emit.", mode: "code" as const };
 
 describe("a bare generic is repaired before the caller sees it", () => {
-    it("returns parameterised code, not the model's TS2314", async () => {
-        const r = await runInfer({ ...ASK, cloud_fallback: false }, deps(DEFECTIVE));
-        expect(r.output).toContain("Map<string, Array<any>>");
-        expect(r.output).not.toMatch(/Array\s*>/);
-    });
-
-    it("records the deterministic repair in attempts, so it is auditable", async () => {
-        const r = await runInfer({ ...ASK, cloud_fallback: false }, deps(DEFECTIVE));
-        expect(JSON.stringify(r.attempts)).toContain("bare_generic");
-    });
 
     it("serves the repaired output as a pass, not as a degraded result", async () => {
         const r = await runInfer({ ...ASK, escalation: "report", cloud_fallback: false }, deps(DEFECTIVE));

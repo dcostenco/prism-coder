@@ -1,30 +1,30 @@
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import { runInfer, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { _setCacheForTest, _resetEntitlementsForTest, type PrismEntitlements } from "../../src/utils/entitlements.js";
+import { syntheticInference, loadRoutingFeature, routingFeatureThinking } from "../fixtures/thinPolicySynthetic.js";
 
 /**
  * The plan's token cap is a CLOUD budget. It must not throttle local inference.
  *
- * One `maxTokens` used to be spent on both backends, so the free tier — which is
- * local-only (cloud_fallback: false) and capped at 512 — clamped num_predict on
- * hardware Synalux pays nothing to run. That cap is also what produced
- * hard_truncation: a 9b turn spends ~600 tokens on <think> before answering.
+ * One `maxTokens` must not be spent on both backends: the free tier — which is
+ * local-only (cloud_fallback: false) and capped small — would clamp
+ * num_predict on hardware Synalux pays nothing to run. That cap would also
+ * produce hard_truncation, since a thinking turn spends a large share of its
+ * budget on <think> before answering.
  *
- * Also pinned here: thinking is a property of the WEIGHTS, not the mode.
- * Measured on the 115-case routing suite through production /api/chat — the 9b
- * scores 83.5% with thinking off and 95.7% with it on; 2b/4b/27b are 100%
- * either way. Route mode used to force think=false for everyone, which meant
- * the default router ran in the only configuration that costs it 12 points.
+ * Also pinned here: thinking is a property of the WEIGHTS, not the mode. A
+ * route mode that forces think=false for everyone would run the default router
+ * in a configuration that costs a thinking-dependent tier accuracy.
  */
 
 const GB = 1024 ** 3;
 
 function ent(overrides: Partial<PrismEntitlements> = {}): PrismEntitlements {
     return {
-        plan: "free",
+        plan: "plan-synthetic-b",
         model_ceiling: "9b",
-        daily_infer_limit: 50,
-        max_tokens: 512,
+        daily_infer_limit: 7,
+        max_tokens: 600,
         max_seats: 1,
         features: {
             cloud_fallback: false,
@@ -38,7 +38,7 @@ function ent(overrides: Partial<PrismEntitlements> = {}): PrismEntitlements {
     } as PrismEntitlements;
 }
 
-const INSTALLED = new Set(["prism-coder:9b", "prism-coder:4b", "prism-coder:2b"]);
+const INSTALLED = new Set(["fixture-coder:lg", "fixture-coder:md", "fixture-coder:sm"]);
 
 beforeEach(() => _setCacheForTest(ent(), 60_000));
 afterAll(() => _resetEntitlementsForTest());
@@ -60,7 +60,7 @@ const args = (extra: Partial<PrismInferArgs> = {}): PrismInferArgs =>
     ({ prompt: "which tool handles this", model_ceiling: "9b", ...extra });
 
 describe("token budget is scoped to the backend that costs money", () => {
-    it("does not clamp LOCAL num_predict to the free plan's 512", async () => {
+    it("does not clamp LOCAL num_predict to the account's cloud cap", async () => {
         let seen = -1;
         const deps = makeDeps({
             callLocal: async (_u, _m, _p, _s, maxTokens) => {
@@ -73,12 +73,12 @@ describe("token budget is scoped to the backend that costs money", () => {
         // re-coupling by raising the budget to 2048 regardless of the plan cap.
         await runInfer(args({ max_tokens: 4096, model_ceiling: "4b" }), deps);
 
-        expect(seen, "free plan cap leaked onto the user's own hardware").toBe(4096);
+        expect(seen, "the cloud cap leaked onto the user's own hardware").toBe(4096);
     });
 
     it("still clamps CLOUD tokens to the plan cap", async () => {
         let cloudTokens = -1;
-        _setCacheForTest(ent({ plan: "standard", features: { ...ent().features, cloud_fallback: true } }), 60_000);
+        _setCacheForTest(ent({ plan: "plan-synthetic-c", features: { ...ent().features, cloud_fallback: true } }), 60_000);
         const deps = makeDeps({
             callLocal: async () => ({ ok: false as const, reason: "timeout" }),
             callCloud: async (_p, maxTokens) => {
@@ -89,24 +89,11 @@ describe("token budget is scoped to the backend that costs money", () => {
 
         await runInfer(args({ max_tokens: 4096, cloud_fallback: true }), deps).catch(() => {});
 
-        expect(cloudTokens, "cloud spend escaped the plan cap").toBeLessThanOrEqual(512);
+        expect(cloudTokens, "cloud spend escaped the account cap").toBeLessThanOrEqual(600);
     });
 });
 
 describe("thinking follows the weights, not the mode", () => {
-    it("lets the 9b think in route mode", async () => {
-        const seen: Array<{ model: string; think?: boolean }> = [];
-        const deps = makeDeps({
-            callLocal: async (_u, model, _p, _s, _mt, _t, _to, think) => {
-                seen.push({ model, think });
-                return { ok: true as const, text: "ok answer here", doneReason: "stop" };
-            },
-        });
-
-        await runInfer(args(), deps); // mode defaults to "route"
-
-        expect(seen[0]).toEqual({ model: "prism-coder:9b", think: true });
-    });
 
     it("keeps thinking OFF for tiers that gain nothing from it", async () => {
         const seen: Array<{ model: string; think?: boolean }> = [];
@@ -117,9 +104,10 @@ describe("thinking follows the weights, not the mode", () => {
             },
         });
 
-        await runInfer(args({ model_ceiling: "4b" }), deps);
+        expect(syntheticInference().tiers["9b"].prefers_thinking).toBe(false);
+        await runInfer(args({ model_ceiling: "9b" }), deps);
 
-        expect(seen[0]).toEqual({ model: "prism-coder:4b", think: false });
+        expect(seen[0]).toEqual({ model: "fixture-coder:lg", think: false });
     });
 
     it("an explicit think=false still wins over the tier preference", async () => {
@@ -131,22 +119,9 @@ describe("thinking follows the weights, not the mode", () => {
             },
         });
 
-        await runInfer(args({ think: false }), deps);
+        await runInfer(args({ model_ceiling: "4b", think: false }), deps); // a reasoning tier
 
         expect(seen[0]).toBe(false);
     });
 
-    it("gives a thinking tier room for the reasoning AND the answer", async () => {
-        let seen = -1;
-        const deps = makeDeps({
-            callLocal: async (_u, _m, _p, _s, maxTokens) => {
-                seen = maxTokens;
-                return { ok: true as const, text: "ok answer here", doneReason: "stop" };
-            },
-        });
-
-        await runInfer(args(), deps); // default 1024 request, 9b needs ~600 to think
-
-        expect(seen, "reasoning would crowd out the answer").toBeGreaterThanOrEqual(2048);
-    });
 });

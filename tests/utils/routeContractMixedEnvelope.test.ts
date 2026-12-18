@@ -2,24 +2,19 @@ import { describe, it, expect } from "vitest";
 import { parseRouteOutput, applyLocalRouteContract } from "../../src/utils/routeContract.js";
 
 /**
- * The route parser must accept the envelopes the fleet actually emits.
+ * The route parser must accept the envelopes models actually emit.
  *
- * Measured 2026-08-15 end-to-end through runInfer against a live
- * prism-coder:9b: the model opens with the PIPE marker and closes with the
- * ANGLE one —
+ * A model may open with the PIPE marker and close with the ANGLE one —
  *
  *   <|tool_call|>\n{"name": "session_save_ledger", ...}\n</tool_call>
  *
- * parseRouteOutput detected the pipe START and then required the pipe END,
- * never considering a mixed pair, so a CORRECT tool call was classified
- * malformed and rewritten to "NO_TOOL" and served (gate_outcome degraded,
+ * If parseRouteOutput detects the pipe START and then requires the pipe END,
+ * never considering a mixed pair, a CORRECT tool call is classified malformed
+ * and rewritten to "NO_TOOL" and served (gate_outcome degraded,
  * served_anyway: true). The caller sees no tool call at all.
  *
- * This is not cosmetic. Direct /api/chat measurement put the 9b at 95.7%
- * routing; through runInfer the same model on the same 115 cases scored 43.5%.
- * The entire gap was this parser. The 9b emits the other mixed form
- * (`</|tool_call|>`) when thinking is off, so both of its real shapes were
- * rejected while the two canonical pairs it does not emit were accepted.
+ * Both mixed shapes (the angle close and the `</|tool_call|>` close) must be
+ * accepted alongside the two canonical pairs.
  */
 
 const BODY = '{"name": "session_save_ledger", "arguments": {"note": "x"}}';
@@ -27,12 +22,12 @@ const BODY = '{"name": "session_save_ledger", "arguments": {"note": "x"}}';
 describe("route contract accepts the envelopes models actually emit", () => {
     it("parses a pipe open closed by the angle marker", () => {
         const parsed = parseRouteOutput(`<|tool_call|>\n${BODY}\n</tool_call>`);
-        expect(parsed.kind, "the 9b's thinking-on envelope was rejected").toBe("tool_call");
+        expect(parsed.kind, "a pipe open closed by the angle marker was rejected").toBe("tool_call");
     });
 
     it("parses a pipe open closed by the slash-pipe marker", () => {
         const parsed = parseRouteOutput(`<|tool_call|>\n${BODY}\n</|tool_call|>`);
-        expect(parsed.kind, "the 9b's thinking-off envelope was rejected").toBe("tool_call");
+        expect(parsed.kind, "a pipe open closed by the slash-pipe marker was rejected").toBe("tool_call");
     });
 
     it("parses an angle open closed by the pipe marker", () => {
@@ -63,7 +58,7 @@ describe("route contract accepts the envelopes models actually emit", () => {
     });
 
     it("parses an unterminated envelope whose body is complete", () => {
-        // Measured: the 9b emits `<|tool_call|> {...}` with no closing marker.
+        // Some models emit `<|tool_call|> {...}` with no closing marker.
         const parsed = parseRouteOutput(`<|tool_call|> ${BODY}`);
         expect(parsed.kind, "a complete call without its terminator was rejected").toBe("tool_call");
     });
@@ -81,8 +76,8 @@ describe("route contract accepts the envelopes models actually emit", () => {
 });
 
 // A conversation's route answer is checked like prose whenever it would put
-// prose in front of the user (review 2026-09-26: prose before an
-// unterminated envelope was served unchecked).
+// prose in front of the user (prose before an unterminated envelope must not
+// be served unchecked).
 import { routeServesProse } from "../../src/utils/routeContract.js";
 describe("routeServesProse", () => {
     const CALL = '{"name":"session_load_context","arguments":{"project":"x"}}';

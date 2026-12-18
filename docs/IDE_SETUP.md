@@ -567,24 +567,60 @@ See the full reference in [ARCHITECTURE.md — Configuration Reference](ARCHITEC
 
 ## 11. Local Model Setup (Ollama)
 
-Prism ships open-weight models for offline tool-routing. Install [Ollama](https://ollama.com),
-then pull whichever fits your hardware:
-
-```bash
-ollama pull dcostenco/prism-coder:2b     # 3.3 GB — mobile / lightweight
-ollama pull dcostenco/prism-coder:4b     # 3.5 GB — balanced
-ollama pull dcostenco/prism-coder:9b     # 6.7 GB — Mac default
-ollama pull dcostenco/prism-coder:27b    # 16.8 GB — complex tasks
-```
-
-Prism auto-detects running Ollama models. No configuration needed — `prism_infer`
-picks the best available model automatically.
+Prism can route tool calls and drafts to local models through [Ollama](https://ollama.com).
+Which models it uses (their tags, sizes and roles) comes from the model catalogue
+Synalux serves to your account when you sign in to Synalux in the Prism dashboard (`prism dashboard`, Account); nothing in this
+package names them. `prism connect` keeps the installed models up to date, and
+`prism_infer` picks among them automatically. Without the
+catalogue, `prism_infer` hands requests to your host instead of a local model.
 
 Route mode validates every tool-call envelope against the host's advertised
-tool registry. Standard and higher plans can add authenticated deterministic
-correction with the default `route_guard: "auto"`; `route_guard: "local"`
-skips that correction only. Cloud inference fallback is governed by
+tool registry. Where your plan includes it, Synalux can also correct route
+output (the default `route_guard: "auto"`); `route_guard: "local"` skips that
+correction only. Cloud inference fallback is governed by
 `cloud_fallback` and the grounding verifier by `verify`; each is its own switch.
+
+#### Supplying code with `context_files`
+
+Put the task in `prompt` and the code it is about in `context_files`: a list of
+1 to 8 `{ path, kind, content }` entries, `kind` being `"source"` or `"test"`.
+A path is 1 to 200 characters of letters, digits and `. _ / [ ] -`, relative,
+with no `..` segment. A file is at most 64 KiB and the joined prompt at most
+128 KiB (UTF-8 bytes). A violation is refused as an argument error before
+anything is read or generated. `context_files` cannot be combined with
+`messages` or `images`. The presence of `context_files` in a server's tool schema
+is how a caller can tell the server accepts it; older servers ignore the key.
+
+Prism joins the task and the files once, when the inference starts, into the
+text every later stage sees (the safety screens, the model, a cloud escalation,
+a host handoff, the context and token checks). The template is exact:
+
+```text
+Task:\n<prompt>\n\n
+Source <path>:\n<content>\n\n              (kind "source")
+Supplied test <path>:\n<content>\n\n       (kind "test")
+```
+
+with the very last `\n\n` removed. A caller that joins this text by hand and
+sends it as `prompt` gets the same generation, cloud and handoff input.
+
+Synalux serves the safety policy that screens requests before local inference
+runs. Supplying code as `context_files` rather than pasting it into `prompt`
+lets that policy tell your task apart from the code it is about. The screen
+reads the task together with the attached files, and a file that only mentions
+sensitive vocabulary can still be refused.
+
+#### When the safety screen does not answer
+
+If the screen cannot give an answer, Prism does not guess: the request is
+handed back, escalated or refused according to your plan and the
+`cloud_fallback` setting, and an explicit oMLX request is refused. If this
+happens repeatedly, check that the local server is running and that you are
+signed in to Synalux, then retry.
+
+With `escalation: "report"`, a refusal carries a `refusal` object that names the
+stage that refused and a category label. It never contains any part of the
+request.
 
 ### Remote Ollama (e.g., another machine on LAN)
 

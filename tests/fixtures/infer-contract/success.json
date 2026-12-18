@@ -1,6 +1,6 @@
 {
   "backend": "ollama-4b",
-  "model_picked": "prism-coder:4b",
+  "model_picked": "fixture-coder:md",
   "used_cloud": false,
   "quality_gate_failed": null,
   "gate_outcome": { "status": "success", "served_anyway": false },

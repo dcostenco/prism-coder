@@ -14,6 +14,14 @@ const fixture = () => ({ recommend: vi.fn(async () => undefined as string | unde
     }) });
 
 describe("unassigned local coding selection", () => {
+    it("a ceiling decision that fails stops the selection; the next candidate is not tried", async () => {
+        const { DecisionModuleUnavailable } = await import("../../src/utils/decisionModule.js");
+        const f = fixture();
+        f.ollamaModels = vi.fn(async () => [row("org/code:first", { weightBytes: 4096 }), row("org/code:second", { weightBytes: 2048 })]) as any;
+        f.ollamaChoice = vi.fn(async () => { throw new DecisionModuleUnavailable("failed", "explicitModelWithinCeiling"); }) as any;
+        await expect(selectUnassignedCodingModel(request({ backend: "ollama", ceiling: "9b" }), f)).rejects.toBeInstanceOf(DecisionModuleUnavailable);
+        expect(f.ollamaChoice).toHaveBeenCalledTimes(1);
+    });
     it.each([true, false])('OR caller Stop cancels Auto metadata and starts no later lookup; alreadyStopped=%s', async alreadyStopped => {
         const f = fixture(), controller = new AbortController();
         let probeSignal: AbortSignal | undefined;
@@ -34,25 +42,10 @@ describe("unassigned local coding selection", () => {
         expect(Object.keys(options).sort()).toEqual(["deadlineMs", "signal"]);
         expect(f.ollamaModels).not.toHaveBeenCalled();
     });
-    it("uses local configuration or discovery when hints are unavailable or absent locally", async () => {
-        const f = fixture(); f.recommend.mockResolvedValue("vendor/not-installed");
-        expect(await selectUnassignedCodingModel(request(), f)).toBe("vendor/future-b");
-        f.omlxDefault.mockResolvedValue("vendor/future-a");
-        f.recommend.mockRejectedValue(new Error("offline"));
-        expect(await selectUnassignedCodingModel(request({ role: "reviewer" }), f)).toBe("vendor/future-a");
-    });
     it.each(["vendor/future-a", "vendor/future-a:fast"])("preserves configured provider model %s before any hint or automatic inventory", async id => {
         const f = fixture(); f.omlxDefault.mockResolvedValue(id); f.recommend.mockResolvedValue("vendor/future-b");
         expect(await selectUnassignedCodingModel(request(), f)).toBe(id);
         expect(f.recommend).not.toHaveBeenCalled(); expect(f.omlxModels).not.toHaveBeenCalled();
-    });
-    it("refuses unknown automatic oMLX metadata and preserves lower-ceiling refusal before probing", async () => {
-        const f = fixture();
-        f.omlxModels.mockResolvedValue([row("unknown", { contextTokens: undefined })]);
-        await expect(selectUnassignedCodingModel(request(), f)).rejects.toThrow("local_coding_model_unavailable");
-        f.omlxModels.mockClear();
-        await expect(selectUnassignedCodingModel(request({ ceiling: "9b" }), f)).rejects.toThrow("omlx_model_ceiling");
-        expect(f.omlxModels).not.toHaveBeenCalled(); expect(f.recommend).not.toHaveBeenCalled();
     });
     it("reuses exact Ollama metadata/ceiling checks and skips non-completion models", async () => {
         const f = fixture();

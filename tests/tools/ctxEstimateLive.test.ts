@@ -13,7 +13,7 @@ import { estimateTokens } from "../../src/utils/inferenceMetrics.js";
  * is the whole question. The numbers in the source comments came from runs like
  * this one; this file re-derives them instead of trusting them.
  *
- * Why it matters: the estimate feeds the §5.4 ctx gate, so UNDERCOUNTING gets
+ * Why it matters: the estimate feeds the ctx gate, so UNDERCOUNTING gets
  * an oversized prompt accepted, silently truncated by ollama, and answered from
  * whatever survived — with a normal done_reason. Overcounting only costs an
  * escalation.
@@ -21,7 +21,7 @@ import { estimateTokens } from "../../src/utils/inferenceMetrics.js";
 
 const LIVE = !!process.env.PRISM_LIVE_TEST;
 const OLLAMA = process.env.PRISM_LOCAL_LLM_URL ?? "http://localhost:11434";
-const MODEL = "prism-coder:4b";
+const MODEL = "fixture-coder:md";
 
 async function evaluatedTokens(text: string): Promise<number> {
     const res = await fetch(`${OLLAMA}/api/chat`, {
@@ -60,9 +60,8 @@ describe.skipIf(!LIVE)("live: the ctx estimate against a real tokenizer", () => 
 
     // The classes the divisors are tuned for. All must OVERCOUNT.
     //
-    // "typescript" is here on measurement, not faith: this exact sample
-    // tokenises at 2.92 chars/token and undercounted under the old 3.3 divisor.
-    // That failure is what moved the divisor to 2.5.
+    // "typescript" is here on purpose: a sample of this shape tokenises denser
+    // than a looser code divisor assumes, and would be undercounted.
     const mainstream: Array<[string, () => string]> = [
         ["prose", () => "The quarterly reconciliation report indicates the balance was adjusted. ".repeat(600)],
         ["typescript", () => "    const value = compute(input);\n    if (value > 0) { return { ok: true }; }\n".repeat(700)],

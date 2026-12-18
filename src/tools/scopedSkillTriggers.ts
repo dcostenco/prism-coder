@@ -51,18 +51,17 @@ export interface TriggerExtraction {
  * `(.*a){20}`. Refusing `)` followed by `+`, `*` or `{n,m}` kills the whole
  * family with one check that is trivial to read and cannot be argued with.
  *
- * This replaced a shape-matching heuristic that only caught the textbook
- * `(a+)+`. Measured against it, `((a+))+` slipped through nested parens and
- * `(a|aa)+` — the canonical example — slipped through because it contains no
- * inner quantifier at all; the latter took 447ms on 36 characters and grows
- * exponentially, so a trigger inside the 200-char cap could hang startup for
- * every member of a team it is shared with. JavaScript has no regex timeout:
- * once a match begins there is no way to interrupt it, which is why this must
- * be refused BEFORE compilation rather than bounded at runtime.
+ * A shape-matching heuristic that only catches the textbook `(a+)+` is not
+ * enough: `((a+))+` slips through nested parens, and `(a|aa)+` — the canonical
+ * example — slips through because it contains no inner quantifier at all, yet
+ * it grows exponentially, so a trigger inside the 200-char cap could hang
+ * startup for every member of a team it is shared with. JavaScript has no
+ * regex timeout: once a match begins there is no way to interrupt it, which is
+ * why this must be refused BEFORE compilation rather than bounded at runtime.
  *
- * Cost: a legitimate quantified group must be rewritten. Every trigger shape
- * seen in practice — word boundaries, proximity via `.{0,n}`, alternation
- * without repetition — is unaffected.
+ * Cost: a legitimate quantified group must be rewritten. Common trigger shapes
+ * — word boundaries, proximity via `.{0,n}`, alternation without repetition —
+ * are unaffected.
  */
 function isCatastrophic(pattern: string): boolean {
   return /\)\s*(?:[+*]|\{\d+(?:,\d*)?\})/.test(pattern);

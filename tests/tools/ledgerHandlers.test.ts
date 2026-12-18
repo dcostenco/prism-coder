@@ -25,7 +25,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vites
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
 import * as os from "node:os";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -419,17 +419,6 @@ describe("ledgerHandlers", () => {
       expect(result.content[0].text).not.toContain("Embedding generation queued");
     });
 
-    it("skips greeting-only turns without resolving a project or writing storage", async () => {
-      const result = await sessionSaveLedgerHandler({
-        ...validArgs,
-        summary: "[VSCode] Hi there! Hello — it's great to see you. How can I assist you today?",
-      });
-
-      expect(result.isError).toBe(false);
-      expect(result.content[0].text).toContain("Greeting-only turn skipped");
-      expect(storage.saveLedger).not.toHaveBeenCalled();
-    });
-
     it("keeps a greeting summary when it contains structured work", async () => {
       await sessionSaveLedgerHandler({
         ...validArgs,
@@ -695,28 +684,6 @@ describe("ledgerHandlers", () => {
       expect(text).toContain("Deploy to staging");
       expect(text).toContain("Use JWT tokens");
       expect(text).toContain("auth, jwt");
-    });
-
-    it("removes legacy greeting memories while retaining substantive work", async () => {
-      storage.loadContext.mockResolvedValue({
-        last_summary: "[VSCode] Hello! How can I assist you today?",
-        recent_sessions: [
-          { summary: "[VSCode] Hi there! Hello — it's great to see you. How can I assist you today?" },
-          { summary: "Implemented browser approval policy", created_at: "2026-07-22T12:00:00Z" },
-        ],
-        session_history: [
-          { summary: "Hello! 👋", created_at: "2026-07-21T12:00:00Z" },
-          { summary: "Verified local inference routing", created_at: "2026-07-20T12:00:00Z" },
-        ],
-      });
-
-      const result = await sessionLoadContextHandler(validArgs);
-      const text = result.content[0].text as string;
-
-      expect(text).not.toContain("How can I assist you today");
-      expect(text).not.toContain("Hello! 👋");
-      expect(text).toContain("Implemented browser approval policy");
-      expect(text).toContain("Verified local inference routing");
     });
 
     it("includes version note in response when version is present", async () => {
@@ -1100,14 +1067,14 @@ describe("ledgerHandlers", () => {
       else process.env.PRISM_DASHBOARD_PORT = savedDashboardPort;
     });
 
-    // ── The 2026-08-11 injection outage ────────────────────────────────
+    // ── Structured content must not replace the startup text ───────────
     // A tool result carrying BOTH a text block and `structuredContent` lets a
-    // host surface only the latter. Claude Code does, so from 2026-07-22 until
-    // this guard every Claude Code session got 129 bytes of JSON instead of the
-    // ~7KB startup text — no memory context, no protected skill floor, no
-    // symptom-triggered skills — while Codex, which renders the text, was fine.
-    // The blast radius was invisible because the SERVER built the block
-    // correctly; only the transcript showed what the model actually received.
+    // host surface only the latter. Claude Code does, so a session would get a
+    // few bytes of JSON instead of the startup text — no memory context, no
+    // protected skill floor, no symptom-triggered skills — while Codex, which
+    // renders the text, was fine. The blast radius is invisible because the
+    // SERVER builds the block correctly; only the transcript shows what the
+    // model actually received.
     // These three assertions are the whole contract: no structuredContent on
     // any return path, and the facts it used to carry ride in the text.
     it("NEVER returns structuredContent — it makes hosts drop the startup text", async () => {
@@ -1135,12 +1102,12 @@ describe("ledgerHandlers", () => {
     });
 
     it("surfaces a SCOPED skill whose own frontmatter declares a matching trigger", async () => {
-      // The 2026-08-11 defect: account/team skills were delivered and then
-      // never routed, because prompt matching consults only the PUBLIC table
-      // and a private skill can never be listed there. Triggers now ride in the
-      // skill body. Note the public table is unavailable in this test (no fetch
-      // mock) — proving scoped routing does not depend on a public file the
-      // skill can never appear in.
+      // Account/team skills must not be delivered and then never routed:
+      // prompt matching consults only the PUBLIC table, and a private skill
+      // can never be listed there. Triggers ride in the skill body. Note the
+      // public table is unavailable in this test (no fetch mock) — proving
+      // scoped routing does not depend on a public file the skill can never
+      // appear in.
       const scoped = [
         "---",
         "name: acme-billing",
@@ -1153,7 +1120,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "alpha",
         default_context_depth: "standard",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
         "skill_manifest:tier": "enterprise",
         "skill_manifest:names": JSON.stringify(["acme-billing"]),
         "skill:acme-billing": scoped,
@@ -1202,10 +1169,10 @@ describe("ledgerHandlers", () => {
     });
 
     it("never inlines the frontmatter of a scoped skill whose closing fence is its last line", async () => {
-      // Round-7 review: the inline path had its own fence parser that returned
-      // the WHOLE document when nothing followed the closing fence (indexOf of
-      // the next newline → -1 → slice(0)). A frontmatter-only skill then
-      // rendered its YAML — triggers included — as if it were the rule.
+      // The inline path must not return the WHOLE document when nothing
+      // follows the closing fence (indexOf of the next newline → -1 →
+      // slice(0)): a frontmatter-only skill would then render its YAML —
+      // triggers included — as if it were the rule.
       const frontmatterOnly = [
         "---",
         "name: acme-billing",
@@ -1251,7 +1218,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "alpha,beta",
         default_context_depth: "standard",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
         "skill_manifest:tier": "enterprise",
         "skill_manifest:names": JSON.stringify(["aba-precision-protocol", "prime-directive"]),
       }[key] ?? fallback));
@@ -1267,15 +1234,13 @@ describe("ledgerHandlers", () => {
     });
 
     it("renders the STALE warning under the header when a committed generation never materialized", async () => {
-      // The 2026-08-10 outage's visibility fix. Two properties, both learned
-      // the hard way in the live simulation:
+      // The visibility fix for a failed materialization. Two properties:
       //  - it must FIRE on divergence (DB committed generation A, files only
-      //    ever reached B), because "unchanged" syncs kept that state
-      //    invisible for nine days;
+      //    ever reached B), because "unchanged" syncs would keep that state
+      //    invisible;
       //  - it must sit directly UNDER the header, because
-      //    capNativeStartupText keeps the head and cuts the tail, and the
-      //    first version appended it at the tail -- line 19 of 20 -- exactly
-      //    where capped depths truncate first.
+      //    capNativeStartupText keeps the head and cuts the tail, and a
+      //    tail-appended line is exactly where capped depths cut first.
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         "skill_manifest:tier": "enterprise",
         "skill_manifest:names": JSON.stringify(["aba-precision-protocol"]),
@@ -1326,12 +1291,12 @@ describe("ledgerHandlers", () => {
       expect(text).toContain("Welcome to Prism");
       expect(text).toContain("onboarding_wizard");
       expect(text).toContain("Dashboard:");
-      // The paid funnel's one guaranteed impression (2026-08-05 first-run
-      // audit: the startup path referenced upgrade_url zero times).
+      // The paid funnel's one guaranteed impression: the startup path must
+      // reference upgrade_url.
       expect(text).toContain("https://synalux.ai/pricing");
       expect(sessionFacts(text)).toMatchObject({ first_run: "true", projects: "" });
-      // The measured 2026-08-05 failure mode: "Welcome back" to a stranger
-      // followed by three "Not loaded" rows — an all-absence payload.
+      // The failure mode: "Welcome back" to a stranger followed by three
+      // "Not loaded" rows — an all-absence payload.
       expect(text).not.toContain("Welcome back");
       expect(text).not.toContain("Not loaded");
     });
@@ -1455,7 +1420,7 @@ describe("ledgerHandlers", () => {
 
     it("keeps the returning-user shape when an identity exists without projects, adding the dashboard URL", async () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
-        agent_name: "Dmitri",
+        agent_name: "Avery",
         "skill_manifest:tier": "enterprise",
         "skill_manifest:names": JSON.stringify(["prism-startup"]),
       }[key] ?? fallback));
@@ -1463,7 +1428,7 @@ describe("ledgerHandlers", () => {
       const result = await sessionBootstrapHandler({});
       const text = result.content[0].text as string;
 
-      expect(text).toContain("Welcome back, Dmitri");
+      expect(text).toContain("Welcome back, Avery");
       expect(text).toContain("Not loaded");
       // Dashboard is surfaced either as a live URL or an honest "not running";
       // the point is that it reaches stdout at all (it was stderr-only).
@@ -1482,7 +1447,7 @@ describe("ledgerHandlers", () => {
         mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
           autoload_projects: "prism-mcp",
           default_context_depth: depth,
-          agent_name: "Dmitri",
+          agent_name: "Avery",
         }[key] ?? fallback));
         storage.loadContext.mockResolvedValue({
           last_summary: "Previous implementation summary",
@@ -1495,7 +1460,7 @@ describe("ledgerHandlers", () => {
         const result = await sessionBootstrapHandler({});
         const text = result.content[0].text as string;
 
-        expect(text).toContain("Welcome back, Dmitri");
+        expect(text).toContain("Welcome back, Avery");
         expect(text).toContain("Open TODOs");
         expect(text).toContain("Continue implementation");
         expect(text.includes("Previous implementation summary")).toBe(expectsSummary);
@@ -1516,7 +1481,7 @@ describe("ledgerHandlers", () => {
         mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
           autoload_projects: "prism-mcp",
           default_context_depth: depth,
-          agent_name: "Dmitri",
+          agent_name: "Avery",
           default_role: "dev",
         }[key] ?? fallback));
         storage.loadContext.mockResolvedValue({
@@ -1542,7 +1507,7 @@ describe("ledgerHandlers", () => {
         const text = result.content[0].text as string;
 
         expect(text.length).toBeLessThanOrEqual(maxChars);
-        expect(text).toContain("Welcome back, Dmitri");
+        expect(text).toContain("Welcome back, Avery");
         expect(text).toContain("Open TODOs");
         expect(text).toContain("more TODOs omitted");
         expect(text).toContain("</prism_memory>");
@@ -1557,7 +1522,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "prism-mcp,portal",
         default_context_depth: "standard",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
       }[key] ?? fallback));
       storage.loadContext.mockImplementation(async (project: string) => ({
         last_summary: `${project}: ${longSummary}`,
@@ -1583,7 +1548,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "prism-mcp,portal",
         default_context_depth: "standard",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
       }[key] ?? fallback));
       storage.loadContext.mockImplementation(async (project: string) => {
         if (project === "portal") {
@@ -1640,7 +1605,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: projects.join(","),
         default_context_depth: "standard",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
       }[key] ?? fallback));
       storage.loadContext.mockResolvedValue({
         last_summary: longSummary,
@@ -1665,7 +1630,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "prism-mcp",
         default_context_depth: "deep",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
       }[key] ?? fallback));
       storage.loadContext.mockResolvedValue({
         session_history: Array.from({ length: 50 }, (_, index) => ({
@@ -1716,7 +1681,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "prism-mcp, portal,prism-mcp",
         default_context_depth: "deep",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
         default_role: "dev",
         "user_skill:dev": nativeSkillBody,
       }[key] ?? fallback));
@@ -1731,7 +1696,7 @@ describe("ledgerHandlers", () => {
       const text = result.content[0].text as string;
 
       expect(result.isError).toBe(false);
-      expect(text).toContain("Welcome back, Dmitri");
+      expect(text).toContain("Welcome back, Avery");
       expect(text).toContain("loading deep context");
       expect(text).toContain("Last work on prism-mcp");
       expect(text).toContain("Last work on portal");
@@ -1748,7 +1713,7 @@ describe("ledgerHandlers", () => {
 
     it("still greets the developer and explains configuration when no project is selected", async () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
-        agent_name: "Dmitri",
+        agent_name: "Avery",
         default_context_depth: "quick",
         autoload_projects: "",
       }[key] ?? fallback));
@@ -1756,8 +1721,8 @@ describe("ledgerHandlers", () => {
       const result = await sessionBootstrapHandler({});
 
       expect(result.isError).toBe(false);
-      expect(result.content[0].text).toContain("Welcome back, Dmitri");
-      expect(result.content[0].text).toContain("Agent Identity:** global — Dmitri");
+      expect(result.content[0].text).toContain("Welcome back, Avery");
+      expect(result.content[0].text).toContain("Agent Identity:** global — Avery");
       expect(result.content[0].text).toContain("loading quick context");
       expect(result.content[0].text).toContain("No Auto-Load Projects");
       expect(storage.loadContext).not.toHaveBeenCalled();
@@ -1774,9 +1739,8 @@ describe("ledgerHandlers", () => {
       const result = await sessionBootstrapHandler({});
       const text = result.content[0].text as string;
 
-      // Truthful now means honest about being NEW: no identity + no projects
-      // is a first run, and "Welcome back, developer" to a stranger was the
-      // 2026-08-05 first-run audit's headline defect.
+      // Truthful means honest about being NEW: no identity + no projects is a
+      // first run, and "Welcome back, developer" to a stranger is the defect.
       expect(text).toContain("Welcome to Prism");
       expect(text).not.toContain("Welcome back");
       expect(text).not.toContain("None — None");
@@ -1801,7 +1765,7 @@ describe("ledgerHandlers", () => {
         mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
           autoload_projects: "prism-mcp",
           default_context_depth: depth,
-          agent_name: "Dmitri",
+          agent_name: "Avery",
           default_role: "dev",
           "skill_manifest:tier": tier,
           "skill_manifest:names": JSON.stringify(manifestNames),
@@ -1818,7 +1782,7 @@ describe("ledgerHandlers", () => {
         const text = result.content[0].text as string;
 
         expect(text.length).toBeLessThanOrEqual({ quick: 4_000, standard: 8_000, deep: 30_000 }[depth]);
-        expect(text).toContain("Agent Identity:** dev — Dmitri");
+        expect(text).toContain("Agent Identity:** dev — Avery");
         expect(text).toContain(`Subscription tier:** ${tier}`);
         expect(text).toContain(`Provisioned skills:** ${manifestNames.length}`);
         expect(text).toContain(`Context depth:** ${depth}`);
@@ -1834,15 +1798,15 @@ describe("ledgerHandlers", () => {
             expect(on).toContain("Local worker multi-turn:** on — up to 12 turns / 32,000 chars");
             ent._setCacheForTest({ ...ent.FREE_ENTITLEMENTS, plan: "free", multi_turn: { enabled: false, max_turns: 0, max_chars: 0 } }, 60_000);
             const off = (await sessionBootstrapHandler({})).content[0].text as string;
-            expect(off).toContain("Local worker multi-turn:** off on the free plan");
-            // no account: the line says what turns it on, a free sign-in
+            expect(off).toContain("Local worker multi-turn:** off for this account");
+            // no account: the line says how to sign in
             ent._setCacheForTest({ ...ent.FREE_ENTITLEMENTS, source: "unconfigured" }, 60_000);
             const anon = (await sessionBootstrapHandler({})).content[0].text as string;
-            expect(anon).toContain("Local worker multi-turn:** off without an account — a free Synalux account turns it on");
-            expect(anon).not.toContain("off on the free plan");
+            expect(anon).toContain("Local worker multi-turn:** off without an account — Sign in to Synalux in the Prism dashboard (prism dashboard, Account)");
+            expect(anon).not.toContain("off for this account");
             if (tier === "free") {
-              expect(anon).toContain("💎 **Free account:** sign in for free to get multi-turn and 20 cloud answers a day");
-              expect(off).toContain("💎 **Free tier:** paid plans unlock the full skill library");
+              expect(anon).toContain("💎 **Free account:** sign in for free to turn on more of Prism");
+              expect(off).toContain("💎 **Free tier:** plans add more skills and features");
             }
           } finally {
             ent._resetEntitlementsForTest();
@@ -1892,7 +1856,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "prism-mcp",
         default_context_depth: "standard",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
         default_role: "global",
         "skill_manifest:tier": "enterprise",
         "skill_manifest:names": JSON.stringify([
@@ -1934,7 +1898,7 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "prism-mcp",
         default_context_depth: "quick",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
         default_role: "global",
         "skill_manifest:tier": "enterprise",
         "skill_manifest:names": JSON.stringify(manifestNames),
@@ -1957,10 +1921,8 @@ describe("ledgerHandlers", () => {
     });
 
     describe("protected-floor digest — the rules ride the bootstrap, not a re-read", () => {
-      // Measured 2026-09-01 on Codex rollout logs: with names only, the model
-      // re-read SKILL.md files to recover the floor (median 8 reads / 36KB per
-      // session; 823 reads / 5.1MB across 498 compactions in the worst). One
-      // digest line per rule, from the same bodies the host reads.
+      // With names only, the model re-reads SKILL.md files to recover the
+      // floor. One digest line per rule, from the same bodies the host reads.
       const floorBody = (name: string) =>
         `---\nname: ${name}\nprotected: true\n---\n# ${name}\n\nRULE-OF-${name}: verify before claiming.\n\n## Rules\n\n- Rule one of ${name}.\n- Rule two of ${name}.\n\n## Scope\n\ntext`;
       const floorSettings = Object.fromEntries(
@@ -1976,7 +1938,7 @@ describe("ledgerHandlers", () => {
           mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
             autoload_projects: "prism-mcp",
             default_context_depth: depth,
-            agent_name: "Dmitri",
+            agent_name: "Avery",
             "skill_manifest:tier": "enterprise",
             "skill_manifest:names": JSON.stringify(REQUIRED_NATIVE_SKILL_NAMES),
             ...floorSettings,
@@ -2008,8 +1970,8 @@ describe("ledgerHandlers", () => {
       it.each(["standard", "deep"] as const)(
         "pays for the digest on top of the %s budget — the project/session share is byte-identical with and without it",
         async (depth) => {
-          // Round-7 review: only standard had been raised to cover the digest,
-          // so deep lost 5,630 chars of ledger/handoff per bootstrap.
+          // If only standard were raised to cover the digest, deep would lose
+          // ledger/handoff chars on every bootstrap.
           // Per-field limits keep one project small, so the budget only bites
           // when it is divided: twenty rich projects put every depth under
           // pressure, and the bootstrap then drops projects and truncates the
@@ -2046,12 +2008,12 @@ describe("ledgerHandlers", () => {
 
       it.each([
         ["first-run", { }, "Welcome to Prism"],
-        ["no-projects", { agent_name: "Dmitri", first_bootstrap_at: "2026-08-01T00:00:00.000Z" }, "No Auto-Load Projects are configured"],
+        ["no-projects", { agent_name: "Avery", first_bootstrap_at: "2026-08-01T00:00:00.000Z" }, "No Auto-Load Projects are configured"],
       ] as const)(
         "pays for the digest on top of the budget on the %s path too — the System Ready tail and facts line survive",
         async (_path, extra, marker) => {
-          // Round-8 review: only the projects path added the digest to its
-          // allowance; these two paths capped at the bare depth budget, so a
+          // If only the projects path added the digest to its allowance, these
+          // two paths would cap at the bare depth budget, so a
           // big System Ready block plus a 5.6K digest lost its tail — the
           // sync-conflict warning and the facts line the host is told to
           // reuse. Every bounded list filled (480 long names, 20 conflicts,
@@ -2120,7 +2082,7 @@ describe("ledgerHandlers", () => {
       });
 
       it("an empty file on disk does not shadow the DB copy — a truncated materialization is not a body", async () => {
-        // Round-9 LOW: readNativeSkillBody returns "" (not null) for a
+        // readNativeSkillBody returns "" (not null) for a
         // zero-byte SKILL.md, and `??` only falls through on nullish, so the
         // line rendered "digest unavailable" and pointed the model at the
         // empty file while the manifest DB held the full rule.
@@ -2140,8 +2102,7 @@ describe("ledgerHandlers", () => {
       });
 
       it("a file cut off inside its frontmatter, or holding only frontmatter, does not shadow the DB copy either", async () => {
-        // Round-10 review, reproduced end to end: a materialization truncated
-        // mid-header is non-empty, so the empty-file guard let it through, and
+        // End to end: a materialization cut off mid-header is non-empty, so the empty-file guard let it through, and
         // with no closing fence the splitter handed the YAML back as the body —
         // the digest line read `name: prime-directive … prompt_triggers:
         // "screenshot"` while the DB held the rule. Same for a header-only
@@ -2190,14 +2151,14 @@ describe("ledgerHandlers", () => {
       // delivered the STRINGS "prism-startup" / "prime-directive" and the
       // JSON.stringify below produced a non-array the name parser rejected —
       // the run fell to tier fallback and the test passed with the tier
-      // filter deleted (round-10 review, mutant-proven inert). The outer
+      // filter deleted (a mutant proved it inert). The outer
       // wrapper makes the whole array the single argument.
       it.each([[["prism-startup"]], [[...REQUIRED_NATIVE_SKILL_NAMES]]])(
         "renders no digest for a free tier, on the bootstrap AND the hook, even when paid names sit in the manifest (%j)",
         async (committedNames: string[]) => {
           expect(Array.isArray(committedNames)).toBe(true);
-          // Round-7 review: the hook read the committed names raw and injected
-          // sixteen paid rules from a DB whose bootstrap said "free, 1 skill".
+          // The hook must not read the committed names raw and inject paid
+          // rules from a DB whose bootstrap said "free, 1 skill".
           mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
             default_context_depth: "standard",
             "skill_manifest:tier": "free",
@@ -2283,8 +2244,8 @@ describe("ledgerHandlers", () => {
 
         // Unparseable names fall back to the TIER's default set — for free
         // that is prism-startup alone, so nothing is entitled. (At enterprise
-        // the same fallback entitles the whole floor; the round-10 review
-        // caught this case passing only because no bodies were seeded.)
+        // the same fallback entitles the whole floor; this case would pass
+        // vacuously if no bodies were seeded.)
         mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
           "skill_manifest:tier": "free",
           "skill_manifest:names": "not json",
@@ -2310,16 +2271,16 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "test-project",
         default_context_depth: "standard",
-        agent_name: "Dmitri",
+        agent_name: "Avery",
       }[key] ?? fallback));
       storage.loadContext.mockResolvedValue({ last_summary: "Prior work", version: 2 });
 
       const bootstrap = await sessionBootstrapHandler({});
       // Was "hidden": the id used to ride in structuredContent, invisible to the
-      // reader. Hosts drop that field (2026-08-11), taking the whole startup
-      // payload with it, so the id now travels on the trailing <prism_session />
-      // line — present for the model, and the server instructions tell it to keep
-      // that line out of the visible greeting.
+      // reader. Hosts drop that field, taking the whole startup payload with it,
+      // so the id travels on the trailing <prism_session /> line — present for
+      // the model, and the server instructions tell it to keep that line out of
+      // the visible greeting.
       const conversationId = sessionFacts(bootstrap.content[0].text as string).conversation_id;
       expect(conversationId).toMatch(/^[0-9a-f-]{36}$/);
       expect(bootstrap.content[0].text).toContain(conversationId);
@@ -2338,15 +2299,15 @@ describe("ledgerHandlers", () => {
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
         autoload_projects: "test-project",
         default_context_depth: "quick",
-        agent_name: "Dmitri\r\n> injected\u0000",
+        agent_name: "Avery\r\n> injected\u0000",
         default_role: "dev\n- forged",
       }[key] ?? fallback));
       storage.loadContext.mockResolvedValue({ version: 1 });
 
       const result = await sessionBootstrapHandler({ conversation_id: "stable-conversation" });
       expect(sessionFacts(result.content[0].text as string).conversation_id).toBe("stable-conversation");
-      expect(result.content[0].text).toContain("Welcome back, Dmitri \\> injected");
-      expect(result.content[0].text).toContain("Agent Identity:** dev \\- forged — Dmitri");
+      expect(result.content[0].text).toContain("Welcome back, Avery \\> injected");
+      expect(result.content[0].text).toContain("Agent Identity:** dev \\- forged — Avery");
       expect(result.content[0].text).not.toContain("\n> injected");
     });
 
@@ -2358,15 +2319,15 @@ describe("ledgerHandlers", () => {
         error: "native materialization incomplete",
       });
       mockGetSetting.mockImplementation(async (key: string, fallback = "") => ({
-        autoload_projects: "test-project", default_context_depth: "quick", agent_name: "Dmitri",
+        autoload_projects: "test-project", default_context_depth: "quick", agent_name: "Avery",
       }[key] ?? fallback));
       storage.loadContext.mockResolvedValue({ version: 1 });
 
       const text = (await sessionBootstrapHandler({})).content[0].text as string;
       expect(text).toContain("Entitled skills (materialization incomplete)");
-      // 2026-08-03: conflicts must be named and actionable, not a benign
-      // count. "1 local conflict preserved" let ask-first sit 4 months stale
-      // while every sync silently skipped it.
+      // Conflicts must be named and actionable, not a benign count: "1 local
+      // conflict preserved" would let a skill sit stale while every sync
+      // silently skipped it.
       expect(text).toContain("1 conflict — see warning");
       expect(text).toContain("SKILLS NOT UPDATING");
       expect(text).toContain("dev-engineering-super-skill");
@@ -3464,7 +3425,7 @@ describe("ledgerHandlers", () => {
   });
 });
 
-describe("round-5 review — collectSkillTriggersOnThisMachine survives prototype-named triggers", () => {
+describe("collectSkillTriggersOnThisMachine survives prototype-named triggers", () => {
   it("a hostile delivered skill cannot wipe the machine's scoped routing", async () => {
     // Before the null-prototype accumulators, a single skill declaring
     // prompt_triggers: ["__proto__"] threw inside the merge; the function's

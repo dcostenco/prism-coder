@@ -1,4 +1,5 @@
 import { laneCallContext } from "../session/laneStatus.js";
+import { awaitDecisions } from "../utils/thinPolicy.js";
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
 import * as os from "node:os";
@@ -168,22 +169,18 @@ const MAX_SYMPTOM_SKILLS = 5;
  * Hard ceiling on the inlined skill body, and the share of the display budget
  * it may take. Naming a skill is not delivering it: skill bodies reach agents
  * ONLY as files under resolveNativeSkillsDirs, and hosts outside that list
- * (Gemini) have no path to the content at all — no MCP tool serves it. Three
- * instruction rewrites failed for that reason before it was found. Inlining
+ * have no path to the content at all — no MCP tool serves it. Inlining
  * removes the indirection entirely: the rule is simply in context.
  */
 /**
  * Ceiling on an inlined rule — deliberately ABOVE every depth's budget share so
  * the SHARE governs, not this constant.
  *
- * It was 1_800, which made it the binding constraint at every depth that has
- * room: standard allots 8_000*0.4 = 3_200 and deep allots 30_000*0.4 = 12_000,
- * so deep discarded 10_200 chars of already-budgeted space. Every super-skill
- * is 8-15 KB, so a symptom-routed super-skill always arrived at 12-23% of its
- * text while the same display instructed the agent to "follow them before
- * proposing any change" — compliance demanded against a rule mostly absent.
- * At 12_000 a full dev-engineering-super-skill (8_863) now fits whole at deep
- * depth; quick is unchanged because its share (1_600) is still the smaller.
+ * A low ceiling would be the binding constraint at every depth that has room
+ * and discard already-budgeted space, so a symptom-routed super-skill would
+ * arrive as a fragment while the same display instructs the agent to "follow
+ * them before proposing any change" — compliance demanded against a rule
+ * mostly absent. `quick` is unaffected because its share is still the smaller.
  */
 const SYMPTOM_SKILL_INLINE_MAX = 12_000;
 const SYMPTOM_SKILL_BUDGET_SHARE = 0.4;
@@ -191,12 +188,12 @@ const SYMPTOM_SKILL_BUDGET_SHARE = 0.4;
 const SYMPTOM_SKILL_INLINE_MIN = 400;
 /**
  * Upper bound on the suffix chrome beyond the body for ONE inlined skill:
- * names line + imperative (~230), truncation notice (~200 + the name twice),
- * offload pointer (~30 + path, ≤ ~180 under $HOME). Round-2 review measured
- * the old flat 600 undercounting by 2-3x for long names — this is a FUNCTION
- * of the name so the reserve is honest for every name the table allows
- * (≤128 chars), and a property test pins estimate ≥ measured chrome. The
- * final cap guarantee in capNativeStartupText remains the hard backstop.
+ * names line + imperative, truncation notice (which names the skill twice),
+ * and the offload pointer (which includes a path under $HOME). This is a
+ * FUNCTION of the name so the reserve is honest for every name the table
+ * allows (≤128 chars) instead of a flat constant that long names would
+ * overrun, and a property test pins estimate ≥ actual chrome. The final cap
+ * guarantee in capNativeStartupText remains the hard backstop.
  */
 export function symptomChromeUpperBound(name: string): number {
   return 480 + 2 * name.length + 220; // imperative+notice + 2×name + path slack
@@ -204,11 +201,10 @@ export function symptomChromeUpperBound(name: string): number {
 
 /**
  * Render one symptom-routed skill body for the startup display. EXPORTED and
- * pure so tests execute the REAL rendering: the first test suite asserted the
- * notice strings existed in source text, which a dead-code wrap around the
- * call site would have satisfied while shipping nothing (adversarial review,
- * confirmed). A test that calls this function fails the moment the strings —
- * or the branch — stop being live.
+ * pure so tests execute the REAL rendering: a test that only asserted the
+ * notice strings existed in source text would pass even if a dead-code wrap
+ * around the call site shipped nothing. A test that calls this function fails
+ * the moment the strings — or the branch — stop being live.
  *
  * When the body exceeds `cap`, the excerpt says how much is missing, names
  * the skill so ANY host can load it by name (hosts without hooks — Codex —
@@ -241,11 +237,11 @@ export function formatSymptomSkillInline(
  *
  * Single source of truth: capNativeStartupText caps against this, and the
  * inlined rule is sized from it. Sizing the rule from the LEVEL constant
- * instead let the suffix exceed the whole allowance — bootstrap divides the
- * budget across rendered projects, so a per-project slice of 512 against an
- * 1,800-char exempt suffix produced a 1,919-char display (275% over) with the
- * session context entirely gone. The suffix is truncation-exempt by design;
- * that only works if it is sized against the real budget.
+ * instead could let the suffix exceed the whole allowance — bootstrap divides
+ * the budget across rendered projects, so a small per-project slice against a
+ * large exempt suffix would leave the session context entirely gone. The
+ * suffix is truncation-exempt by design; that only works if it is sized
+ * against the real budget.
  */
 function effectiveNativeBudget(level: NativeContextDepth, requestedMaxChars?: number): number {
   const configuredLimit = NATIVE_STARTUP_MAX_CHARS[level];
@@ -262,9 +258,8 @@ function effectiveNativeBudget(level: NativeContextDepth, requestedMaxChars?: nu
  *
  * `name`/`description`/`metadata` are routing and authoring metadata — the
  * agent already has the name from the line above, and the rest is provenance.
- * Measured at ~161 chars on data-before-code, which is what pushed the
- * Anti-Patterns list past the cap and truncated it mid-word. Every character
- * here is taken from the rule it is supposed to deliver.
+ * Every character kept here is taken from the rule it is supposed to deliver,
+ * and a rule cut at the cap can be truncated mid-word.
  *
  * Returns "" for absent input so the caller's single truthiness check covers
  * both "no body" and "frontmatter only".
@@ -303,10 +298,9 @@ const NATIVE_STARTUP_MAX_CHARS: Record<NativeContextDepth, number> = {
  * Protected-floor digest allowance per depth (chars), paid on top of the
  * context budget above. The bootstrap names the floor; the digest carries
  * one line of each rule so the model knows what is in force without
- * re-reading SKILL.md — measured 2026-09-01 on Codex rollout logs: median 8
- * re-reads / 36KB per session, 823 / 5.1MB in the worst. quick stays
- * names-only: sixteen useful lines are ~5.6K, more than the whole quick
- * budget, and a partial digest would make the omitted rules look absent.
+ * re-reading SKILL.md. quick stays names-only: the digest is larger than the
+ * whole quick budget, and a partial digest would make the omitted rules look
+ * absent.
  */
 const NATIVE_FLOOR_DIGEST_MAX_CHARS: Record<NativeContextDepth, number> = {
   quick: 0,
@@ -409,7 +403,7 @@ async function resolveNativeSkillManifestSnapshot(
   // files never landed. A DIVERGENCE here is that exact state, and it persists
   // across sessions -- a later sync reports "unchanged" because nothing needed
   // writing, while the roots agents actually read stay frozen. Unreported, it
-  // ran for nine days on 2026-08-10.
+  // can run indefinitely.
   // An EMPTY marker is "never recorded", not "never delivered": every install
   // that predates the marker has a committed generation and no marker at all,
   // and an offline user's failed fetch must not scream STALE at them on
@@ -525,7 +519,7 @@ async function buildProtectedFloorDigest(
 
 /**
  * Protected floor ∩ entitled manifest, in floor order — the set the digest
- * covers. prism-startup (free-tier chrome whose whole body is "call
+ * covers. prism-startup (startup chrome whose whole body is "call
  * session_bootstrap") never gets a digest line because it is not on
  * REQUIRED_PROTECTED_SKILL_NAMES at all — tests/skill-routing.test.ts pins
  * the free and protected lists disjoint. An earlier `!free.has(name)` filter
@@ -545,10 +539,10 @@ async function entitledProtectedFloorNames(provisionedNames: string[]): Promise<
  *
  * Same entitlement and depth decisions as the bootstrap, through the same
  * code: the manifest snapshot re-filters the committed names by the stored
- * tier (a free-tier DB can hold paid names — the resolver never trusts the
+ * tier (a DB can hold names beyond its tier — the resolver never trusts the
  * list alone), and quick depth is names-only here too. Round-7 review found
  * this path reading the raw names: bootstrap said "free, 1 skill" while the
- * hook injected sixteen paid rules from the same database.
+ * hook injected sixteen rules from the same database.
  */
 export async function renderProtectedFloorDigestForHook(): Promise<{ names: string[]; text: string }> {
   // No sync on this path — "unchanged" is what the committed state is.
@@ -606,12 +600,11 @@ async function buildNativeSystemReadyBlock(
     ? ` · ${snapshot.conflicts.length} conflict${snapshot.conflicts.length === 1 ? "" : "s"} — see warning`
     : "";
   // Name the CONDITION, then hand over the procedure that reveals the cause.
-  // This used to read "local copy has no Prism ownership marker", which is one
-  // of several causes and not the common one. On 2026-09-14 dead-link-prevention
-  // tripped it with a marker that was present and digest-exact; the real cause
-  // was one extra untracked file. The sentence sent the operator to quarantine
-  // the directory and rerun `prism connect` (which rewrites host MCP config and
-  // wants every host closed) when the fix was deleting a regenerable cache dir.
+  // A message that asserts one specific cause (e.g. a missing ownership
+  // marker) is wrong whenever the real cause is another, and sends the
+  // operator to a heavyweight repair (quarantine the directory and rerun
+  // `prism connect`, which rewrites host MCP config and wants every host
+  // closed) when the fix may be deleting a regenerable cache dir.
   // A wrong cause is worse than no cause: it buys a confident wrong repair.
   //
   // Deliberately a PROCEDURE, not an enumeration of causes. Listing all of them
@@ -619,8 +612,7 @@ async function buildNativeSystemReadyBlock(
   // the file-list-vs-marker diff names the offender outright. Length is not
   // cosmetic here: this block renders in the HEAD, which capNativeStartupText
   // keeps while cutting the tail, so every extra character evicts session
-  // context. An enumerated draft measured 858 chars — 21% of the whole 4,000
-  // quick budget, against 9% for the wrong-but-short original.
+  // context.
   const conflictWarning = snapshot.conflicts.length > 0
     ? `\n> - ⚠️ **SKILLS NOT UPDATING (on-disk copy differs from the managed one):** ` +
       `${formatBoundedSkillNames([...snapshot.conflicts].sort(), "blocked")}. ` +
@@ -633,13 +625,12 @@ async function buildNativeSystemReadyBlock(
     : "";
   // Durable, not per-run: a later sync reports "unchanged" while the roots stay
   // frozen from an earlier failed materialization. This line is the difference
-  // between that outage being visible on the next startup and it running for
-  // nine days.
+  // between that outage being visible on the next startup and it running
+  // unnoticed.
   //
   // Rendered directly UNDER the header, never appended at the tail:
   // capNativeStartupText keeps the head and cuts the tail, so a tail-placed
-  // warning is the first thing truncated at capped depths -- observed live in
-  // the divergence simulation (STALE was line 19 of 20). The most important
+  // warning is the first thing truncated at capped depths. The most important
   // line goes where truncation cannot reach it.
   const undeliveredWarning = snapshot.undeliveredGeneration
     ? `\n> - ⚠️ **Skill files are STALE:** the entitlement DB is at generation ` +
@@ -688,10 +679,10 @@ async function buildNativeSystemReadyBlock(
 }
 
 /**
- * The paid funnel's one startup line. Before 2026-08-05 the upgrade_url was
- * surfaced only AFTER a user hit an entitlement gate (sessionDriftHandler,
- * queryMemoryNaturalHandler); the startup path — the only guaranteed
- * impression — referenced it zero times.
+ * The upgrade funnel's one startup line. The upgrade_url must not be surfaced
+ * only AFTER a user hits an entitlement gate (sessionDriftHandler,
+ * queryMemoryNaturalHandler); the startup path is the only guaranteed
+ * impression.
  */
 /**
  * One startup line so the host knows, before its first delegation, whether
@@ -708,20 +699,18 @@ function localWorkerLine(): string {
       `${p.max_chars.toLocaleString("en-US")} chars per prism_infer call; pass accepted prior turns as \`messages\``;
   }
   return ent.source === "unconfigured"
-    ? `\n> - 🧵 **Local worker multi-turn:** off without an account — a free Synalux account turns it on ` +
-      `(run \`prism dashboard\`, sign in under Account)`
-    : `\n> - 🧵 **Local worker multi-turn:** off on the ${ent.plan} plan — a prism_infer follow-up is answered without context`;
+    ? `\n> - 🧵 **Local worker multi-turn:** off without an account — Sign in to Synalux in the Prism dashboard (prism dashboard, Account)`
+    : `\n> - 🧵 **Local worker multi-turn:** off for this account — a prism_infer follow-up is answered without context`;
 }
 
 function freeTierUpgradeLine(tier: string): string {
   if (tier !== "free") return "";
   // No account yet: the next step is a free sign-in, not a purchase.
   if (peekEntitlements()?.source === "unconfigured") {
-    return `\n> - 💎 **Free account:** sign in for free to get multi-turn and 20 cloud answers a day ` +
+    return `\n> - 💎 **Free account:** sign in for free to turn on more of Prism ` +
       `(run \`prism dashboard\`, sign in under Account)`;
   }
-  return `\n> - 💎 **Free tier:** paid plans unlock the full skill library, ` +
-    `super-skills, and agent routing → ${FREE_ENTITLEMENTS.upgrade_url}`;
+  return `\n> - 💎 **Free tier:** plans add more skills and features → ${FREE_ENTITLEMENTS.upgrade_url}`;
 }
 
 /**
@@ -860,6 +849,8 @@ import { computeEffectiveImportance, recordMemoryAccess } from "../utils/cogniti
 import { formatInferenceMetrics, resetInferenceMetrics, getInferenceSnapshot } from "../utils/inferenceMetrics.js";
 import { filterPrismMemoryContext, isGreetingOnlyMemoryEntry } from "../utils/memoryQuality.js";
 import { getDriftGeneration as getSessionGeneration, requireContextLoadedForProjectAt } from "../session/sessionContext.js";
+import { loadRoutingPolicies } from "../utils/routingPolicy.js";
+import { loadDecisions } from "../utils/inferencePolicy.js";
 export async function sessionSaveLedgerHandler(args: unknown) {
   if (!isSessionSaveLedgerArgs(args)) {
     throw new Error("Invalid arguments for session_save_ledger");
@@ -2034,7 +2025,7 @@ export async function sessionLoadContextHandler(
     // ─── Symptom-triggered skills (on-device prompt routing) ───
     // Native hosts already hold every entitled skill as a FILE on disk, so
     // routing cannot gate delivery here — it surfaces WHICH ones the first
-    // message implicates, on the turn an incident report actually arrives.
+    // message implicates, on the turn a symptom report actually arrives.
     //
     // Entitlement comes from manifestSnapshot (already loaded, tier-gated), so
     // this costs no portal call; the keyword table is matched on-device and
@@ -2042,12 +2033,11 @@ export async function sessionLoadContextHandler(
     // required — the public table lists names for every tier.
     //
     // Carried as a SUFFIX, not appended to nativeContext. capNativeStartupText
-    // truncates from the END, so appending made this the first casualty on a
-    // tight budget — silently, and bootstrap divides the budget across
-    // projects. That is the 2026-08-01 failure mode exactly: the diagnostic
-    // skill absent precisely when context is scarce. The cap reserves space
-    // for the suffix, mirroring how the protected floor is exempt from the
-    // skill budget.
+    // truncates from the END, so appending would make this the first casualty
+    // on a tight budget — silently, and bootstrap divides the budget across
+    // projects. That would leave the diagnostic skill absent precisely when
+    // context is scarce. The cap reserves space for the suffix, mirroring how
+    // the protected floor is exempt from the skill budget.
     if (typeof prompt === "string" && prompt.trim()) {
       try {
         const { resolvePromptRouting } = await import("./skillRouting.js");
@@ -2232,7 +2222,7 @@ export async function sessionLoadContextHandler(
 
   // Offline activation remains the last-good routing result intersected with
   // the last complete tier manifest above. Never elevate by scanning every
-  // local skill:* row: those rows may belong to an earlier paid tier.
+  // local skill:* row: those rows may belong to an earlier tier.
   if (skillResolution.isOffline) {
     for (const entry of protectedFallbackEntries) {
       if (!entitledSkillNames.has(entry.name) || skillEntries.some((skill) => skill.name === entry.name)) continue;
@@ -2245,20 +2235,20 @@ export async function sessionLoadContextHandler(
     }
   }
 
-  // ─── Skill delivery budget (local-first plan v2 Phase 1) ────
-  // Paid-tier resolution returns 30+ skills (~114KB measured). Unbudgeted
+  // ─── Skill delivery budget ────
+  // A resolution can return dozens of skills. Unbudgeted
   // inlining exceeds host tool-result caps and the whole response gets
   // file-diverted — the agent receives NOTHING. Budgeted assembly: protected
   // always full, prompt-matched next, tail by priority, overflow by name.
   // 60% of the response budget: skills must not saturate the whole allowance
-  // or T5 truncation zeroes out briefing/history — the memory this tool
+  // or truncation zeroes out briefing/history — the memory this tool
   // exists to deliver. The protected floor may still exceed this tranche
   // (always inlined); the reserved 40% keeps history alive whenever the
   // caller's budget covers the floor at all.
   // Armed by DEFAULT, not only when the caller passes max_tokens — see
-  // resolveSkillBudgetChars for why an unbudgeted default cost the agent its
-  // entire response on 2026-08-01. `level` scales the tranche so `quick`
-  // actually means quick.
+  // resolveSkillBudgetChars for why an unbudgeted default can cost the agent
+  // its entire response. `level` scales the tranche so `quick` actually means
+  // quick.
   const { assembleSkillBlock, resolveSkillBudgetChars } = await import("../utils/skillBudget.js");
   const skillBudgetChars = resolveSkillBudgetChars(maxTokens, level);
   const budgeted = assembleSkillBlock(skillEntries, skillBudgetChars);
@@ -2444,11 +2434,11 @@ export async function seedAndRecallDemoMemory(conversationId: string): Promise<s
     const storage = await getStorage();
     // Idempotence before insert: the first_bootstrap_at marker is
     // check-then-set, so two hosts bootstrapping a fresh machine at once BOTH
-    // take the first-run branch (observed setups run several agents
-    // concurrently). Seeding only when no demo row exists narrows that race
-    // from "every concurrent first run inserts" to a near-simultaneous
-    // read-read window, and the loser still renders the winner's row — the
-    // user sees one demo either way.
+    // take the first-run branch (several agents can start concurrently).
+    // Seeding only when no demo row exists narrows that race from "every
+    // concurrent first run inserts" to a near-simultaneous read-read window,
+    // and the loser still renders the winner's row — the user sees one demo
+    // either way.
     const existing = (await storage.getLedgerEntries({
       project: `eq.${DEMO_PROJECT}`,
       user_id: `eq.${PRISM_USER_ID}`,
@@ -2497,17 +2487,13 @@ export async function seedAndRecallDemoMemory(conversationId: string): Promise<s
  *
  * Why not `structuredContent`: a tool result may carry both a text block and
  * `structuredContent`, and a host is free to surface only the latter — Claude
- * Code does exactly that, so from 2026-07-22 (when structuredContent was added
- * here) until this fix, every Claude Code session received these 129 bytes of
- * JSON and NONE of the ~7KB startup text: no memory context, no protected
- * skill floor, no symptom-triggered skills. Measured three ways: a text-only
- * tool (session_health_check) arrived intact, this one and skill_manage did
- * not, and Claude Code v2.1.212 delivered the full text before the change and
- * 129 bytes after it — same host version, so the regression was ours.
+ * Code does exactly that, so a result that put the startup text beside
+ * structured facts would reach the model as the facts alone: no memory
+ * context, no protected skill floor, no symptom-triggered skills.
  *
  * MCP pairs `structuredContent` with an `outputSchema`; Prism declares none,
- * so emitting it was out of spec and a host preferring it is reasonable. The
- * facts now ride in the text, which every host renders.
+ * so emitting it would be out of spec and a host preferring it is reasonable.
+ * The facts ride in the text, which every host renders.
  */
 export function buildSessionFactsLine(facts: Record<string, string | number | boolean | string[]>): string {
   // Attribute-safe, NOT markdown-escaped: escapeNativeMarkdown backslashes
@@ -2664,7 +2650,7 @@ export async function runPromptRouteFromCache(prompt: string, loaded: string[]) 
  *
  * The names came from this hook session's prior, entitlement-checked route.
  * They still pass through the current cached entitlement set so a downgrade
- * cannot resurrect a paid skill from stale hook state. This deliberately uses
+ * cannot resurrect a skill from stale hook state. This deliberately uses
  * routePrompt's normal delivery and budget logic instead of reading native
  * files in the host hook.
  */
@@ -2708,6 +2694,9 @@ export async function sessionRoutePromptHandler(
     : [];
 
   const result = await runPromptRouteFromCache(prompt, loaded);
+  // Factory routing reads the served routing kinds: a missing one is read from disk or asked of the portal once (bounded) first.
+  await loadRoutingPolicies();
+  await loadDecisions();   // the decision module is loaded (bounded) and imported first
   const project = typeof input.project === "string" ? input.project : undefined;
   const workingDirectory = typeof input.working_directory === "string" ? input.working_directory :
     (project ? await getSetting(`repo_path:${project}`, "") : "") || undefined;
@@ -2770,6 +2759,7 @@ export async function sessionBootstrapHandler(
   const manifestSnapshot = await resolveNativeSkillManifestSnapshot(skillSyncResult);
   const { text: baseSystemReadyBlock, floorDigestChars } = await buildNativeSystemReadyBlock(manifestSnapshot, depth);
   const startupProject = projects.length === 1 ? projects[0] : undefined;
+  await awaitDecisions();   // disk only; with no module the Factory route is the host, and startup goes on
   const startupFactoryRoute = routeFactoryPrompt(typeof input.prompt === "string" ? input.prompt : "", {
     enabled: isDarkFactoryEnabled(), project: startupProject,
     working_directory: startupProject ? await getSetting(`repo_path:${startupProject}`, "") : undefined,
@@ -2779,10 +2769,10 @@ export async function sessionBootstrapHandler(
   const systemReadyBlock = `${baseSystemReadyBlock}\n${factoryStatusLine}` +
     (startupFactoryRoute.candidate ? `\n${formatFactoryPromptRoute(startupFactoryRoute)}\nFor a suitable request, supply the current workspace and verification command through session_route_prompt, then automatically call its recommended pipeline tool.` : "");
   // First run = the dashboard has never been touched: no agent identity AND no
-  // projects. Measured 2026-08-05: a brand-new free-tier install was greeted
-  // with "Welcome back", three "Not loaded" rows, a warning, and three
-  // statements of what it doesn't have — an all-absence payload with no next
-  // step, no dashboard URL (stderr-only), and no path to the paid tier.
+  // projects. A brand-new install without an account must not be greeted with "Welcome
+  // back", "Not loaded" rows and a list of what it doesn't have — an
+  // all-absence payload with no next step, no dashboard URL, and no path to
+  // an upgrade.
   // First run must mean NEW, not merely unconfigured: a user with saved
   // sessions who never set a name or projects would otherwise be told "first
   // run detected" every single session. A durable marker is written after the
@@ -2862,9 +2852,8 @@ export async function sessionBootstrapHandler(
   }
 
   // The digest is additive: the project/session share is computed against
-  // the same budget it had before the digest existed, at every depth. Round-7
-  // review measured deep losing 5,630 chars of ledger/handoff per bootstrap
-  // when only standard had been raised to cover it.
+  // the same budget it had before the digest existed, at every depth, so
+  // adding the digest never shrinks the ledger/handoff share.
   const startupMaxChars = NATIVE_STARTUP_MAX_CHARS[depth] + floorDigestChars;
   let renderedProjectCount = projects.length;
   let omittedProjectsText = "";
@@ -3609,17 +3598,16 @@ export async function sessionExportMemoryHandler(args: unknown) {
       // Fetch full ledger (all non-deleted entries, capped at 10k as OOM guard).
       // Portal-backed installs export via action=export_memory (exportLedger);
       // local/direct backends keep the getLedgerEntries assembly. Without this
-      // branch, paid thin-client installs threw "Supabase not configured" here.
+      // branch, portal-backed installs threw "Supabase not configured" here.
       const ledger = (typeof storage.exportLedger === "function"
         ? await storage.exportLedger(project)
         : await storage.getLedgerEntries({
             project: `eq.${project}`,
-            // R1 adversarial review 2026-08-18: without this filter the
-            // direct/local paths exported TOMBSTONED rows — content the user
-            // had asked session_forget_memory to erase shipped in every
-            // backup (GDPR Art. 17 leak; the portal export always excluded
-            // them, so the two paths also disagreed). Both PostgREST and the
-            // sqlite filter parser support is.null.
+            // Without this filter the direct/local paths would export
+            // TOMBSTONED rows — content the user had asked session_forget_memory
+            // to erase would ship in every backup (a GDPR Art. 17 leak; the
+            // portal export always excludes them, so the two paths must agree).
+            // Both PostgREST and the sqlite filter parser support is.null.
             deleted_at: "is.null",
             order: "created_at.asc",
             limit: "10000",

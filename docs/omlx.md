@@ -17,7 +17,7 @@ Open `prism dashboard` → **Account & Settings → Local AI**:
 3. **Test:** choose a backend and purpose, then **Test saved model**. This runs a
    small local request with current account and resource checks, without cloud
    fallback. The image diagnostic uses a built-in red square. A pass establishes
-   execution, not accuracy. Ollama image execution remains unavailable.
+   execution, not accuracy. An Ollama image model must report vision.
 
 ![Local AI connection controls and optional managed-server setup](screenshots/local-ai-connection.png)
 
@@ -58,31 +58,25 @@ different preference or override it for each task. The model runs locally;
 the host still inspects the output and runs its own checks. Explicit oMLX calls
 never substitute Ollama or cloud inference when admission or generation fails.
 
-### Optional classifier policy authority
+### Operator-supplied classifier policy
 
-By default, oMLX keeps the existing deterministic Layer 1 prechecks and
-fail-closed behavior. Operators may explicitly opt into a validated external
-classifier policy for text-only requests with:
+Synalux serves the safety policy for oMLX requests. Operators who need to
+supply their own validated text-classifier policy can pin it with the file and
+digest described under
+[operator-owned text classifier policy](#operator-owned-text-classifier-policy)
+and opt in with:
 
 ```text
 PRISM_OMLX_CLASSIFIER_POLICY_AUTHORITY=policy
 ```
 
-Set it before starting the host, alongside the file and digest described under
-[operator-owned text classifier policy](#operator-owned-text-classifier-policy).
-With the flag absent or set to `legacy`, a pinned prompt override still uses
-legacy prechecks. `policy` replaces the text heuristic and keyword vetoes with
-the pinned semantic policy and reads the original text without classifier-input
-rewriting. The crisis/medical input intercept and output safety checks still apply.
-The policy file and its SHA-256 digest are pinned by the operator environment;
-missing, malformed, or mismatched authority configuration refuses the request
-and starts no worker generation. The authority applies only to text oMLX
-classifier reads: semantic reads of each turn, prompt, and required context
-remain mandatory, and an uncertain, malformed, truncated, or error response is
-never automatic clearance. Image requests retain their existing image-aware
-prechecks, and Ollama behavior is unchanged. The flag and digest establish
-which policy was loaded; they are not an accuracy certification. Qualify the
-policy with the operator's own review and evidence before activation.
+Set it before starting the host. With the variable absent or set to `legacy`,
+the default behavior applies. Missing, malformed or mismatched operator
+configuration refuses the request and starts no generation. The setting applies
+only to text requests; image requests and Ollama are unchanged. The variable and
+digest establish which policy was loaded; they are not an accuracy
+certification. Qualify any policy with your own review and evidence before
+activation.
 
 ## Image model preferences
 
@@ -127,10 +121,12 @@ also validates decoding and pixel limits. Image screening and generation receive
 the same prepared bytes; an inconclusive or failed screen refuses. Images and
 content derived from them remain local, including verification and route checks.
 A capability advertisement is not a visual-accuracy certification.
-Until model tiers have a trusted binding, selected oMLX image models require
-the top model ceiling from both the plan and caller, as selected coding models do.
+Selected oMLX image models are subject to the same plan and caller model-ceiling
+checks as selected coding models.
 
-A selected Ollama request refuses with `local_image_backend_not_enabled`.
+A selected Ollama image model runs only when Ollama reports it can see images
+(`ollama_model_no_vision` otherwise) and only after the Layer 1 classifier allowed
+the image (`layer1_image_not_screened` otherwise, including in coding sessions).
 With no active image backend or new image arguments, existing image routing
 retains its behavior. An explicit legacy `local_backend: "ollama"` also retains
 that routing and overrides the saved image choice. Text-only coding preferences
@@ -154,10 +150,8 @@ provider.
   Silicon, macOS 15+, and Python 3.11–3.13. Full Xcode and its Metal toolchain
   are needed to build native kernels; Command Line Tools alone are insufficient.
 - Allow storage for the drafting model, the required classifier, and caches.
-  Model downloads, loaded memory, and cache space are different quantities.
-  The classifier alone occupies about **9.2 GB while loaded**. The comparison
-  below ran on a **48 GiB Apple M5 Max**; that is a tested machine, not a minimum
-  hardware guarantee.
+  Model downloads, loaded memory, and cache space are different quantities;
+  check each model's card for what it needs.
 - Ollama does not need to be running for oMLX tasks. Prism observes its residency
   when available and refuses contention; it never starts Ollama or unloads
   another job's models to make room.
@@ -167,8 +161,8 @@ provider.
 Open `prism dashboard`, then **Settings → Local AI**. The panel provides:
 
 - **Preferred coding backend:** Auto, oMLX, or Ollama. Auto prefers configured
-  oMLX for text-only code calls with the top model ceiling. Explicit smaller
-  ceilings stay on Ollama in Auto. Selecting **oMLX** explicitly applies to
+  oMLX for eligible text-only code calls; an explicit task `model_ceiling` can
+  keep a call on Ollama. Selecting **oMLX** explicitly applies to
   text-only code, chat and tool-routing requests, including requests whose mode
   is omitted. Chat and routing use the saved oMLX coder model. oMLX failures
   refuse rather than substituting Ollama. Tool-call validation stays local;
@@ -199,9 +193,9 @@ backend; an explicit task `local_backend` overrides both. A broken selected
 oMLX configuration fails rather than silently substituting a backend.
 
 Code requests use `local_role: "coder"` (the default) or `"reviewer"` to select
-the saved model for the effective backend. Omitting the role defaults the model
+the saved model for the effective backend. Whether a safety screen applies to a request is decided by the policy Synalux serves. A coding session (a request with `local_role`) may carry images. Omitting the role defaults the model
 lookup to coder while preserving legacy token/time budgets. An explicit role
-defaults to 4,096 tokens/600 seconds on oMLX or 1,024 tokens/300 seconds on Ollama;
+defaults to the role's token and time budgets from the served routing policy;
 explicit budgets override these defaults. `local_model` overrides the role's
 assignment on either backend. An explicit backend still uses its saved role
 unless a model override is also supplied. Missing selected models are refused;
@@ -221,16 +215,12 @@ backend. Selection does not install a model or change saved settings.
 
 Automatic selection still requires model metadata and the normal account,
 context, memory and execution checks. It refuses when no eligible local model
-can be established. oMLX retains its top-ceiling requirement. These checks do
-not qualify image input or make a local reviewer an approval authority.
+can be established. These checks do not qualify image input or make a local
+reviewer an approval authority.
 
 Selected Ollama models must report completion capability, parameter count and
-the architecture metadata needed for memory estimates. Nominal parameter size
-is rounded to billions for the plan/caller ceiling; complexity hints do not
-override saved choices. The selected path pins context to at most 4,096 tokens
-for generation and auxiliary calls. Unknown required metadata refuses admission
-rather than falling back to a named tier. The ordinary unassigned tier walk
-retains its existing behavior.
+the architecture metadata needed for memory estimates. Complexity hints do not
+override saved choices. Unknown required metadata refuses admission.
 
 To install the optional full starter pack, choose **Install oMLX + recommended models**. It requires
 Apple Silicon, macOS 15+, Python 3.11–3.13, 32 GiB unified memory, and 40 GiB free
@@ -288,11 +278,261 @@ prism local backend auto
 
 Use the dashboard to choose the connection and model. Managed connection settings
 ignore external `OMLX_*` overrides; those continue to apply to the existing-server
-connection. The 27B ceiling must be permitted by both the task and plan. A model
+connection. The model ceiling must be permitted by both the task and plan. A model
 advertisement or successful setup is not a coding-quality qualification.
 
 The dashboard workflow is tested with controlled downloads/provider state. A
 fresh-machine full download/install has not yet been qualified.
+
+## Tested configuration
+
+Which models fill the coder, reviewer and safety-classifier roles comes from the
+model catalogue Synalux serves to your account when you sign in (`prism connect`);
+this package does not name them. Check each model's card for the memory it needs
+and any oMLX settings it requires (for example `trust_remote_code`).
+
+The safety classifier can refuse legitimate requests. If it refuses, stop and
+review the request to determine whether it is legitimate.
+
+Choose models in **Settings → Local AI**. This list provides no defaults or model
+recommendations. The starter pack is unchanged.
+
+Every local result needs review before use.
+
+## Fallback models, tuning and the safety model
+
+All three live under **Settings → Local AI → Models** and change nothing until you
+save. They apply to new requests without restarting Prism.
+
+### Automatic fallback for a saved role
+
+For each role (coder, reviewer) you can list up to a few fallback models, in
+order, chosen from the models your oMLX server reports with a known size and
+context window. The page shows, for each listed model, the numbers admission
+uses (the server's size, the context window, the memory available now and the
+reserve). They are inputs, not a promise that a model will fit.
+
+![Fallback models for the coder and reviewer roles, each listed model with its server size, context window, memory available now and reserve](screenshots/local-coding-fallback-models.png)
+
+When a request uses the **saved** role model (no `local_model` on the call), and
+that model cannot start, Prism tries the listed models in order on the same
+server. Only a refusal **before any generation has started** moves on:
+
+- the model is not offered by the server (`omlx_model_not_advertised`);
+- the request does not fit its context window (`omlx_ctx_insufficient`);
+- memory is short after idle models were reclaimed (`omlx_memory_pressure`), or
+  the server did not admit the request (`omlx_not_admitted`);
+- the server has no idle-unload route, so a model that needs eviction cannot be
+  served (`omlx_idle_unload_unsupported`);
+- the model that would have to be unloaded is busy (`omlx_reclaim_victim_busy`).
+
+A busy victim, or a request the server did not admit, first gets one bounded
+wait-and-retry of the saved model (the wait holds the device lease, so other
+local calls queue behind it); each fallback is skipped at once instead. A
+candidate is tried only with at least the configured minimum of the request's
+time left (the saved model's first try is exempt).
+
+Nothing falls back for: another process or Ollama holding memory
+(`omlx_memory_contention`), the free-memory check that applies equally to every
+model, a safety refusal or a classifier error, a quarantined provider, a timeout,
+`think_only` or a quality-gate failure, or any failure after generation started.
+The repair call and the answer check never fall back. A task that names its own
+model (`local_model`) never falls back. Cloud is never a fallback.
+
+The safety model reads the request once, before any candidate generates, and its
+verdict covers every candidate. One device lease and one recovery serve the whole
+request.
+
+A result that was served by a fallback reports it:
+
+- `model_picked` is the fallback; `fallback_from` is `{ model, reason }` for the
+  saved model it replaced;
+- `fallback_attempts` lists every candidate tried and why it was refused;
+- the one-line header shows `fallback_from=<model>:<reason>`, the metrics
+  ledger has a `fallback_from` column, and `selection.requested_model` /
+  `actual_model` show the two models.
+
+With a fallback list in effect, `escalation: "report"` returns a structured
+refusal (`backend: "refused"`, a `gate_outcome` reason and `fallback_attempts`)
+in each of these cases, where it used to throw the error text:
+
+- every candidate was refused before generation started (the reason is the saved
+  model's);
+- the saved model failed after generation started, whether or not it was retried
+  first (the reason is that failure, with no stale refusal);
+- the memory gate stopped a candidate (`ram_insufficient`, also listed in
+  `fallback_attempts`);
+- a fallback was admitted and then failed (its own failure, with `fallback_from`,
+  and no later candidate runs).
+
+With no list, nothing changes. The default `serve` mode keeps the existing error text.
+A stored list that cannot be read adds `local_coding_fallbacks_invalid` to the
+attempts and the call proceeds without fallback; a list longer than the limit now
+in force is cut to its first entries (`local_coding_fallbacks_truncated`).
+
+With **host-reviewed tasks** the ordered list is part of the frozen packet, and
+the fallback, tuning and safety-model settings are part of the approval's
+environment binding: changing any of them after preparation makes the task refuse
+with `host_task_binding_changed`. An approved task falls back only inside its
+list and never refits attached project memory for a fallback.
+
+### Unload after a request, or keep loaded
+
+After a request, Prism asks the server to unload every model whose generation that
+request started, whatever its role: the saved coder or reviewer, a fallback, or the
+safety model that read the request. A model the server never admitted is not asked.
+The unload goes through the server's idle-only route
+(`POST /v1/models/{id}/unload-idle`, never the manual unload that can abort running
+work). A model is asked once however many roles it served in, the model that
+answered first and the safety model last, each within a bounded budget of its own.
+Only a busy answer is retried, briefly.
+
+The answer is returned first. The unloads and the release of the device then finish in
+the background, still holding the device lease, so no other local job starts in the
+middle of an unload and the unload still follows use at once. A caller that cancels
+does not cancel the unload, and the unload time is not part of `latency_ms`. The
+result carries `unload: "pending"` (and the header `unload=pending`); the outcome goes
+on the request's metrics row (`unload_outcomes`, with `unload_ms`, keyed by a request
+id) and into the log.
+
+Each model has one setting, **Keep loaded** (Settings, Local AI, Models). Off is the
+default: the model is unloaded after each request it served. On leaves it loaded. The
+record is the setting `local_coding_keep_loaded_v1`:
+`{"omlx": {"<model id>": {"keepLoaded": true}}}`. A save names the models it changes and
+merges onto the stored record (`false` returns a model to the default); only the models
+kept loaded count against the stored cap of 64, so a page that lists every model the
+server has can save with a few ticked. A record that cannot be read enables nothing:
+models are unloaded and each outcome says `keep_loaded_unreadable`. The setting applies
+to the server's canonical model id: a model the server only advertises under an alias
+is reported `unlisted_alias` and left alone.
+
+A model that is kept loaded is also marked on its owned requests: the request body (inside
+`request`, never the envelope around it) carries `keep_loaded: true`, so a server that
+reclaims an unpinned model after an owned execution leaves it loaded. The flag is per
+request and follows the model actually served (a fallback its own setting, the safety
+classifier's reads the classifier model's), is sent only when true, and is absent for every
+other model, a pinned one, or a record that cannot be read. The server's request model
+admits unknown fields, so an older server ignores it: a kept model is then unloaded by that
+server all the same, and keeping a model needs a server that honours `keep_loaded`.
+
+An unload never changes the request. A model is left loaded, and the reason reported,
+when the server reports it pinned (`pinned`, which no setting overrides), when it is
+still in use after the retry (`busy`), when the server has no idle-unload route
+(`route_missing`), when its budget ran out (`timeout`), when it is not resident, still
+loading, or listed only as an alias, or when the setting keeps it (`kept`). A fallback
+that started and then failed is unloaded as well, and its failure stays the result.
+
+Callers and tests that need the outcome can wait for it (`awaitUnload`); the result then
+carries `unload: "done"`, `unloaded_after` and `unload_reason` for the model that
+answered, and `unload_outcomes` (`model`, `unloaded`, `reason`) for every model served.
+A serve-mode failure keeps its message and ends with a short `[unload: ...]` note
+(`pending`, `unloaded`, or the reason), and gets a metrics row of its own with the
+outcome. A memory query (a boundary read, then possibly an inference) unloads the safety
+model once, after its last step. The keep-loaded record is not part of a host-approved
+task's approval binding: it cannot change what the task outputs, and it is read when the
+unload happens.
+
+### Ollama models follow the same rule
+
+An Ollama model is unloaded after each request it served unless Keep loaded is ticked for
+it: **an Ollama model is therefore loaded again from disk for the next request** (Ollama's own
+five-minute keep-alive no longer keeps it warm). The unload is Ollama's own (a generate request with
+`keep_alive: 0`), sent in the background after the answer while the request still holds its lease,
+and is reported like the oMLX one (`unload`, `unloaded_after`, `unload_reason`, `unload_outcomes`).
+It covers every Ollama model the request sent work to: the model that generated (the answer check goes to
+the same model) and every model the safety screen read with. The one that answered is unloaded first, the helpers and the safety model after it; a model Ollama is
+already unloading, or that is not loaded, is a no-op. When an unload fails, `unload_reason` says why:
+`http_<status>`, `timeout`, `unconfirmed` (an acknowledgement that was not one) or `network`. The record is the same setting, under its own
+namespace: `{"ollama": {"<installed model>": {"keepLoaded": true}}}` (dashboard Keep loaded, Ollama
+models). A model must be one Ollama lists as installed to be newly kept loaded; a record that cannot be
+read keeps nothing. A failed unload never changes the answer. The portal's grounding verifier is a
+cloud call and involves no Ollama model.
+
+Ollama requests do not exclude each other, so a model is unloaded only by the **last request of this
+process that uses it**: every request counts as a user of a model from its first call to it until it
+settles, a request that finishes while another still uses the model reports `in_use` and leaves it, and
+the last user unloads it (unless kept loaded). A request that wants a model while an unload of it runs waits
+for the unload. oMLX requests hold the device exclusively, so they never overlap. The unload is sent only
+to Ollama on this machine (a loopback URL); for any other host every model is reported `remote` and
+nothing is sent. The same place under any spelling (upper case, `localhost`, `127.0.0.1` or `::1`, a
+trailing slash) is one place for the count. A safety-screen model is counted from before its first read. A memory-query read whose device lease was refused sent nothing, so it is not a use.
+Another Prism process cannot overlap either (it needs the same device lease, and waits for it instead of
+failing: up to the unload window, and never past the request's own deadline or cancellation; running out
+of time there is reported as `omlx_resource_busy`, not as a timeout; each caller's wait is its own, so one
+giving up does not end another's, and the acquisition is dropped only when every waiter has left), but it
+cannot be seen: a model another process left
+warm is unloaded by this one all the same, and that is the residual risk. The unload's
+`unload_reason` names the model whose answer was served; when a generation started and failed it names
+the last model a generation was sent to; when nothing generated it names the safety model. A memory query's Ollama safety read is unloaded once at the end of the query on the same rule.
+
+### Tuning
+
+The page lets you set, within bounds it checks when saving and again when
+reading:
+
+- how many fallback models each role may list;
+- how long to wait before retrying the saved model, and how many retries it gets;
+- the least time that must be left in a request to try a fallback;
+- the safety model's read timeout and load allowance (oMLX only);
+- the memory reserve.
+
+A tuning save names the values it changes and merges them onto the stored record,
+so a partial request never resets the others. A stored record that fails the
+bounds is ignored as a whole and the packaged defaults apply. The memory reserve
+can be raised but never lowered below its minimum: it applies to the
+pre-generation check, to idle-model reclamation, to the watcher during generation
+and to the request's memory gate. The safety-model read timeout bounds only the
+oMLX classifier read (an error refuses); it does not change any Ollama
+classifier budget. The load allowance is extra time added to that bound while
+the safety model is not known to be in memory. The two together may not exceed
+the call limit; that is checked when saving and again when reading.
+
+### The safety model
+
+Screened oMLX requests need a safety classifier. Choose it under **Safety model**:
+the page offers the models your oMLX server has registered (its model list, the same
+source the coder and reviewer roles, the fallback list and the Keep loaded list use),
+and refuses any other ID. The installer's download list decides no role; it only says
+what "install a model" can fetch. Without a choice, every screened oMLX entry point refuses
+before any generation request: inference and the dashboard test report
+`omlx_classifier_not_configured`, and a memory question that needs a web lookup is
+refused with `boundary_unavailable` (the classifier could not be used). A fresh managed
+install selects the classifier it has just downloaded.
+
+**A saved model the server no longer lists** is reported as unavailable on the page
+(`not listed by the server`), and a request refuses with
+`omlx_classifier_not_advertised`. Prism never substitutes another model: choose another
+one, or make the model available again.
+
+**Automatic choice.** When none has been chosen, Prism may choose a safety model for you once, from the models your server lists that the model catalogue qualifies as safety classifiers. The choice is stored; it never overwrites a choice you made or an environment override. Otherwise choose one by hand as above.
+
+**With the managed server stopped**, the choice waits for the server: it can only be read once the server is up, so the
+request starts the managed server first (as it always did) and then chooses from what the server lists, or refuses before
+anything generates. When the server cannot be reached the refusal says to start it
+(`prism local start`) and then choose a safety model.
+
+**When no qualified model is registered, nothing is chosen** and every oMLX request is
+refused with `omlx_classifier_not_configured` and the step "Choose a safety model in
+Settings, Local AI, Models, Safety model". You can still choose any registered model by hand: the page then warns that it
+is not qualified as a safety classifier, the choice is not blocked, and every result and
+the metrics ledger say so (`classifier_qualified: false`, header `classifier_qualified=false`,
+ledger column `classifier_qualified` = 0).
+
+`PRISM_OMLX_CLASSIFIER_MODEL` still wins, is fixed when the process starts, is
+shown read-only, and an invalid value refuses instead of falling back to the
+saved choice. An operator classifier policy also makes the dashboard read-only;
+a direct request to change it is refused with 409, and a model the server does not list
+with 400. With an operator policy and nothing saved, the dashboard cannot choose a
+classifier, so only `PRISM_OMLX_CLASSIFIER_MODEL` can set it; the automatic one-time
+choice above still applies where it holds.
+
+### Reading a result that fell back
+
+When `local_backend` is set explicitly on the call and no `local_model` is given,
+`selection.source` reads `"explicit"` even though the model came from the saved
+role. That is the source of the backend choice. The fallback itself is shown by
+`fallback_from` and `fallback_attempts`, and `selection.requested_model` /
+`actual_model` show the two models.
 
 ## Upgrade an existing oMLX server
 
@@ -340,16 +580,15 @@ Some model families then use slower generic paths; do not compare that install's
 speed directly with a kernel-enabled result. See the integration's
 [installation notes](https://github.com/dcostenco/omlx/blob/620ad94a0aa5f5e315fa20e66ac289ff95a531d0/README.md#from-source).
 
-Download the required classifier and the tested dense drafting model. These
-commands pin model revisions and use directory names matching the examples:
+Download the safety classifier and a drafting model listed under
+**Settings → Local AI → Models** (both come from the model catalogue), each pinned
+to the revision shown there, into oMLX's model folder:
 
 ```bash
-hf download dcostenco/prism-coder-9b-mlx-8bit \
-  --revision 923f646aca17cfce6b96084ab1608e1c142655a1 \
-  --local-dir "$HOME/.omlx/models/prism-coder-9b-mlx-8bit"
-hf download Jundot/Qwen3.8-27B-oQ4e-mtp \
-  --revision 49c1d60367d976a730a725ea3bbed32a8e94b878 \
-  --local-dir "$HOME/.omlx/models/Qwen3.8-27B-oQ4e-mtp"
+hf download <classifier repository> --revision <revision> \
+  --local-dir "$HOME/.omlx/models/<classifier name>"
+hf download <drafting model repository> --revision <revision> \
+  --local-dir "$HOME/.omlx/models/<drafting model name>"
 ```
 
 `hf` comes from the installation's `huggingface-hub` dependency. Review each
@@ -381,8 +620,7 @@ reconnect its MCP server after changing the environment. At
    `max_context_window` from `~/.omlx/model_settings.json` or the global
    sampling settings; an unknown window is refused.
 3. Give the drafting model a thinking budget smaller than the total output
-   budget. A 2,048-token thinking budget with a 4,096-token output cap was used
-   in the comparison. This is an inference setting, not a quality guarantee.
+   budget. This is an inference setting, not a quality guarantee.
 4. Disable **MTP/VLM MTP, DFlash, and speculative prefill** for this pinned
    owned-job integration. The `-mtp` checkpoint suffix means prediction heads
    are included; it does not prove this execution path supports them. Unsupported
@@ -391,8 +629,7 @@ reconnect its MCP server after changing the environment. At
    after downloading them.
 5. Keep normal memory guards and idle eviction enabled. Do not force the
    classifier and drafting model to remain resident together. Leave room for
-   context/KV cache and other applications. For Flash-Next on this integration,
-   the tested variant uses PLE SSD and expert offload with PLE gather-ahead off.
+   context/KV cache and other applications.
 
 See the fork's [control-route and memory notes](https://github.com/dcostenco/omlx/blob/620ad94a0aa5f5e315fa20e66ac289ff95a531d0/PRISM.md).
 The upstream retry/resumed-prefill output-loss condition described there has
@@ -408,7 +645,10 @@ curl --fail --silent --show-error \
   http://127.0.0.1:8000/v1/models
 ```
 
-Confirm both `prism-coder-9b-mlx-8bit` and `Qwen3.8-27B-oQ4e-mtp` appear.
+Confirm both the classifier and the drafting model appear. For a
+manual setup, also select the classifier under **Settings → Local AI → Models →
+Safety model**; a managed install does this for you, and without a choice every
+screened oMLX call refuses with `omlx_classifier_not_configured`.
 An OpenAI-compatible model listing alone does not prove the Prism control
 routes work. From your connected host, ask it to call the **MCP tool**
 `prism_infer` with these arguments (this is not a shell command):
@@ -418,7 +658,7 @@ routes work. From your connected host, ask it to call the **MCP tool**
   "prompt": "Return only a Python function stable_unique(values: list[int]) -> list[int] that retains first-occurrence order, returns a fresh list, and does not mutate the input. Inputs are ordinary integers. No imports or I/O.",
   "mode": "code",
   "local_backend": "omlx",
-  "local_model": "Qwen3.8-27B-oQ4e-mtp",
+  "local_model": "<drafting model name>",
   "max_tokens": 4096,
   "timeout_ms": 180000,
   "cloud_fallback": false,
@@ -441,79 +681,12 @@ there is no automatic cloud fallback or automatic reviewer approval.
 
 ## Tested models and trade-offs
 
-These are identified deployments, not a promise that every quantization or
-oMLX-compatible model has been qualified through Prism. Use the exact model ID
-advertised by your server; an oMLX model ID is not an Ollama tag.
-
-| Model / weights | Role and benefit observed | Limits |
-|---|---|---|
-| [Prism 9B MLX 8-bit](https://huggingface.co/dcostenco/prism-coder-9b-mlx-8bit) | Required safety classifier for this path | Separate from the writer; about 9.2 GB loaded |
-| [Jundot Qwen3.8-27B oQ4e](https://huggingface.co/Jundot/Qwen3.8-27B-oQ4e-mtp/tree/49c1d60367d976a730a725ea3bbed32a8e94b878) | Faster dense writer in this comparison; can also supply advisory review | Same-model writing/review is not independent assurance |
-| [Jundot Flash-Next oQ4e](https://huggingface.co/Jundot/Qwen3.8-Flash-Next-oQ4e-mtp/tree/c4ddfb54a967a9bc74d7da16425f55f0872f8aac) | Found all ten faulty cases in the base review set | Slower reviews here; substantial weight/offload storage; retired from the local trial to reclaim space |
-| [Flash-Next IQ3_S GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/tree/ed59f92082b1e93c0e96d60a8b11aab089b52f09/IQ3_S), [Strata](https://github.com/Niko1221/Strata) | Strong coding checks and faster review than Flash oQ4e in these runs | Separate experimental Metal runtime, **not** a native oMLX backend/model ID; requires its qualified trial adapter |
-
-Strata is the serving engine; IQ3_S and oQ4e are different quantizations of
-Flash-Next. Results used a **pinned, patched Strata Metal trial and its owned
-adapter**, not the linked upstream repository as published. Prism's
-`prism_infer` cannot select Strata. The separate trial does
-not run Prism's classifier, entitlement, or output-policy ladder; it is not a
-production Prism backend. Use its qualified owned adapter, not an unguarded HTTP
-substitute, and retain host review of reserved work.
-Downloading the GGUF does not make it an oMLX drafting model. Its
-two IQ3_S shards total about 83.6 GB before the separate expert cache; the tested
-installation did not save total disk space versus the oQ4e weights alone.
-
-## Observed coding and review results
-
-Internal results completed **2026-10-20**, on Apple M5 Max / 48 GiB. These are
-small deployment comparisons, not independent benchmark rankings. **Both counts
-and timings below come from controlled workers** that omit Prism's classifier,
-entitlement, and output-policy ladder. They do not qualify native `prism_infer`
-reliability. Timings are warm, serial request durations, not end-to-end MCP
-latency or tokens/second.
-
-An earlier native Prism/MCP integration cohort produced **10 usable reports
-from 19 attempts**, including admission, classifier, and transport failures.
-That cohort predates the current stable upgrade; the full cohort has not been
-rerun against it. Successful individual smoke tests do not replace that missing
-suite qualification.
-
-| Coding deployment | First-draft checks | Source/boundary audit | Median initial request |
-|---|---:|---:|---:|
-| Qwen3.5-27B 4-bit, oMLX | 28/30 | 27/30 | 112.8 s |
-| Qwen3.8-27B oQ4e, oMLX | 29/30 | 27/30 | 79.9 s |
-| Flash-Next IQ3_S, Strata Metal trial | 30/30 | 29/30 | 110.8 s |
-
-The Qwen3.5 score includes a disclosed, uniformly applied adapter correction.
-The stricter audit includes synthetic runtime-boundary requirements, some also
-missed by the legacy references. Qwen3.8's observed median was about 29% lower
-than Qwen3.5's; the one-task check difference does not establish a broad
-coding-quality upgrade. Strata led these checks but was slower than Qwen3.8.
-
-| Advisory reviewer | Faulty cases found | Usable reports | Median attempt |
-|---|---:|---:|---:|
-| Qwen3.8-27B oQ4e | 9/10 | 19/20 | 75.5 s |
-| Flash-Next oQ4e, oMLX | 10/10 | 20/20 | 204.4 s |
-| Flash-Next IQ3_S, Strata | 9/10 | 18/20 | 97.3 s |
-
-One ambiguous control was excluded uniformly from false-candidate comparisons.
-On delivered unambiguous base controls, confirmed false candidates were one
-for Qwen and zero for Flash/Strata. Qwen and Flash delivered nine such controls,
-Strata eight; unusable reports remain failures.
-
-On a separate blinded set of 16 saved drafts (15 distinct packets, only one
-known defective draft), both Flash and Strata returned 15 usable reports.
-Strata found the defect; Flash missed it. Confirmed false candidates were zero
-for Strata and two for Flash. Strata's median was 103.7 seconds
-versus Flash's 209.3 seconds. One confirmed Strata finding enabled one Qwen
-repair; this is not a fresh end-to-end coder/reviewer benchmark or a universal
-reviewer winner.
-
-The tested patched Strata Metal build used argmax despite a requested temperature of
-one, so identical repeat runs are not independent sampled evidence. Runtime,
-model, quantization, decoding, cache, and background-work differences remain
-confounded. Keep raw evaluation cases and outputs private. Choose per task,
-retain host tests/review, and treat every local finding as advisory.
+The models qualified for each role are part of the model catalogue Synalux serves;
+this document no longer lists them or their results. A model's presence in the
+catalogue is not a promise that every quantization or oMLX-compatible variant has
+been qualified through Prism. Use the exact model ID advertised by your server; an
+oMLX model ID is not an Ollama tag. Treat every local finding as advisory and
+retain host tests and review.
 
 ## Runtime behavior and failure handling
 
@@ -543,12 +716,12 @@ one process share this lease. A busy lease refuses (`omlx_resource_busy`) before
 classification, and process exit releases it without lock-file
 cleanup. In-process inference and classification wait while an oMLX call owns
 the device. Unknown Ollama state, newly loaded Ollama weights, or available
-memory below a 2 GiB reserve aborts/withholds the generation. Daemons and
+memory below the configured reserve aborts/withholds the generation. Daemons and
 downloaded model files remain in place. Legacy/unmodified MCP processes do not honor the lease;
 their contention is observed and rejected by the watcher.
 
 Before a new classifier or generation starts, Prism reads oMLX's installed-model
-metadata. If a known, unloaded model's resident-size estimate plus the 2 GiB
+metadata. If a known, unloaded model's resident-size estimate plus the memory
 reserve exceeds the current RAM estimate, Prism requests idle-only unloading of
 other resident models, oldest first, and remeasures RAM before proceeding. It
 never adds advertised model sizes to a stale RAM sample. A warm requested model
@@ -565,18 +738,51 @@ The pressure watcher does not evict models during generation. A capacity RPC
 timeout does not prove teardown completion: the server retains its pool lock
 until teardown settles, and the client refuses the new generation.
 
-**Safety screen.** The classifier on this path is the public
-`dcostenco/prism-coder-9b-mlx-8bit`, installed under the name
-`prism-coder-9b-mlx-8bit` in oMLX's model folder (about 9.2 GB while loaded).
-Layer 1's rules only refuse here; the classifier reads everything else, and a
-prompt over 4,000 characters is read whole in 3,600-character windows (the most
-severe verdict stands), never as an excerpt. A classifier failure, an unreadable
-answer, or a missing classifier refuses the call; there is no keyword or Ollama
-fallback. Each classifier read is bounded by 90 seconds and by the call's
-remaining `timeout_ms`, so a classifier that macOS paged out during a long idle
-is waited for rather than refused, and an oversize prompt read in windows
-cannot outlast the call budget; the first unrecoverable read ends the
-classification.
+**Safety screen.** Synalux serves the policy that decides which requests are
+screened. The classifier on this path is the safety classifier named in the
+model catalogue, installed in oMLX's model folder. If the screen cannot answer (a
+classifier failure, an unreadable answer or a missing classifier), the call is
+refused; there is no keyword or Ollama fallback. The refusal says why (see the
+table below); `omlx_classifier_error` remains only as the residual for a failure
+that has no row of its own.
+
+*Time.* A safety read needs enough of the call's `timeout_ms` to start, plus the
+load allowance when the safety model is not in memory. A call with a short
+`timeout_ms` and a cold safety model will often be refused as
+`omlx_classifier_budget_exhausted`: pass a larger `timeout_ms`. A refusal after a
+failed read can arrive somewhat after the read's deadline, because Prism lets the
+job settle so the refusal can name the cause.
+
+*Execute authentication.* A 401 or 403 from the registration is
+`omlx_classifier_auth`. If a good registration is followed by a refused execute, the
+cleanup requests are refused too, so the stop cannot be proved and the read is
+reported as `omlx_classifier_quarantined`, which takes precedence.
+
+**Why a safety read failed.** The refusal's `gate_outcome.reason` is one of these, and `next_step` carries the
+action. The audit rows (`attempts`) carry the public reason (tier `omlx`) and the
+raw provider reason behind it (tier `layer1`).
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `omlx_classifier_budget_exhausted` | Too little of the call's time was left to start a read (or the task deadline passed); no job was started | Retry with a larger `timeout_ms`, or after the model is loaded |
+| `omlx_classifier_cold_load_timeout` | The model was not resident and gave no first token in time | Retry; raise the load allowance if it recurs |
+| `omlx_classifier_read_timeout` | The model was resident, or had begun answering, and did not finish | Retry; raise the read timeout |
+| `omlx_classifier_admission_timeout` | The time ran out while memory was being made available, before any job started | Retry when no other local model is busy |
+| `omlx_classifier_loading` | The model is still loading in oMLX (a second load is not stacked on it) | Wait, then retry |
+| `omlx_classifier_not_admitted` | Memory below the reserve, another Ollama or oMLX model or job in use, or the job was refused | Free memory or wait |
+| `omlx_classifier_not_advertised` | oMLX does not list the selected safety model | Install it or choose another |
+| `omlx_classifier_auth` | The credential is missing or refused by the control routes | Check the oMLX API key |
+| `omlx_classifier_quarantined` | An earlier job's stop was never proved | Check that oMLX is idle; restart it |
+| `omlx_classifier_transport` | oMLX could not be reached, or answered with an error | Check that oMLX is running |
+| `omlx_classifier_invalid_answer` | The answer was empty, thinking only, cut off, or not a verdict | Retry; check the model and any policy |
+| `omlx_classifier_policy_invalid` | The operator safety policy is invalid | Correct the policy |
+| `omlx_classifier_engine_failed` | The oMLX engine failed (for example out of memory) | Check the oMLX log |
+| `omlx_classifier_cancelled` | The caller cancelled the call | None |
+| `omlx_classifier_error` | Residual: a classifier that was not read through this path, or a reason with no row | Retry |
+
+If the safety screen cannot answer, the call is handed back, escalated or
+refused according to the served policy and your plan; the classifier's reason
+stays in `attempts`.
 
 Configured oMLX sampling and reasoning are preserved unless `temperature` or
 `think` is explicit, including through repairs. Generic thinking-disable retries
@@ -623,8 +829,9 @@ A draft is advisory and requires independent host review; it is not final sign-o
 
 Set `PRISM_OMLX_CLASSIFIER_MODEL` in the MCP host's environment to the exact
 model ID advertised by your configured oMLX server, then reload the host. The
-selection is fixed for that process. With the variable absent, the classifier
-remains `prism-coder-9b-mlx-8bit`; an empty or malformed value is refused.
+selection is fixed for that process. With the variable absent, the classifier is
+the one saved under **Safety model** (a model your server lists; see
+[the safety model](#the-safety-model)); an empty or malformed value is refused.
 An unavailable selected model refuses classification rather than selecting
 another model or provider.
 
@@ -649,9 +856,9 @@ The file must be a regular, non-symlink UTF-8 text file of at most 16 KiB. Its
 instructions must be fixed text without a `{prompt}` interpolation placeholder.
 The pinned bytes are checked before use. Missing, invalid or changed configured
 policy refuses text classification rather than falling back to another policy.
-Configured-policy responses must finish normally and contain exactly one of the
-three classifier labels; truncated or malformed labels are refused. A failed
-configured-policy read cannot be cleared by retrying within the same request.
+Configured-policy responses must finish normally and be a valid verdict; truncated
+or malformed answers are refused. A failed configured-policy read cannot be cleared
+by retrying within the same request.
 Both oMLX text entrypoints use this policy: `prism_infer` and the coding boundary
 in `query_memory_natural`. The separate image screen and Ollama policy retain
 their own behavior.
@@ -659,6 +866,7 @@ their own behavior.
 Keep private policies outside the repository and npm archive. A digest pins an
 operator's chosen bytes; it does not certify the policy's safety or accuracy.
 Qualify the exact policy, model and request framing before activation.
+
 ## Host-authorized tasks
 
 `PRISM_HOST_TASKS=required` opts a new MCP process and its host CLI into a
@@ -725,8 +933,7 @@ validated expired records and preserves unrelated files. Unsafe permissions,
 symlinks, corrupt state or unsupported ownership checks fail closed and may
 require operator recovery. Ownership checks currently require a POSIX user ID.
 
-Existing crisis intercepts, classifier RESERVED/UNCERTAIN/ERROR vetoes,
-entitlements, output checks, provider isolation, memory admission and owned-job
+Existing safety checks, entitlements, output checks, provider isolation, memory admission and owned-job
 cleanup continue to apply. Host approval does not override them. Autonomous
 Factory execution cannot consume these packets: routing remains with the host,
 new pipelines refuse explicitly, and queued steps refuse before invoking a

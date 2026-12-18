@@ -47,7 +47,7 @@ describe("KnowledgeSearchRequestSchema — wire contract", () => {
     }
   });
 
-  it("rejects payload with `queryText` instead of `query` (incident 2026-05-24)", () => {
+  it("rejects payload with `queryText` instead of `query`", () => {
     // This is the exact bug: someone uses the internal param name on the wire.
     // The schema must reject it so the error surfaces at build time, not in prod.
     const result = KnowledgeSearchRequestSchema.safeParse({

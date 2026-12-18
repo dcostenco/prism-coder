@@ -38,7 +38,9 @@ with full control over cyclical workflows and guaranteed exit paths.
 """
 
 from __future__ import annotations
+import json
 import os
+from pathlib import Path
 from langgraph.graph import StateGraph, END
 from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
 
@@ -58,7 +60,7 @@ def _get_llm():
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
             return ChatGoogleGenerativeAI(
-                model="gemini-2.5-flash-lite",
+                model=os.environ.get("GEMINI_MODEL") or json.load(open(Path(__file__).parents[2] / "config" / "local-defaults.json"))["text"]["gemini"],
                 google_api_key=api_key,
                 temperature=0.3,
             )

@@ -14,7 +14,7 @@
 
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ScmClient } from '../../src/scm/client.js';
-import { SCM_TIERS, type ScmTier, type SearchMode } from '../../src/scm/types.js';
+import { type SearchMode } from '../../src/scm/types.js';
 
 // ═══════════════════════════════════════════════════════════════
 // Mock fetch globally
@@ -182,78 +182,7 @@ describe('ScmClient — DORA API', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════
-// 2. SCM Tier Configuration
-// ═══════════════════════════════════════════════════════════════
-
-describe('SCM Tier Configuration', () => {
-    test('all 4 tiers are defined', () => {
-        const tiers: ScmTier[] = ['free', 'standard', 'advanced', 'enterprise'];
-        tiers.forEach(t => expect(SCM_TIERS[t]).toBeDefined());
-    });
-
-    test('free tier has strictest limits', () => {
-        const free = SCM_TIERS.free;
-        expect(free.public_repos).toBe(3);
-        expect(free.private_repos).toBe(1);
-        expect(free.ide_hours_per_day).toBe(1);
-        expect(free.ai_reviews_per_month).toBe(5);
-        expect(free.search_modes).toEqual(['exact']);
-        expect(free.stacked_prs).toBe(false);
-        expect(free.hipaa_compliance).toBe(false);
-        expect(free.sso_saml).toBe(false);
-        expect(free.dora_metrics).toBe('none');
-    });
-
-    test('standard tier unlocks regex+symbol search', () => {
-        const std = SCM_TIERS.standard;
-        expect(std.search_modes).toContain('regex');
-        expect(std.search_modes).toContain('symbol');
-        expect(std.search_modes).not.toContain('semantic');
-        expect(std.ide_hours_per_day).toBe(4);
-        expect(std.stacked_prs).toBe(true);
-    });
-
-    test('advanced tier unlocks semantic search + HIPAA', () => {
-        const adv = SCM_TIERS.advanced;
-        expect(adv.search_modes).toContain('semantic');
-        expect(adv.hipaa_compliance).toBe(true);
-        expect(adv.ide_hours_per_day).toBe(12);
-        expect(adv.dora_metrics).toBe('full');
-    });
-
-    test('enterprise tier is unlimited', () => {
-        const ent = SCM_TIERS.enterprise;
-        expect(ent.private_repos).toBe(Infinity);
-        expect(ent.ai_reviews_per_month).toBe(Infinity);
-        expect(ent.api_calls_per_day).toBe(Infinity);
-        expect(ent.ide_hours_per_day).toBe(Infinity);
-        expect(ent.sso_saml).toBe(true);
-        expect(ent.dora_metrics).toBe('custom');
-    });
-
-    test('tiers are monotonically increasing in limits', () => {
-        const order: ScmTier[] = ['free', 'standard', 'advanced', 'enterprise'];
-        for (let i = 1; i < order.length; i++) {
-            const prev = SCM_TIERS[order[i - 1]];
-            const curr = SCM_TIERS[order[i]];
-            expect(curr.public_repos).toBeGreaterThanOrEqual(prev.public_repos);
-            expect(curr.private_repos).toBeGreaterThanOrEqual(prev.private_repos);
-            expect(curr.ai_reviews_per_month).toBeGreaterThanOrEqual(prev.ai_reviews_per_month);
-            expect(curr.ide_hours_per_day).toBeGreaterThanOrEqual(prev.ide_hours_per_day);
-            expect(curr.search_modes.length).toBeGreaterThanOrEqual(prev.search_modes.length);
-        }
-    });
-
-    test('storage bytes are in correct range per tier', () => {
-        expect(SCM_TIERS.free.storage_bytes).toBe(200 * 1024 * 1024);       // 200 MB
-        expect(SCM_TIERS.standard.storage_bytes).toBe(2 * 1024 * 1024 * 1024); // 2 GB
-        expect(SCM_TIERS.advanced.storage_bytes).toBe(10 * 1024 * 1024 * 1024); // 10 GB
-        expect(SCM_TIERS.enterprise.storage_bytes).toBe(100 * 1024 * 1024 * 1024); // 100 GB
-    });
-});
-
-// ═══════════════════════════════════════════════════════════════
-// 3. Edge Cases — Error Handling
+// 2. Edge Cases — Error Handling
 // ═══════════════════════════════════════════════════════════════
 
 describe('Edge Cases — API Error Handling', () => {

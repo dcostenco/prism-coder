@@ -8,7 +8,7 @@
  *   1. Cloud OpenAI (default)
  *      apiKey  = OPENAI_API_KEY env var or dashboard setting
  *      baseURL = https://api.openai.com/v1  (default)
- *      Models: gpt-4o-mini (default text), text-embedding-3-small (embedding)
+ *      Models: the defaults in config/local-defaults.json (text.openai, embedding.openai)
  *
  *   2. Ollama (local, open-source)
  *      apiKey  = (not needed — leave blank)
@@ -43,14 +43,15 @@
  * CONFIG KEYS (Prism dashboard "AI Providers" tab OR environment variables):
  *   openai_api_key         — API key (empty = localhost/Ollama mode)
  *   openai_base_url        — Base URL (default: https://api.openai.com/v1)
- *   openai_model           — Chat model (default: gpt-4o-mini)
- *   openai_embedding_model — Embedding model (default: text-embedding-3-small)
+ *   openai_model           — Chat model (default: config/local-defaults.json text.openai)
+ *   openai_embedding_model — Embedding model (default: config/local-defaults.json embedding.openai)
  */
 
 import OpenAI from "openai";
 import { getSettingSync } from "../../../storage/configStorage.js";
 import { debugLog } from "../../logger.js";
 import type { LLMProvider, TextGenerationOptions } from "../provider.js";
+import { localDefaults } from "../../localDefaults.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -105,7 +106,7 @@ export class OpenAIAdapter implements LLMProvider {
   async generateText(prompt: string, systemInstruction?: string, options?: TextGenerationOptions): Promise<string> {
     // Read model at call time (not constructor) so the user can hot-swap
     // the model setting without restarting the server.
-    const model = options?.model || getSettingSync("openai_model", "gpt-4o-mini");
+    const model = options?.model || getSettingSync("openai_model", localDefaults().text.openai);
 
     // Build message array: optional system message first, then user prompt.
     // This maps cleanly to Gemini's systemInstruction + user prompt pattern.
@@ -146,7 +147,7 @@ export class OpenAIAdapter implements LLMProvider {
     }
 
     const trimmedText = text.trim();
-    const model = getSettingSync("openai_embedding_model", "text-embedding-3-small");
+    const model = getSettingSync("openai_embedding_model", localDefaults().embedding.openai);
     const cacheKey = `${model}|${trimmedText.substring(0, 500)}|L${trimmedText.length}`;
     const entry = OpenAIAdapter._embeddingCache.get(cacheKey);
     if (entry && Date.now() - entry.ts < OpenAIAdapter.EMBED_CACHE_TTL_MS) {
@@ -219,7 +220,7 @@ export class OpenAIAdapter implements LLMProvider {
         `[OpenAIAdapter] Embedding dimension mismatch: expected ${EMBEDDING_DIMS}, ` +
         `got ${embedding.length}. ` +
         `If using a local model, use one that natively outputs ${EMBEDDING_DIMS} dims ` +
-        `(e.g. nomic-embed-text) or supports the Matryoshka 'dimensions' parameter.`
+        `or supports the Matryoshka 'dimensions' parameter.`
       );
     }
 
@@ -236,7 +237,7 @@ export class OpenAIAdapter implements LLMProvider {
 
   /**
    * Describe an image via the OpenAI Chat Completions vision API.
-   * Uses the chat model (gpt-4o-mini default) since OpenAI embeds vision
+   * Uses the chat model (the configured default) since OpenAI embeds vision
    * into their chat API rather than a separate endpoint.
    * Works with any OpenAI-compatible server that supports vision
    * (Ollama with llava, LM Studio with vision models, etc.).
@@ -246,7 +247,7 @@ export class OpenAIAdapter implements LLMProvider {
     mimeType: string,
     context?: string,
   ): Promise<string> {
-    const model = getSettingSync("openai_model", "gpt-4o-mini");
+    const model = getSettingSync("openai_model", localDefaults().text.openai);
     const prompt = context
       ? `Describe this image in rich detail for a developer knowledge base. User context: "${context}"`
       : "Describe this image in rich detail for a developer knowledge base. Include: UI elements, visible text, architectural components, and key observations.";

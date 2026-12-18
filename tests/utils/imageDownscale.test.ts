@@ -177,9 +177,9 @@ describe("dimension reading", () => {
 
 describe("the 20.11.0 regression: shrink only, never grow", () => {
     it("returns an under-cap image BYTE-IDENTICAL and never calls the resizer", async () => {
-        // This is the whole bug. `sips -Z 1600` on a 900px file returns 1600px
-        // (verified live 2026-08-15), so a 1440x900 viewport capture was being
-        // rewritten to 1900x1187 and asserted as evidence of what rendered.
+        // This is the whole bug. `sips -Z 1600` on a 900px file returns 1600px,
+        // so a 1440x900 viewport capture would be rewritten to a larger size
+        // and asserted as evidence of what rendered.
         let resizeCalls = 0;
         const small = b64(makePng(900, 540));
         const r = await downscaleImage(small, MAX_IMAGE_EDGE, stubDeps({
@@ -279,7 +279,7 @@ describe("list handling", () => {
 });
 
 describe("the cap itself", () => {
-    it("is 2000 — 1600 was measured returning a confidently wrong number", () => {
+    it("is 2000 — a smaller cap can return a confidently wrong number", () => {
         // On a dense 34x11 table at 2992px, "Q1 for row 1" reads $4,265 at
         // native/2200/2000/1900 and $2,605 at 1600, three runs out of three.
         // Lowering this for speed trades a second for a silently wrong cell.
@@ -300,7 +300,7 @@ describe("the cap itself", () => {
 });
 
 describe("operator override", () => {
-    it("defaults to the measured cap when unset or blank", () => {
+    it("defaults to the standard cap when unset or blank", () => {
         expect(resolveMaxImageEdge({} as NodeJS.ProcessEnv)).toBe(MAX_IMAGE_EDGE);
         expect(resolveMaxImageEdge({ PRISM_MAX_IMAGE_EDGE: "  " } as NodeJS.ProcessEnv)).toBe(MAX_IMAGE_EDGE);
     });

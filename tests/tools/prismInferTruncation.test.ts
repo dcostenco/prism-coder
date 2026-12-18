@@ -1,20 +1,20 @@
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import { runInfer, type InferDeps, type PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { _setCacheForTest, _resetEntitlementsForTest, type PrismEntitlements } from "../../src/utils/entitlements.js";
+import { loadRoutingFeature, routingFeatureThinking } from "../fixtures/thinPolicySynthetic.js";
 
 /**
  * Hard truncation must be retried WITHOUT thinking, on the same tier.
  *
- * Measured on prism-coder:4b at the free tier's 512-token budget
- * (entitlements.ts FREE_ENTITLEMENTS.max_tokens): the query "Search my
- * knowledge base for ACT-R decay algorithm" spends 2,336 characters on
- * <think>, hits num_predict, and returns done_reason="length" having emitted
- * no tool call. The identical query with think=false finishes in 35 tokens.
+ * At the free tier's small token budget (entitlements.ts
+ * FREE_ENTITLEMENTS.max_tokens) a query can spend the whole allowance on
+ * <think>, hit num_predict, and return done_reason="length" having emitted no
+ * tool call. The identical query with think=false finishes in a few tokens.
  *
- * The quality gate already names this (`hard_truncation`), but the handler's
- * only response was to fall through to the next SMALLER tier — carrying the
- * same token budget, so it re-runs the same budget failure with less capable
- * weights. Cutting the reasoning is the remedy that matches the cause.
+ * The quality gate already names this (`hard_truncation`), but falling through
+ * to the next SMALLER tier carries the same token budget, so it re-runs the
+ * same budget failure with less capable weights. Cutting the reasoning is the
+ * remedy that matches the cause.
  */
 
 const GB = 1024 ** 3;
@@ -35,9 +35,10 @@ const FREE_ISH: PrismEntitlements = {
     upgrade_url: "https://synalux.ai/pricing",
 };
 
-const INSTALLED = new Set(["prism-coder:9b", "prism-coder:4b", "prism-coder:2b"]);
+const INSTALLED = new Set(["fixture-coder:lg", "fixture-coder:md", "fixture-coder:sm"]);
 
-beforeEach(() => _setCacheForTest(FREE_ISH, 60_000));
+// The retry protects a tier that reasons: the 9b reasons here whatever the default synthetic flags say.
+beforeEach(async () => { _setCacheForTest(FREE_ISH, 60_000); expect(await loadRoutingFeature(routingFeatureThinking({ "9b": true }))).toBe(true); });
 afterAll(() => _resetEntitlementsForTest());
 
 function makeDeps(overrides: Partial<InferDeps>): InferDeps {
@@ -76,8 +77,8 @@ describe("hard truncation is retried without thinking, not dropped to a smaller 
         const r = await runInfer(args(), deps);
 
         expect(calls.map(c => `${c.model}:${c.think}`))
-            .toEqual(["prism-coder:9b:true", "prism-coder:9b:false"]);
-        expect(r.model_picked, "fell to a smaller tier instead of retrying").toBe("prism-coder:9b");
+            .toEqual(["fixture-coder:lg:true", "fixture-coder:lg:false"]);
+        expect(r.model_picked, "fell to a smaller tier instead of retrying").toBe("fixture-coder:lg");
         expect(r.output, "kept the truncated fragment").toContain("since each retrieval");
     });
 
@@ -94,7 +95,7 @@ describe("hard truncation is retried without thinking, not dropped to a smaller 
 
         await runInfer(args({ think: false }), deps);
 
-        const perTier = calls.filter(c => c.model === "prism-coder:9b");
+        const perTier = calls.filter(c => c.model === "fixture-coder:lg");
         expect(perTier.length, "retried a call that had nothing to cut").toBe(1);
     });
 

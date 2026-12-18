@@ -1,11 +1,11 @@
 /**
  * Tests — model convergence (the missing half of self-update).
  *
- * The failure modes these pin were all OBSERVED on 2026-08-18:
- * - a laptop kept vision-less models for four days after the registry was
- *   fixed (no convergence existed at all)
- * - prism-coder:2b on the authoring machine was a stale `ollama cp`
- *   snapshot pointing at different bytes than its source
+ * The failure modes these pin:
+ * - a machine keeps stale models after the registry is fixed (no convergence
+ *   at all)
+ * - a local alias is a stale `ollama cp` snapshot pointing at different bytes
+ *   than its source
  * - registry digest comparison is not implementable client-side (no
  *   docker-content-digest header; manifest body hash ≠ ollama's digest),
  *   which is why freshness is delegated to `ollama pull`.
@@ -38,67 +38,67 @@ describe("convergeModels", () => {
         // 2b alias points at OLD bytes; source is current. Post-pull state
         // unchanged (pull was a no-op) — the alias must still be re-cp'd.
         const state = [
-            T("dcostenco/prism-coder:2b", "new222"),
-            T("prism-coder:2b", "old111"),
+            T("fixture-registry/fixture-coder:sm", "new222"),
+            T("fixture-coder:sm", "old111"),
         ];
         const { deps, copies } = harness([state, state]);
         const out = await convergeModels(deps);
 
-        expect(copies).toContainEqual(["dcostenco/prism-coder:2b", "prism-coder:2b"]);
+        expect(copies).toContainEqual(["fixture-registry/fixture-coder:sm", "fixture-coder:sm"]);
         expect(out.find(o => o.tier === "2b")?.action).toBe("aliased_only");
     });
 
     it("pull that changes bytes re-aliases and reports pulled_and_aliased", async () => {
-        const before = [T("dcostenco/prism-coder:4b", "aaa"), T("prism-coder:4b", "aaa")];
-        const after = [T("dcostenco/prism-coder:4b", "bbb"), T("prism-coder:4b", "aaa")];
+        const before = [T("fixture-registry/fixture-coder:md", "aaa"), T("fixture-coder:md", "aaa")];
+        const after = [T("fixture-registry/fixture-coder:md", "bbb"), T("fixture-coder:md", "aaa")];
         const { deps, copies } = harness([before, after]);
         const out = await convergeModels(deps);
 
-        expect(copies).toContainEqual(["dcostenco/prism-coder:4b", "prism-coder:4b"]);
+        expect(copies).toContainEqual(["fixture-registry/fixture-coder:md", "fixture-coder:md"]);
         expect(out.find(o => o.tier === "4b")?.action).toBe("pulled_and_aliased");
     });
 
     it("up-to-date tier does nothing but a pull check", async () => {
-        const state = [T("dcostenco/prism-coder:9b", "same"), T("prism-coder:9b", "same")];
+        const state = [T("fixture-registry/fixture-coder:lg", "same"), T("fixture-coder:lg", "same")];
         const { deps, pulls, copies } = harness([state, state]);
         const out = await convergeModels(deps);
 
-        expect(pulls).toContain("dcostenco/prism-coder:9b");
+        expect(pulls).toContain("fixture-registry/fixture-coder:lg");
         expect(copies).toHaveLength(0);
         expect(out.find(o => o.tier === "9b")?.action).toBe("up_to_date");
     });
 
     it("never pulls tiers the machine did not install", async () => {
-        const state = [T("dcostenco/prism-coder:4b", "x"), T("prism-coder:4b", "x")];
+        const state = [T("fixture-registry/fixture-coder:md", "x"), T("fixture-coder:md", "x")];
         const { deps, pulls } = harness([state, state]);
         const out = await convergeModels(deps);
 
-        expect(pulls).toEqual(["dcostenco/prism-coder:4b"]);
+        expect(pulls).toEqual(["fixture-registry/fixture-coder:md"]);
         expect(out.find(o => o.tier === "27b")?.action).toBe("skipped_not_installed");
         expect(out.find(o => o.tier === "2b")?.action).toBe("skipped_not_installed");
     });
 
     it("an alias with no source still converges — pull creates the source, then aliases", async () => {
         // A machine that only ever had the local alias (pre-namespace installs).
-        const before = [T("prism-coder:4b", "old")];
-        const after = [T("prism-coder:4b", "old"), T("dcostenco/prism-coder:4b", "fresh")];
+        const before = [T("fixture-coder:md", "old")];
+        const after = [T("fixture-coder:md", "old"), T("fixture-registry/fixture-coder:md", "fresh")];
         const { deps, copies } = harness([before, after]);
         const out = await convergeModels(deps);
 
-        expect(copies).toContainEqual(["dcostenco/prism-coder:4b", "prism-coder:4b"]);
+        expect(copies).toContainEqual(["fixture-registry/fixture-coder:md", "fixture-coder:md"]);
         expect(out.find(o => o.tier === "4b")?.action).toBe("pulled_and_aliased");
     });
 
     it("one tier failing does not stop the others", async () => {
         const state = [
-            T("dcostenco/prism-coder:2b", "a"), T("prism-coder:2b", "a"),
-            T("dcostenco/prism-coder:4b", "b"), T("prism-coder:4b", "b"),
+            T("fixture-registry/fixture-coder:sm", "a"), T("fixture-coder:sm", "a"),
+            T("fixture-registry/fixture-coder:md", "b"), T("fixture-coder:md", "b"),
         ];
-        const { deps, pulls } = harness([state, state, state], { pullFails: ["dcostenco/prism-coder:2b"] });
+        const { deps, pulls } = harness([state, state, state], { pullFails: ["fixture-registry/fixture-coder:sm"] });
         const out = await convergeModels(deps);
 
         expect(out.find(o => o.tier === "2b")?.action).toBe("failed");
-        expect(pulls).toContain("dcostenco/prism-coder:4b");
+        expect(pulls).toContain("fixture-registry/fixture-coder:md");
         expect(out.find(o => o.tier === "4b")?.action).toBe("up_to_date");
     });
 
@@ -113,7 +113,7 @@ describe("convergeModels", () => {
     });
 
     it("dry run reports intent and executes nothing", async () => {
-        const state = [T("dcostenco/prism-coder:4b", "x"), T("prism-coder:4b", "STALE")];
+        const state = [T("fixture-registry/fixture-coder:md", "x"), T("fixture-coder:md", "STALE")];
         const { deps, pulls, copies, logs } = harness([state]);
         (deps as any).dryRun = true;
         await convergeModels({ ...deps, dryRun: true });
@@ -124,11 +124,11 @@ describe("convergeModels", () => {
     });
 });
 
-// ── Local pins survive convergence (found 2026-09-15, before it bit) ──────
+// ── Local pins survive convergence ───────────────────────────────────────
 //
-// scripts/prism-coder-9b.Modelfile rebuilds prism-coder:9b FROM the same weights
+// A local Modelfile rebuilds fixture-coder:lg FROM the same weights
 // with `PARAMETER num_ctx 32768`. That changes the manifest digest and nothing
-// else. The digest rule above would have called the alias stale and cp'd the
+// else. The digest rule above would call the alias stale and cp the
 // unpinned upstream over it on the next converge — silently undoing the pin.
 
 describe("convergeModels — local num_ctx pins", () => {
@@ -136,11 +136,11 @@ describe("convergeModels — local num_ctx pins", () => {
         vi.fn(async (name: string) => table[name] ?? null);
 
     it("a pinned alias on the SAME weights is left alone, not re-aliased", async () => {
-        const state = [T("dcostenco/prism-coder:9b", "e8b71"), T("prism-coder:9b", "d48df")];
+        const state = [T("fixture-registry/fixture-coder:lg", "e8b71"), T("fixture-coder:lg", "d48df")];
         const { deps, copies, logs } = harness([state, state]);
         const out = await convergeModels({ ...deps, tagFacts: facts({
-            "prism-coder:9b": { weightsBlob: "sha256-1c72", pinnedNumCtx: 32768 },
-            "dcostenco/prism-coder:9b": { weightsBlob: "sha256-1c72", pinnedNumCtx: null },
+            "fixture-coder:lg": { weightsBlob: "sha256-1c72", pinnedNumCtx: 32768 },
+            "fixture-registry/fixture-coder:lg": { weightsBlob: "sha256-1c72", pinnedNumCtx: null },
         }) });
         expect(copies, "the pinned alias was overwritten").toEqual([]);
         expect(out.find(o => o.tier === "9b")).toEqual({ tier: "9b", action: "up_to_date", detail: "locally_pinned" });
@@ -148,22 +148,22 @@ describe("convergeModels — local num_ctx pins", () => {
     });
 
     it("a pinned alias on OLD weights is rebuilt, and the lost pin is announced with the re-adopt command", async () => {
-        const state = [T("dcostenco/prism-coder:9b", "new99"), T("prism-coder:9b", "d48df")];
+        const state = [T("fixture-registry/fixture-coder:lg", "new99"), T("fixture-coder:lg", "d48df")];
         const { deps, copies, logs } = harness([state, state]);
         const out = await convergeModels({ ...deps, tagFacts: facts({
-            "prism-coder:9b": { weightsBlob: "sha256-OLD", pinnedNumCtx: 32768 },
-            "dcostenco/prism-coder:9b": { weightsBlob: "sha256-NEW", pinnedNumCtx: null },
+            "fixture-coder:lg": { weightsBlob: "sha256-OLD", pinnedNumCtx: 32768 },
+            "fixture-registry/fixture-coder:lg": { weightsBlob: "sha256-NEW", pinnedNumCtx: null },
         }) });
-        expect(copies).toContainEqual(["dcostenco/prism-coder:9b", "prism-coder:9b"]);
+        expect(copies).toContainEqual(["fixture-registry/fixture-coder:lg", "fixture-coder:lg"]);
         expect(out.find(o => o.tier === "9b")?.detail).toBe("pin_dropped_readopt");
-        expect(logs.some(l => l.includes("ollama create prism-coder:9b -f scripts/prism-coder-9b.Modelfile"))).toBe(true);
+        expect(logs.some(l => l.includes("ollama create fixture-coder:lg -f <the Modelfile that pinned it>"))).toBe(true);
     });
 
     it("with tagFacts present but /api/show unavailable, a digest-mismatched alias is LEFT ALONE and reported", async () => {
-        const state = [T("dcostenco/prism-coder:9b", "e8b71"), T("prism-coder:9b", "d48df")];
+        const state = [T("fixture-registry/fixture-coder:lg", "e8b71"), T("fixture-coder:lg", "d48df")];
         const { deps, copies, logs } = harness([state, state]);
         const out = await convergeModels({ ...deps, tagFacts: async () => null });
-        expect(copies).not.toContainEqual(["dcostenco/prism-coder:9b", "prism-coder:9b"]);
+        expect(copies).not.toContainEqual(["fixture-registry/fixture-coder:lg", "fixture-coder:lg"]);
         expect(out.find(o => o.tier === "9b")?.detail).toBe("tag_facts_unavailable_pin_unknown");
         expect(logs.some(l => l.includes("left alone"))).toBe(true);
     });
@@ -177,19 +177,19 @@ describe("convergeModels — local num_ctx pins", () => {
     });
 
     it("without tagFacts the digest rule still applies (unchanged behaviour for older hosts)", async () => {
-        const state = [T("dcostenco/prism-coder:9b", "e8b71"), T("prism-coder:9b", "d48df")];
+        const state = [T("fixture-registry/fixture-coder:lg", "e8b71"), T("fixture-coder:lg", "d48df")];
         const { deps, copies } = harness([state, state]);
         await convergeModels(deps);
-        expect(copies).toContainEqual(["dcostenco/prism-coder:9b", "prism-coder:9b"]);
+        expect(copies).toContainEqual(["fixture-registry/fixture-coder:lg", "fixture-coder:lg"]);
     });
 
     it("an unpinned alias with a different digest and different weights is still repaired", async () => {
-        const state = [T("dcostenco/prism-coder:2b", "new222"), T("prism-coder:2b", "old111")];
+        const state = [T("fixture-registry/fixture-coder:sm", "new222"), T("fixture-coder:sm", "old111")];
         const { deps, copies } = harness([state, state]);
         await convergeModels({ ...deps, tagFacts: facts({
-            "prism-coder:2b": { weightsBlob: "sha256-OLD", pinnedNumCtx: null },
-            "dcostenco/prism-coder:2b": { weightsBlob: "sha256-NEW", pinnedNumCtx: null },
+            "fixture-coder:sm": { weightsBlob: "sha256-OLD", pinnedNumCtx: null },
+            "fixture-registry/fixture-coder:sm": { weightsBlob: "sha256-NEW", pinnedNumCtx: null },
         }) });
-        expect(copies).toContainEqual(["dcostenco/prism-coder:2b", "prism-coder:2b"]);
+        expect(copies).toContainEqual(["fixture-registry/fixture-coder:sm", "fixture-coder:sm"]);
     });
 });

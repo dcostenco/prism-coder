@@ -262,12 +262,11 @@ describe("subscription-tier skill manifest sync", () => {
       .toBe(snapshot.generation);
   });
 
-  // POSIX-only. Found by adversarial review of the FIRST fix: repairing a
-  // pre-existing directory does nothing about a umask that is STILL restrictive,
-  // because mkdtemp and every nested mkdir then create fresh untraversable
-  // directories. The reviewer reproduced the original split-commit against the
-  // rebuilt dist -- DB committed, disk ENOENT -- through a repaired transaction
-  // base containing a brand-new unusable txn-* directory.
+  // POSIX-only. Repairing a pre-existing directory does nothing about a umask
+  // that is STILL restrictive, because mkdtemp and every nested mkdir then
+  // create fresh untraversable directories — a repaired transaction base can
+  // still contain a brand-new unusable txn-* directory (DB committed, disk
+  // ENOENT).
   it.skipIf(process.platform === "win32")("materializes under a persistent umask that strips owner-execute", async () => {
     // The temp base is made BEFORE the umask changes: root() is harness, not the
     // code under test. Everything below it is created by the sync itself while
@@ -297,11 +296,11 @@ describe("subscription-tier skill manifest sync", () => {
   // there. Ran red on windows-latest with "expected 438 to be 448" before this.
 it.skipIf(process.platform === "win32")("repairs an unusable managed directory to 0o700 without widening access", async () => {
     // Repairing must restore the creation intent, not merely unblock the run.
-    // An earlier version of this fix OR-ed the owner bits onto whatever mode was
-    // there, so 0o606 became 0o706 and the skills root — entitled, paid-tier
-    // content — stayed world-readable on a shared machine. The observed outage
-    // was 0o600, where both forms yield 0o700, so only a mode carrying group or
-    // other bits distinguishes them.
+    // OR-ing the owner bits onto whatever mode was there would turn 0o606 into
+    // 0o706, and the skills root — entitled, paid-tier content — would stay
+    // world-readable on a shared machine. For a 0o600 directory both forms
+    // yield 0o700, so only a mode carrying group or other bits distinguishes
+    // them.
     const agentsSkillsDir = await root();
     const transactionBase = join(dirname(agentsSkillsDir), ".prism-skill-transactions");
     await mkdir(transactionBase, { recursive: true, mode: 0o700 });
@@ -354,17 +353,17 @@ it.skipIf(process.platform === "win32")("materializes when the skills root itsel
   // entered has no Windows analogue and the mode assertion is meaningless
   // there. Ran red on windows-latest with "expected 438 to be 448" before this.
 it.skipIf(process.platform === "win32")("materializes through a pre-existing transaction directory that cannot be entered", async () => {
-    // The 2026-08-10 outage, reproduced. mkdir's mode is masked by the creating
+    // The silent-outage case. mkdir's mode is masked by the creating
     // process's umask, so a umask carrying the owner-execute bit leaves the
     // transaction base at drw------- : readable, writable, impossible to enter.
     // Every mkdtemp inside it then throws EACCES.
     //
-    // The damage was silent because the halves of a sync commit independently:
-    // the config DB recorded the new generation and per-skill digests while no
-    // file was ever written, so the client reported itself current for nine
-    // days while every managed root stayed frozen at older content. A guard
-    // that asks "is this a real directory" and not "can I use it" cannot
-    // recover, because nothing in the loop repairs the mode.
+    // The damage would be silent because the halves of a sync commit
+    // independently: the config DB records the new generation and per-skill
+    // digests while no file is ever written, so the client reports itself
+    // current while every managed root stays frozen. A guard that asks "is
+    // this a real directory" and not "can I use it" cannot recover, because
+    // nothing in the loop repairs the mode.
     const agentsSkillsDir = await root();
     const claudeCodeSkillsDir = join(dirname(agentsSkillsDir), ".claude", "skills");
     const cursorSkillsDir = join(dirname(agentsSkillsDir), ".cursor", "skills");
@@ -426,10 +425,10 @@ it.skipIf(process.platform === "win32")("materializes through a pre-existing tra
   });
 
   it("PRESERVES a hand-edited managed skill instead of overwriting it, and reports the conflict", async () => {
-    // The safety property the 2026-08-04 audit depended on. An operator edits a
-    // Prism-managed skill in place; the next sync recomputes every file digest,
-    // sees it no longer matches the ownership marker, and must classify the
-    // skill as a CONFLICT — preserving the edit rather than replacing it.
+    // The safety property: an operator edits a Prism-managed skill in place;
+    // the next sync recomputes every file digest, sees it no longer matches the
+    // ownership marker, and must classify the skill as a CONFLICT — preserving
+    // the edit rather than replacing it.
     //
     // A refactor that dropped the digest comparison would silently destroy
     // local work on every sync, and nothing else in this suite would notice.
@@ -491,12 +490,12 @@ it.skipIf(process.platform === "win32")("materializes through a pre-existing tra
   });
 
   it("KEEPS UPDATING a skill whose .py grew a __pycache__, and deletes the cache", async () => {
-    // Regression, 2026-09-14: dead-link-prevention silently stopped receiving
-    // updates. Its marker was present and every recorded digest matched — the
-    // whole cause was one file nobody wrote by hand. CPython 3.14 had cached
-    // scripts/check_links.py into __pycache__/ when something imported it, and
-    // the integrity walk counts every file, so the skill read as non-pristine
-    // and every later sync skipped it. Any skill shipping a .py is exposed.
+    // Regression: a skill silently stopped receiving updates. Its marker was
+    // present and every recorded digest matched — the whole cause was one file
+    // nobody wrote by hand. CPython caches scripts it IMPORTS into
+    // __pycache__/, and the integrity walk counts every file, so the skill
+    // reads as non-pristine and every later sync skips it. Any skill shipping
+    // a .py is exposed.
     //
     // Derived bytecode must be PURGED and the skill adopted again, not treated
     // as a local edit worth preserving.
@@ -556,11 +555,10 @@ it.skipIf(process.platform === "win32")("materializes through a pre-existing tra
   });
 
   it("KEEPS UPDATING a skill a file browser dropped .DS_Store into", async () => {
-    // Found by adversarial review of the __pycache__ fix, then reproduced on the
-    // real ~/.agents tree: the first fix was incomplete. Finder writes .DS_Store
-    // into any directory a user merely OPENS, Explorer writes Thumbs.db and
-    // desktop.ini, and each lands exactly the same blow — one untracked file,
-    // skill frozen. Browsing your own skills folder should not stop it updating.
+    // The same class: Finder writes .DS_Store into any directory a user merely
+    // OPENS, Explorer writes Thumbs.db and desktop.ini, and each lands exactly
+    // the same blow — one untracked file, skill frozen. Browsing your own
+    // skills folder should not stop it updating.
     const fixture = await mkdtemp(join(tmpdir(), "prism-dsstore-sync-"));
     roots.push(fixture);
     const agentsSkillsDir = join(fixture, ".agents", "skills");

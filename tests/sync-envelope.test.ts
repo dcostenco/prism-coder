@@ -120,10 +120,9 @@ describe('tamper resistance', () => {
   });
 
   it('collapses relay-malformed inputs to the same EnvelopeError as real tampering', () => {
-    // Adversarial review: base64 is lenient (Buffer.from('', 'base64') is 0
-    // bytes), so a relay can set any nonce to "" — and a low-order epk makes
-    // node's diffieHellman throw a raw OpenSSL error. Both used to escape as
-    // non-EnvelopeError exceptions, breaking the caller contract that a bad
+    // base64 is lenient (Buffer.from('', 'base64') is 0 bytes), so a relay can
+    // set any nonce to "" — and a low-order epk makes node's diffieHellman
+    // throw a raw OpenSSL error. Both must be reported as EnvelopeError: a bad
     // blob is always an EnvelopeError.
     const env = sealFor([dev.raw], plaintext, CTX);
     const zeroNonce = { ...env, n: '' };

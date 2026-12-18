@@ -4,10 +4,10 @@
  * and CODEX_HOME, exactly as `npm install` would, so the assertions cover
  * the artifact that ships and not a re-import of the source.
  *
- * The defect these pin (2026-09 round 9): a Codex hooks.json that no longer
- * parsed was correctly left alone, but the notice still said "installed but
- * NOT yet trusted — press t", sending the operator to /hooks to trust an
- * entry that was never registered.
+ * The defect these pin: a Codex hooks.json that no longer parses is correctly
+ * left alone, so the notice must not say "installed but NOT yet trusted —
+ * press t", sending the operator to /hooks to trust an entry that was never
+ * registered.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
@@ -53,7 +53,7 @@ function runPostinstall(): Promise<{ status: number | null; stderr: string }> {
 
 describe("postinstall notice", () => {
   // No skipIf: an unbuilt tree must FAIL here, not silently pass with the
-  // whole suite skipped (round-10 NIT). CI builds before it tests, and the
+  // whole suite skipped. CI builds before it tests, and the
   // cli-connect suite spawns dist/cli.js under the same contract.
   it("runs against the built artifact — `npm run build` first", () => {
     expect(existsSync(POSTINSTALL), `${POSTINSTALL} is missing — run \`npm run build\` before the tests`).toBe(true);

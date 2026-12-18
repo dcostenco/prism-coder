@@ -4,6 +4,7 @@ import {mkdirSync,readFileSync,writeFileSync,cpSync,chmodSync,openSync,closeSync
 import {resolve} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {configureCodexNativeStartup} from '../dist/connect.js';
+const E2E_MODEL=process.env.PRISM_E2E_MODEL;if(!E2E_MODEL){console.error('set PRISM_E2E_MODEL to the model the proxy serves');process.exit(2);}
 const root=resolve(import.meta.dirname,'..');
 const scratch=resolve(root,'..','prism-factory-native-runs',randomUUID());mkdirSync(scratch,{recursive:true});chmodSync(scratch,0o777);
 for(const file of ['slug.cjs','slug.test.cjs']){cpSync(resolve(root,'examples/factory-filename-fix',file),resolve(scratch,file));chmodSync(resolve(scratch,file),file==='slug.cjs'?0o666:0o444);}
@@ -24,9 +25,9 @@ try{
  execFileSync('docker',['run','-d','--rm','--name',proxy,'--read-only','--user','1000:1000','--cap-drop','ALL','--memory','512m','--network','bridge',proxyImage],{stdio:'ignore'});
  execFileSync('docker',['network','connect','--alias','factory-model-proxy',network,proxy],{stdio:'ignore'});
  const args=['run','-d','--rm','--name',name,'--read-only','--user','1000:1000','--cap-drop','ALL','--memory','1g','--network',network,'--tmpfs','/tmp:rw,noexec,nosuid,size=64m','--tmpfs','/home/node/.prism-mcp:rw,uid=1000,gid=1000,size=64m','-v',`${scratch}:${scratch}:rw`,'-v',`${scratch}/slug.test.cjs:${scratch}/slug.test.cjs:ro`];
- for(const value of ['PRISM_STORAGE=local','PRISM_FORCE_LOCAL=true','PRISM_CONFIG_PATH=/home/node/.prism-mcp/prism-config.db','PRISM_TEXT_PROVIDER=openai','OPENAI_MODEL=prism-coder:4b','OPENAI_API_KEY=local-e2e-key','PRISM_DARK_FACTORY_POLL_MS=2000'])args.push('-e',value);
+ for(const value of ['PRISM_STORAGE=local','PRISM_FORCE_LOCAL=true','PRISM_CONFIG_PATH=/home/node/.prism-mcp/prism-config.db','PRISM_TEXT_PROVIDER=openai',`OPENAI_MODEL=${E2E_MODEL}`,'OPENAI_API_KEY=local-e2e-key','PRISM_DARK_FACTORY_POLL_MS=2000'])args.push('-e',value);
  args.push('--entrypoint','sleep',image,'600');execFileSync('docker',args,{stdio:'ignore'});
- const setup=`const c=await import('/app/dist/storage/configStorage.js');await c.initConfigStorage();for(const [k,v] of Object.entries(${JSON.stringify({openai_api_key:'local-e2e-key',openai_base_url:'http://factory-model-proxy:11434/v1',openai_model:'prism-coder:4b',text_provider:'openai',autoload_projects:'factory-native-host','repo_path:factory-native-host':scratch})}))await c.setSetting(k,v);`;
+ const setup=`const c=await import('/app/dist/storage/configStorage.js');await c.initConfigStorage();for(const [k,v] of Object.entries(${JSON.stringify({openai_api_key:'local-e2e-key',openai_base_url:'http://factory-model-proxy:11434/v1',openai_model:E2E_MODEL,text_provider:'openai',autoload_projects:'factory-native-host','repo_path:factory-native-host':scratch})}))await c.setSetting(k,v);`;
  execFileSync('docker',['exec',name,'node','--input-type=module','-e',setup],{stdio:'ignore'});
  const out=openSync(resolve(scratch,'native-host.jsonl'),'w'),err=openSync(resolve(scratch,'native-host.stderr'),'w');
  let exitStatus=0;

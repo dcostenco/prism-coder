@@ -1,12 +1,12 @@
 /**
  * One definition of "never send this over plaintext".
  *
- * This lived inside storage/index.ts, so only the storage path applied it. When
- * startup hydration began publishing PRISM_SYNALUX_BASE_URL from the settings
- * store, it bypassed the control entirely: a self-hosted portal stored as
- * `http://portal.internal.example` was published unchanged, and the search
- * client then POSTed the query plus `Authorization: Bearer <JWT>` to it in the
- * clear. Measured 2026-09-16.
+ * It must not live only inside storage/index.ts, or only the storage path
+ * applies it. Anything that publishes PRISM_SYNALUX_BASE_URL from the settings
+ * store (startup hydration) would otherwise bypass the control: a self-hosted
+ * portal stored as `http://portal.internal.example` would be published
+ * unchanged, and the search client would POST the query plus
+ * `Authorization: Bearer <JWT>` to it in the clear.
  *
  * Loopback is exempt because there is no network to intercept.
  */

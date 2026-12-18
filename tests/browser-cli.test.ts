@@ -28,6 +28,9 @@ import {
 
 const scriptPath = resolve('scripts/dev/browse.py');
 const python = resolvePythonCommand();
+// The test setup points HOME at an empty folder; the runtime and browser probes below look for
+// the machine's own Python packages and Playwright browser cache, so they run under the real one.
+const probeEnv: NodeJS.ProcessEnv = { ...process.env, HOME: process.env.PRISM_TEST_REAL_HOME || process.env.HOME };
 
 // These suites scrub HOME for isolation. On a machine where playwright lives
 // in the USER site-packages (~/Library/Python/.../site-packages), scrubbing
@@ -40,7 +43,7 @@ const userSitePackages: string = (() => {
   if (!python) return '';
   const r = spawnSync(python.executable,
     [...python.prefixArgs, '-c', 'import site; print(site.getusersitepackages())'],
-    { encoding: 'utf8' });
+    { encoding: 'utf8', env: probeEnv });
   return r.status === 0 ? (r.stdout || '').trim() : '';
 })();
 
@@ -98,7 +101,7 @@ function playwrightBrowserRoot(): string | null {
       'with sync_playwright() as p:',
       ' print(p.chromium.executable_path)',
     ].join('\n')],
-    { encoding: 'utf8', shell: false, timeout: 20_000 },
+    { encoding: 'utf8', shell: false, timeout: 20_000, env: probeEnv },
   );
   if (probe.status !== 0) return null;
   const executable = probe.stdout.trim();
@@ -229,6 +232,17 @@ describe.skipIf(!python)('Prism Browser Python safety helpers', () => {
 
 const browserRoot = playwrightBrowserRoot();
 
+// The live suites below skip when no browser is installed, and a skip stays green. Where a
+// browser is installed on purpose (the CI leg that installs Chromium sets this), a missing
+// one is a failure instead.
+describe.runIf(process.env.PRISM_REQUIRE_BROWSER_TESTS === '1')('required live browser suites', () => {
+  it('finds Python, Playwright and its Chromium, so none of the live suites is silently skipped', () => {
+    expect(python, 'no Python interpreter').toBeTruthy();
+    expect(playwrightRuntimeAvailable, 'Python Playwright is not importable').toBe(true);
+    expect(browserRoot, 'Playwright Chromium is not installed').not.toBeNull();
+  });
+});
+
 describe.skipIf(!python || !browserRoot || !playwrightRuntimeAvailable)('Prism Browser real local acceptance', () => {
   it('reuses a named profile across separate browser launches', async () => {
     const home = makeTempDir('prism-browser-profile-home-');
@@ -329,14 +343,14 @@ describe.skipIf(!python || !browserRoot || !playwrightRuntimeAvailable)('Prism B
 });
 
 // ---------------------------------------------------------------------------
-// Regression contract for the 2026-07-29 adversarial review.
+// Regression contract.
 //
-// Every case below reproduces a defect that was confirmed against the running
-// CLI: silently unapplied stealth, a headless identity leak, a corrupted
-// Object.getOwnPropertyDescriptor, discarded HTTP status, assertions that could
-// not fail, Python reprs instead of JSON, an unenforced --local-only socket
-// boundary, a no-op --cleanup, unvalidated screenshots, unreachable popups,
-// and silent config fallback.
+// Every case below pins a defect class: silently unapplied stealth, a
+// headless identity leak, a corrupted Object.getOwnPropertyDescriptor,
+// discarded HTTP status, assertions that could not fail, Python reprs
+// instead of JSON, an unenforced --local-only socket boundary, a no-op
+// --cleanup, unvalidated screenshots, unreachable popups, and silent config
+// fallback.
 // ---------------------------------------------------------------------------
 
 type Row = Record<string, any>;
@@ -1042,17 +1056,15 @@ describe.skipIf(!python || !browserRoot || !playwrightRuntimeAvailable || !first
 );
 
 describe.skipIf(!python)('screenshot cap is viewport-bound, not viewport-normalizing', () => {
-  // Regression, 2026-08-13: `_enforce_max_edge` shelled straight to `sips -Z`,
-  // which resamples in BOTH directions. Every macOS capture came out at exactly
-  // the cap on its long edge — a 1440x900 viewport was written as 1900x1187 —
-  // so a screenshot asserted as viewport-bound was not evidence of what
-  // rendered, and every acceptance gate built on that assertion was reading a
-  // resampled image. The Pillow branch had always guarded correctly; only the
-  // sips branch upscaled.
+  // Regression: `_enforce_max_edge` must not shell straight to `sips -Z`,
+  // which resamples in BOTH directions. A capture already under the cap would
+  // come out at exactly the cap on its long edge, so a screenshot asserted as
+  // viewport-bound would not be evidence of what rendered, and every
+  // acceptance gate built on that assertion would be reading a resampled
+  // image. The Pillow branch guards correctly; the sips branch must too.
   //
-  // These tests probe pixel dimensions through the same path the fix uses, so
-  // they fail on the pre-fix code (which upscales the small PNG to the cap)
-  // and pass after it.
+  // These tests probe pixel dimensions through the same path the code uses, so
+  // they fail if the small PNG is upscaled to the cap.
   function writePng(dir: string, name: string, width: number, height: number): string {
     const path = join(dir, name);
     const result = runPython([
@@ -1120,9 +1132,8 @@ describe.skipIf(!python)('screenshot cap is viewport-bound, not viewport-normali
 //
 // Chrome guards a user-data-dir with SingletonLock -> "<hostname>-<pid>". A clean
 // exit removes it; a crash does not. The leftover fails every LATER launch against
-// that profile, so one crash locks out every process sharing it. Measured
-// 2026-08-16: a crashed run left "Dmitris-MBP-25638" behind and each subsequent
-// run inherited the failure until the file was removed by hand.
+// that profile, so one crash locks out every process sharing it until the file is
+// removed by hand.
 //
 // These assert on islink(), not exists(): the lock points at a name that is not a
 // real file, so exists() follows the dangling link and reports false for a lock

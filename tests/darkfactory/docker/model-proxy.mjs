@@ -7,7 +7,7 @@ http.createServer(async (req, res) => {
   let size = 0; const chunks = []; for await (const chunk of req) { size += chunk.length; if (size > 65536) { res.writeHead(413); return res.end(); } chunks.push(chunk); }
   try {
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
-    if (req.method === 'POST' && (!body || JSON.parse(body).model !== 'prism-coder:4b')) { res.writeHead(400); return res.end(); }
+    if (req.method === 'POST' && (!body || JSON.parse(body).model !== 'fixture-coder:md')) { res.writeHead(400); return res.end(); }
     const response = await fetch(target, { method: req.method, headers: { 'content-type': req.headers['content-type'] ?? 'application/json' }, body, redirect: 'error', signal: AbortSignal.timeout(120000) });
     const responseBody = Buffer.from(await response.arrayBuffer());
     if (req.method === 'POST') {

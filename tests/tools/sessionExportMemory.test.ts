@@ -770,10 +770,10 @@ describe("sessionExportMemoryHandler — session_export_memory", () => {
      */
 
     it("getLedgerEntries excludes tombstones — forgotten content must not ship in a backup", async () => {
-      // R1 adversarial review 2026-08-18: without deleted_at=is.null the
-      // direct/local export included rows the user had asked
-      // session_forget_memory to erase (GDPR Art. 17), and disagreed with
-      // the portal export path, which always excluded them.
+      // Without deleted_at=is.null the direct/local export would include rows
+      // the user had asked session_forget_memory to erase (GDPR Art. 17), and
+      // would disagree with the portal export path, which always excludes
+      // them.
       await sessionExportMemoryHandler({ project: "test-project", format: "json", output_dir: tempDir });
       expect(storage.getLedgerEntries).toHaveBeenCalledWith({
         project: "eq.test-project",

@@ -5,9 +5,8 @@ import { DeterministicPRNG } from '../../src/sdm/conceptDictionary.ts';
 import { HdcStateMachine } from '../../src/sdm/stateMachine.ts';
 
 /**
- * Regression test suite added per external code review (2026-03-31).
- * Prevents regressions of fixes 1A (density collapse), 1B (PRNG cycle),
- * 2A (getTopK correctness), and migration versioning.
+ * Regression test suite. Prevents regressions of fixes 1A (density collapse),
+ * 1B (PRNG cycle), 2A (getTopK correctness), and migration versioning.
  */
 
 // ─── Deterministic test vector helper ──────────────────────────
@@ -102,7 +101,7 @@ describe('Regression: PRNG Cycle Uniqueness (Fix 1B)', () => {
     // The Weyl sequence guarantees unique SEEDS, but the hash function can
     // map different seeds to the same output (pigeonhole principle).
     // With good mixing, collision rate in 100k outputs should be negligible.
-    // The old broken PRNG (no Weyl) would show ~35% collisions by 100k due to
+    // A broken PRNG (no Weyl) would collide heavily by 100k due to the
     // Birthday Paradox on a cycling 32-bit state. >99.99% unique proves the fix.
     expect(seen.size).toBeGreaterThanOrEqual(99_990);
   });

@@ -1,0 +1,456 @@
+{
+ "evaluator": "routing-feature/1",
+ "version": 2,
+ "task_router": {
+  "local_keywords": [
+   "synthetic text 152",
+   "synthetic text 153",
+   "synthetic text 154",
+   "zzsynword155",
+   "zzsynword156",
+   "zzsynword157",
+   "zzsynword158",
+   "zzsynword159",
+   "zzsynword160",
+   "synthetic text 161",
+   "synthetic text 162",
+   "synthetic text 163",
+   "synthetic text 164",
+   "synthetic text 165",
+   "synthetic text 166",
+   "synthetic text 167",
+   "synthetic text 168",
+   "synthetic text 169",
+   "synthetic text 170",
+   "synthetic text 171",
+   "synthetic text 172",
+   "synthetic text 173",
+   "synthetic text 174",
+   "synthetic text 175",
+   "synthetic text 176",
+   "zzsynword_plain",
+   "zzsynword177",
+   "zzsynword178",
+   "zzsynword179",
+   "synthetic text 180",
+   "synthetic text 181",
+   "synthetic text 182",
+   "synthetic text 183",
+   "synthetic text 184",
+   "synthetic text 185",
+   "synthetic text 186",
+   "synthetic text 187"
+  ],
+  "follow_up_cues": [
+   {
+    "re": "\\bzzsyn188\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn189\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn190\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn191\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn192\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn193\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn194\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn195\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn196\\b",
+    "flags": "i"
+   }
+  ],
+  "leading_connective": {
+   "re": "\\bzzsyn197\\b",
+   "flags": "i"
+  },
+  "anaphor": {
+   "re": "\\bzzsyn198\\b",
+   "flags": "i"
+  },
+  "file_types": {
+   "simple": {
+    "re": "\\bzzsyn199\\b",
+    "flags": "i"
+   },
+   "complex": {
+    "re": "\\bzzsyn200\\b",
+    "flags": "i"
+   }
+  },
+  "functions": {
+   "keywordSignal": [
+    0,
+    0
+   ],
+   "fileCountSignal": [
+    0,
+    3,
+    1,
+    4,
+    0.425,
+    6,
+    0,
+    1
+   ],
+   "fileTypeSignal": [
+    0,
+    0,
+    0,
+    0.425,
+    0,
+    0,
+    0.425,
+    0,
+    0,
+    0.17,
+    0
+   ],
+   "scopeSignal": [
+    "zzsynword201",
+    1,
+    "zzsynword202",
+    0.34,
+    "zzsynword203",
+    0.255,
+    "zzsynword204",
+    0.68,
+    0
+   ],
+   "lengthSignal": [
+    90,
+    1,
+    180,
+    0.425,
+    450,
+    0,
+    1350,
+    0.425,
+    1
+   ],
+   "multiStepSignal": [
+    3,
+    1,
+    1,
+    0.34,
+    0
+   ],
+   "computeRoute": [
+    9,
+    0.425,
+    6,
+    "synthetic text 205",
+    "synthetic text 206",
+    4.675,
+    3.825,
+    1,
+    9,
+    0,
+    0.95,
+    0.55,
+    0.45,
+    1000,
+    1000,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    "synthetic text 207",
+    "zzsynword208"
+   ],
+   "sessionTaskRouteHandler": [
+    "true",
+    1,
+    6,
+    "synthetic text 209",
+    1,
+    6,
+    "synthetic text 210",
+    "synthetic text 211",
+    1,
+    6,
+    "synthetic text 212",
+    6,
+    1,
+    1,
+    0,
+    4.675,
+    3.825,
+    1,
+    1,
+    9,
+    0,
+    0.95,
+    0.55,
+    0.45,
+    1000,
+    1000,
+    "zzsynword213",
+    "zzsynword214"
+   ],
+   "askLocalLlmForRoute": [
+    1800,
+    "synthetic text 215",
+    "synthetic text 216",
+    "synthetic text 217",
+    "synthetic text 218",
+    "synthetic text 219",
+    "synthetic text 220",
+    "synthetic text 221",
+    "synthetic text 222",
+    "synthetic text 223",
+    "synthetic text 224",
+    "route"
+   ]
+  },
+  "experience": {
+   "functions": {
+    "getExperienceBias": [
+     0,
+     0,
+     "synthetic text 225",
+     "synthetic text 226",
+     45,
+     3,
+     "claw",
+     "zzsynword227",
+     "zzsynword228",
+     "zzsynword229",
+     "zzsynword230",
+     "zzsynword231",
+     45,
+     72,
+     0,
+     0,
+     0.425,
+     0.425,
+     3,
+     0,
+     "zzsynword232",
+     "zzsynword233"
+    ]
+   },
+   "constants": {
+    "MIN_SAMPLES": 6,
+    "MAX_BIAS_CAP": 0.128
+   }
+  },
+  "constants": {
+   "WEIGHTS": {
+    "keyword": 0.297,
+    "fileCount": 0.128,
+    "fileType": 0.085,
+    "scope": 0.17,
+    "length": 0.085,
+    "multiStep": 0.085
+   },
+   "BOUNDED_HIGH_COMPLEXITY_CONFIDENCE": 0.722
+  },
+  "defaults": {
+   "confidence_threshold": "0.5"
+  }
+ },
+ "factory_prompt": {
+  "implementation_request": {
+   "re": "\\bzzsyn234\\b",
+   "flags": "i"
+  },
+  "verify_request": {
+   "re": "\\bzzsyn235\\b",
+   "flags": "i"
+  }
+ },
+ "memory_query": {
+  "coding_language": {
+   "re": "\\bzzsyn236\\b",
+   "flags": "i"
+  },
+  "coding_task": {
+   "re": "\\bzzsyn237\\b",
+   "flags": "i"
+  }
+ },
+ "coding_quality": {
+  "implementation_request": {
+   "re": "\\bzzsyn238\\b",
+   "flags": "i"
+  },
+  "strict_source_request": {
+   "re": "\\bzzsyn239\\b",
+   "flags": "i"
+  },
+  "incomplete_implementation_patterns": [
+   {
+    "reason": "zzsynid240",
+    "pattern": {
+     "re": "\\bzzsyn241\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "reason": "zzsynid242",
+    "pattern": {
+     "re": "\\bzzsyn243\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "reason": "zzsynid244",
+    "pattern": {
+     "re": "\\bzzsyn245\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "reason": "zzsynid246",
+    "pattern": {
+     "re": "\\bzzsyn247\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "reason": "zzsynid248",
+    "pattern": {
+     "re": "\\bzzsyn249\\b",
+     "flags": ""
+    }
+   },
+   {
+    "reason": "synthetic text 250",
+    "pattern": {
+     "re": "\\bzzsyn251\\b",
+     "flags": "i"
+    }
+   }
+  ],
+  "required_symbol_patterns": [
+   {
+    "re": "\\bzzsyn252\\b",
+    "flags": "gi"
+   },
+   {
+    "re": "\\bzzsyn253\\b",
+    "flags": "gi"
+   }
+  ],
+  "repair_system_instruction": "synthetic text 254",
+  "repair_guidance": {
+   "code_placeholder": "synthetic text 255",
+   "code_not_implemented": "synthetic text 256",
+   "code_unfinished_reasoning": "synthetic text 257",
+   "code_shape_missing": "synthetic text 258",
+   "code_required_symbol_missing": "synthetic text 259",
+   "python_syntax_error": "synthetic text 260",
+   "python_method_missing_receiver": "synthetic text 261",
+   "python_undefined_private_helper": "synthetic text 262",
+   "constructor_attribute_missing_receiver": "synthetic text 263",
+   "syntax_error": "synthetic text 264",
+   "optional_chain_assignment": "synthetic text 265",
+   "type_not_assignable": "synthetic text 266",
+   "implicit_any_param": "synthetic text 267",
+   "deferred_mutation_returned_sync": "synthetic text 268",
+   "bare_generic": "synthetic text 269",
+   "dict_keys_unpack": "synthetic text 270"
+  }
+ },
+ "memory_greeting": {
+  "greeting_only": {
+   "re": "\\bzzsyn271\\b",
+   "flags": "iu"
+  },
+  "greeting_opening": {
+   "re": "\\bzzsyn272\\b",
+   "flags": "iu"
+  },
+  "assistance_invitation": {
+   "re": "\\bzzsyn273\\b",
+   "flags": "iu"
+  },
+  "substantive_outcome": {
+   "re": "\\bzzsyn274\\b",
+   "flags": "iu"
+  }
+ },
+ "inference": {
+  "scope": {
+   "fast_max": 4,
+   "balanced_max": 7
+  },
+  "budgets": {
+   "coding_repair_attempts": 3,
+   "cloud_history_max_messages": 45,
+   "answer_check": {
+    "think": false,
+    "think_tokens": 922,
+    "output_tokens": 9,
+    "follow_up_tokens": 461,
+    "correction_max_bytes": 360
+   },
+   "role_max_tokens": {
+    "omlx": 3686,
+    "ollama": 922
+   }
+  },
+  "tiers": {
+   "9b": {
+    "prefers_thinking": false,
+    "min_local_tokens": 1843
+   },
+   "4b": {
+    "prefers_thinking": true
+   },
+   "2b": {
+    "prefers_thinking": true
+   }
+  },
+  "ceilings": {
+   "top": "27b"
+  },
+  "functions": {
+   "resolveRequestedModelCeiling": [
+    "9b",
+    "2b",
+    "4b",
+    "code",
+    "route",
+    "chat",
+    "9b"
+   ],
+   "resolveThinkingMode": [
+    "chat"
+   ],
+   "runInferCore": [
+    922,
+    7373,
+    922,
+    7373,
+    7373
+   ]
+  },
+  "second_opinion": {
+   "prompt": "synthetic text 275 {task}",
+   "max_task_chars": 1800
+  }
+ }
+}

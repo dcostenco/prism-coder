@@ -29,10 +29,10 @@ afterAll(() => {
 });
 
 const INSTALLED_ALL = new Set([
-    "prism-coder:27b",
-    "prism-coder:9b",
-    "prism-coder:4b",
-    "prism-coder:2b",
+    "fixture-coder:xl",
+    "fixture-coder:lg",
+    "fixture-coder:md",
+    "fixture-coder:sm",
 ]);
 
 function makeDeps(overrides: Partial<InferDeps>): InferDeps {
@@ -63,10 +63,10 @@ describe("runInfer — local-first cascade", () => {
         });
         const r = await runInfer(args(), deps);
         expect(r.backend).toBe("ollama-27b");
-        expect(r.model_picked).toBe("prism-coder:27b");
+        expect(r.model_picked).toBe("fixture-coder:xl");
         expect(r.output).toBe("pong-27b");
         expect(r.used_cloud).toBe(false);
-        expect(calls).toEqual(["prism-coder:27b"]);
+        expect(calls).toEqual(["fixture-coder:xl"]);
     });
 
     it("falls down to 9B when 27B fails", async () => {
@@ -74,12 +74,12 @@ describe("runInfer — local-first cascade", () => {
         const deps = makeDeps({
             callLocal: async (_url, model) => {
                 calls.push(model);
-                if (model === "prism-coder:27b") return { ok: false as const, reason: "timeout" };
+                if (model === "fixture-coder:xl") return { ok: false as const, reason: "timeout" };
                 return { ok: true as const, text: `pong-${model}` };
             },
         });
         const r = await runInfer(args(), deps);
-        expect(calls).toEqual(["prism-coder:27b", "prism-coder:9b"]);
+        expect(calls).toEqual(["fixture-coder:xl", "fixture-coder:lg"]);
         expect(r.backend).toBe("ollama-9b");
     });
 
@@ -93,13 +93,13 @@ describe("runInfer — local-first cascade", () => {
             },
         });
         const r = await runInfer(args({ model_ceiling: "9b" }), deps);
-        expect(calls).toEqual(["prism-coder:9b"]);
-        expect(r.model_picked).toBe("prism-coder:9b");
+        expect(calls).toEqual(["fixture-coder:lg"]);
+        expect(r.model_picked).toBe("fixture-coder:lg");
     });
 
     it("skips tiers not installed in Ollama", async () => {
         const calls: string[] = [];
-        const partial = new Set(["prism-coder:4b", "prism-coder:2b"]);
+        const partial = new Set(["fixture-coder:md", "fixture-coder:sm"]);
         const deps = makeDeps({
             freemem: () => 30 * GB,
             listTags: async () => partial,
@@ -109,9 +109,9 @@ describe("runInfer — local-first cascade", () => {
             },
         });
         const r = await runInfer(args(), deps);
-        expect(calls).toEqual(["prism-coder:4b"]);
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:27b", reason: "not_pulled" });
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:9b", reason: "not_pulled" });
+        expect(calls).toEqual(["fixture-coder:md"]);
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:xl", reason: "not_pulled" });
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:lg", reason: "not_pulled" });
     });
 
     // 6 GB, not 5: the vision push raised the 4b floor to 5.2 GB.
@@ -125,8 +125,8 @@ describe("runInfer — local-first cascade", () => {
             },
         });
         const r = await runInfer(args(), deps);
-        expect(calls).toEqual(["prism-coder:4b"]);
-        expect(r.model_picked).toBe("prism-coder:4b");
+        expect(calls).toEqual(["fixture-coder:md"]);
+        expect(r.model_picked).toBe("fixture-coder:md");
     });
 
     it("RAM gate: 2 GB free → no local pick, errors with cloud_fallback=false", async () => {
@@ -206,14 +206,14 @@ describe("runInfer — warm-model bypass", () => {
         const calls: string[] = [];
         const deps = makeDeps({
             freemem: () => 2 * GB, // would normally block everything
-            listLoaded: async () => new Set(["prism-coder:27b"]),
+            listLoaded: async () => new Set(["fixture-coder:xl"]),
             callLocal: async (_url, model) => {
                 calls.push(model);
                 return { ok: true as const, text: "warm-27b" };
             },
         });
         const r = await runInfer(args(), deps);
-        expect(calls).toEqual(["prism-coder:27b"]);
+        expect(calls).toEqual(["fixture-coder:xl"]);
         expect(r.backend).toBe("ollama-27b");
         expect(r.output).toBe("warm-27b");
     });
@@ -222,7 +222,7 @@ describe("runInfer — warm-model bypass", () => {
         const calls: string[] = [];
         const deps = makeDeps({
             freemem: () => 2 * GB,
-            listLoaded: async () => new Set(["prism-coder:27b", "prism-coder:9b"]),
+            listLoaded: async () => new Set(["fixture-coder:xl", "fixture-coder:lg"]),
             callLocal: async (_url, model) => {
                 calls.push(model);
                 return { ok: true as const, text: "ok" };
@@ -230,8 +230,8 @@ describe("runInfer — warm-model bypass", () => {
         });
         // ceiling forbids 27B; should pick 9B even though both are warm
         const r = await runInfer(args({ model_ceiling: "9b" }), deps);
-        expect(calls).toEqual(["prism-coder:9b"]);
-        expect(r.model_picked).toBe("prism-coder:9b");
+        expect(calls).toEqual(["fixture-coder:lg"]);
+        expect(r.model_picked).toBe("fixture-coder:lg");
     });
 });
 
@@ -247,7 +247,7 @@ describe("runInfer — L3 grounding verifier integration", () => {
             action: outcome.action,
             finalText: outcome.finalText,
             claims: [],
-            verifierChain: [{ model: "prism-coder:2b", verdict: "ENTAILED" as const, latencyMs: 50 }],
+            verifierChain: [{ model: "fixture-coder:sm", verdict: "ENTAILED" as const, latencyMs: 50 }],
             refusalClaim: outcome.refusalClaim,
         }));
     }
@@ -335,11 +335,11 @@ describe("runInfer — L3 grounding verifier integration", () => {
         await runInfer(args({
             verify: true,
             evidence: [{ source: "x", content: "y" }],
-            verifier_model: "prism-coder:4b",
+            verifier_model: "fixture-coder:md",
             verifier_timeout_ms: 5000,
         }), deps);
         const call = callVerifier.mock.calls[0][0] as any;
-        expect(call.verifierModel).toBe("prism-coder:4b");
+        expect(call.verifierModel).toBe("fixture-coder:md");
         expect(call.timeoutMs).toBe(5000);
     });
 });

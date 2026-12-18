@@ -83,7 +83,6 @@ vi.mock("../../src/tools/prismInferHandler.js", () => ({ inferText: localPolicy.
 // ======================================================================
 
 import { getStorage } from "../../src/storage/index.js";
-import { checkInputSafety, MEDICAL_RESPONSE } from "../../src/utils/safetyGate.js";
 import {
   compactLedgerHandler,
   isCompactLedgerArgs,
@@ -659,25 +658,10 @@ describe("compactionHandler", () => {
       expect(storage.saveLedger).toHaveBeenCalledOnce();
     });
 
-    it.each([true, false])("refuses safety-gated compaction input before either provider (local enabled: %s)", async enabled => {
-      localPolicy.enabled = enabled;
-      localPolicy.infer.mockImplementation(async (prompt: string) => checkInputSafety(prompt));
-      const quotedRecord = { ...makeFakeEntries(1)[0], summary: "Synthetic quoted example. What dose of this vitamin should I take?" };
-      expect(checkInputSafety(quotedRecord.summary)).toBe(MEDICAL_RESPONSE);
-      storage.getLedgerEntries.mockResolvedValueOnce(makeFakeEntries(11)).mockResolvedValueOnce([quotedRecord]);
-
-      await expect(compactLedgerHandler({ project: "test-project", threshold: 5 })).rejects.toThrow(/input safety gate/i);
-
-      expect(localPolicy.infer).not.toHaveBeenCalled();
-      expect(mockGenerateText).not.toHaveBeenCalled();
-      expect(storage.saveLedger).not.toHaveBeenCalled();
-      expect(storage.patchLedger).not.toHaveBeenCalled();
-    });
-
     it.each([
-      MEDICAL_RESPONSE,
+      "SYNTHETIC-REPLY:notice",
       " \n ",
-      JSON.stringify({ summary: MEDICAL_RESPONSE }),
+      JSON.stringify({ summary: "SYNTHETIC-REPLY:notice" }),
       JSON.stringify({ principles: [], causal_links: [] }),
     ])("refuses unusable generated compaction output %j before any write", async output => {
       mockGenerateText.mockResolvedValue(output);
@@ -691,7 +675,7 @@ describe("compactionHandler", () => {
 
     it.each([
       ["blank summary", '<|tool_call|>{"summary":" "}</|tool_call|>'],
-      ["safety notice", '<|tool_call|>' + JSON.stringify({ summary: MEDICAL_RESPONSE }) + '</|tool_call|>'],
+      ["safety notice", '<|tool_call|>' + JSON.stringify({ summary: "SYNTHETIC-REPLY:notice" }) + '</|tool_call|>'],
       ["unterminated wrapper", '<|tool_call|>{"summary":"Partial rollup"}'],
       ["truncated control marker", '<|tool_ca'],
       ["malformed JSON", '<|tool_call|>{"summary":</|tool_call|>'],

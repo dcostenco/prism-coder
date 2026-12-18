@@ -1,11 +1,9 @@
 /**
  * prism_infer image support.
  *
- * Measured 2026-08-14: the whole local set was repackaged to restore vision
- * (9b/4b/2b now report `vision`), yet prism_infer had NO image parameter — so
- * the capability was unreachable through the routing path every caller uses.
- * A screenshot could only be judged by bypassing infer and calling ollama
- * directly, which skips Layer 1, entitlements, RAM gating and telemetry.
+ * The local set reports `vision`, so prism_infer needs an image parameter:
+ * otherwise a screenshot could only be judged by bypassing infer and calling
+ * ollama directly, which skips Layer 1, entitlements, RAM gating and telemetry.
  */
 import { describe, it, expect, vi } from "vitest";
 import { isPrismInferArgs, prepareImages, tiersSupportingVision } from "../../src/tools/prismInferHandler.js";
@@ -44,22 +42,22 @@ describe("prepareImages", () => {
 
 describe("vision tier gating", () => {
   it("keeps only vision-capable tiers when images are present", async () => {
-    const probe = vi.fn(async (_u: string, m: string) => m.includes("27b") ? false : true);
-    const tiers = await tiersSupportingVision("http://x", ["prism-coder:27b", "prism-coder:9b"], probe);
-    expect(tiers).toEqual(["prism-coder:9b"]);
+    const probe = vi.fn(async (_u: string, m: string) => m.includes(":xl") ? false : true);
+    const tiers = await tiersSupportingVision("http://x", ["fixture-coder:xl", "fixture-coder:lg"], probe);
+    expect(tiers).toEqual(["fixture-coder:lg"]);
   });
   it("treats an unprobeable model as NOT vision-capable (fail safe)", async () => {
     const probe = vi.fn(async () => { throw new Error("ollama down"); });
-    expect(await tiersSupportingVision("http://x", ["prism-coder:9b"], probe)).toEqual([]);
+    expect(await tiersSupportingVision("http://x", ["fixture-coder:lg"], probe)).toEqual([]);
   });
 });
 
-describe("round-1 review findings", () => {
+describe("image argument handling", () => {
   it("charges image tokens against the tier context budget", async () => {
     const { estimateImageTokens, IMAGE_TOKEN_ESTIMATE } = await import("../../src/tools/prismInferHandler.js");
-    // Measured live 2026-08-14: one 1206x2622 screenshot = ~3,100 prompt tokens.
-    // The 9b/27b tiers advertise ctxTokens 4_096, so TWO images cannot fit and
-    // the ctx gate must know that — it previously counted only the text prompt.
+    // One large screenshot costs thousands of prompt tokens, so TWO images
+    // exceed a 4_096-token window and the ctx gate must count more than the
+    // text prompt.
     expect(IMAGE_TOKEN_ESTIMATE).toBeGreaterThanOrEqual(2_500);
     expect(estimateImageTokens(2)).toBeGreaterThan(4_096);
     expect(estimateImageTokens(0)).toBe(0);
@@ -76,7 +74,7 @@ describe("round-1 review findings", () => {
   });
 });
 
-describe("round-2: the 27b must stay reachable for text/coding", () => {
+describe("the largest tier must stay reachable for text/coding", () => {
   it("vision filtering does NOT apply when no images are supplied", async () => {
     const { isPrismInferArgs } = await import("../../src/tools/prismInferHandler.js");
     // Guard the contract: a text call carries no images, so the ladder is
@@ -103,7 +101,7 @@ const ENTERPRISE_ENTITLEMENTS: PrismEntitlements = {
 };
 import { beforeEach, afterAll } from "vitest";
 const GB = 1024 ** 3;
-const ALL = new Set(["prism-coder:27b", "prism-coder:9b", "prism-coder:4b", "prism-coder:2b"]);
+const ALL = new Set(["fixture-coder:xl", "fixture-coder:lg", "fixture-coder:md", "fixture-coder:sm"]);
 function deps(o: Partial<InferDeps> = {}): InferDeps {
   return {
     freemem: () => 30 * GB,
@@ -125,42 +123,20 @@ beforeEach(() => { _setCacheForTest(ENTERPRISE_ENTITLEMENTS, 60_000); });
 afterAll(() => { _resetEntitlementsForTest(); });
 
 describe("infer chain with screenshots", () => {
-  it("routes an image request to a vision tier and forwards the images", async () => {
-    const seen: Array<string[] | undefined> = [];
-    const r = await runInfer(
-      { prompt: "what is occluded?", images: [B64], mode: "chat", task_complexity: 5 },
-      deps({
-        // The 4b classifier must see too — Layer 1 now refuses to classify an
-        // image it cannot look at, so a happy-path mock has to grant it vision.
-        probeVision: async () => true,
-        callLocal: async (_u, _m, _p, _s, _mt, _t, _to, _th, images) => {
-          seen.push(images);
-          return { ok: true as const, text: "YES — Sources & Citations", doneReason: "stop" };
-        },
-      }));
-    // Largest-first. Smallest-first was tried twice and settled against on
-    // measurement: on a real 2992x1800 capture the 2b costs ~10.5s (not the
-    // ~2s a rendered image suggested), and on handwriting both small tiers
-    // transcribe 555-0182 as 655-0182 while the 9b reads it correctly.
-    expect(r.model_picked).toContain("9b");
-    expect(seen[0]).toEqual([B64]);          // images actually reached the model
-  });
 
   it("SKIPS a text-only tier rather than showing it a prompt about an image it never got", async () => {
     const tried: string[] = [];
     const r = await runInfer(
       { prompt: "what is occluded?", images: [B64], mode: "chat", task_complexity: 9 },
       deps({
-        probeVision: async (_u, m) => !m.includes("27b"),   // 27b text-only, like production
+        probeVision: async (_u, m) => !m.includes(":xl"),   // 27b text-only, like production
         callLocal: async (_u, m) => { tried.push(m); return { ok: true as const, text: "ok", doneReason: "stop" }; },
       }));
     expect(r.output.length).toBeGreaterThan(0);
-    expect(tried.some(m => m.includes("27b"))).toBe(false); // never handed the image prompt
-    // This was briefly weakened to "any vision tier" during the smallest-first
-    // experiment. That was reverted, so the assertion goes back to naming the
-    // tier that actually serves — an any-of-three check passes under orderings
-    // this file exists to catch.
-    expect(tried.some(m => m.includes("9b"))).toBe(true);
+    expect(tried.some(m => m.includes(":xl"))).toBe(false); // never handed the image prompt
+    // The assertion names the tier that actually serves — an any-of-three
+    // check passes under orderings this file exists to catch.
+    expect(tried.some(m => m.includes(":lg"))).toBe(true);
   });
 
   it("stays LOCAL-FIRST when the ceiling tier lacks RAM — degrades to 9b, never the cloud", async () => {
@@ -174,13 +150,13 @@ describe("infer chain with screenshots", () => {
         callCloud: async () => { cloudCalls++; return { ok: false as const, reason: "should_not_be_called" }; },
       }));
     expect(r.used_cloud).toBe(false);
-    expect(tried.some(m => m.includes("27b"))).toBe(false);
-    expect(tried.some(m => m.includes("9b"))).toBe(true);
+    expect(tried.some(m => m.includes(":xl"))).toBe(false);
+    expect(tried.some(m => m.includes(":lg"))).toBe(true);
     expect(cloudCalls).toBe(0);
   });
 });
 
-describe("round-2 review findings", () => {
+describe("image routing edge cases", () => {
   it("treats a Windows path as a path, not as base64", async () => {
     // The CLI ships cross-platform. `C:\Users\...\shot.png` fails the
     // startsWith("/") test, so it was passed through as if it WERE image
@@ -190,7 +166,7 @@ describe("round-2 review findings", () => {
   });
 });
 
-describe("round-3 review: security + privacy", () => {
+describe("security + privacy", () => {
   it("reads the image through a single handle (no stat/read TOCTOU)", async () => {
     // CodeQL js/file-system-race (high): stat() then readFile() lets the path
     // be swapped between check and use. The size check must apply to the SAME
@@ -214,7 +190,7 @@ describe("round-3 review: security + privacy", () => {
   });
 });
 
-describe("round-5 review findings", () => {
+describe("image request validation", () => {
   it("caps images in AGGREGATE, not just per image", async () => {
     const { prepareImages, MAX_IMAGE_BYTES_TOTAL } = await import("../../src/tools/prismInferHandler.js");
     const { writeFileSync, mkdtempSync } = await import("node:fs");

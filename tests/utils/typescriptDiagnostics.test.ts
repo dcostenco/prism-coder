@@ -58,10 +58,9 @@ describe("it never reports what is merely missing context", () => {
     }
 
     it("does not let a lib type shadow the snippet's own class", () => {
-        // Measured while building this: checking against the DOM lib made a
-        // snippet's own `Node` class collide with the DOM's, producing twelve
-        // phantom errors. The default lib is es2022 WITHOUT the DOM for exactly
-        // this reason.
+        // Checking against the DOM lib would make a snippet's own `Node` class
+        // collide with the DOM's, producing phantom errors. The default lib is
+        // es2022 WITHOUT the DOM for exactly this reason.
         const code = `
 export class Node<K, V> {
   constructor(public key: K, public value: V) {}
@@ -110,8 +109,8 @@ export class E {
 }`;
 
     it("catches the counter that never counts — no type checker expresses this", () => {
-        // From the first multi-turn benchmark: three listeners, two async,
-        // emit() returned 1 because .then() runs after the return.
+        // Three listeners, two async: emit() returned 1 because .then() runs
+        // after the return.
         expect(findDeferredMutationReturnedSync(BUGGY))
             .toContain("deferred_mutation_returned_sync");
     });
@@ -192,9 +191,8 @@ export class E {
 
 describe("attacking the allowlist from the other direction", () => {
     /**
-     * Round 1 of adversarial review on the checker itself. Two findings, both
-     * the failure the allowlist was supposed to prevent, arriving by routes the
-     * allowlist did not anticipate.
+     * Two failures the allowlist was supposed to prevent, arriving by routes
+     * the allowlist did not anticipate.
      */
 
     it("does not blame the snippet for an implicit any caused by an unresolved import", () => {
@@ -248,11 +246,10 @@ export const c: Config = { anything: true };`)).toEqual([]);
 
 describe("a parse failure indicts only what was meant as code", () => {
     /**
-     * Round 2 of adversarial review. Adding `syntax_error` made the UNFENCED
-     * path dangerous: prose that happens to contain a type annotation is
-     * classified as TypeScript, fails to parse, and the whole answer is
-     * rejected. That is a rejection of a CORRECT answer, the worst class of
-     * false positive, and it did not exist before syntax reporting was added.
+     * Adding `syntax_error` makes the UNFENCED path dangerous: prose that
+     * happens to contain a type annotation is classified as TypeScript, fails
+     * to parse, and the whole answer is rejected. That is a rejection of a
+     * CORRECT answer, the worst class of false positive.
      *
      * A fenced block was meant as code, so failing to parse indicts it.
      * Unfenced text is ambiguous, so it must not. Ambiguity favours the caller.
@@ -283,5 +280,41 @@ describe("a parse failure indicts only what was meant as code", () => {
         // Callers that do not know are treated as code; the gate passes the
         // real answer from extractCode.
         expect(typecheckSnippet("export const x: number = ;")).toEqual(["syntax_error"]);
+    });
+});
+
+describe("a React component (TSX) is checked as TSX", () => {
+    // Every snippet parsed as snippet.ts, where JSX does not parse, would make a correct component draft fail the coding gate as
+    // ts_static_contract:syntax_error and be "repaired" twice.
+    const COMPONENT = [
+        "export default function StatusBadge({ status }: { status: 'draft' | 'approved' | 'archived' }) {",
+        "  const labels: Record<'draft' | 'approved' | 'archived', string> = { draft: 'Draft', approved: 'Approved', archived: 'Archived' };",
+        "  return <span className={`badge badge-${status}`}>{labels[status]}</span>;",
+        "}",
+    ].join("\n");
+    it("a correct component produces nothing", () => {
+        expect(typecheckSnippet(COMPONENT)).toEqual([]);
+        expect(typecheckSnippet("export const Empty = () => <div />;")).toEqual([]);
+    });
+    it("a component that does not parse even as TSX is still a syntax error", () => {
+        expect(typecheckSnippet("export const Broken = () => <div>{</div>;")).toEqual(["syntax_error"]);
+    });
+    it("an angle-bracket cast (valid TS, not TSX) still parses as TS", () => {
+        expect(typecheckSnippet("export function f(x: unknown): number { return (<number>x) + 1; }")).toEqual([]);
+    });
+});
+
+describe("TSX by fence language and JSX shape", () => {
+    it("an unclosed element in a tsx block is a syntax error", () => {
+        // Unlabelled, the same text is a valid TS type assertion (`<div>oops`); only the tsx fence makes it an element.
+        expect(typecheckSnippet("export const F = () => <div>oops;", true, "tsx")).toEqual(["syntax_error"]);
+    });
+    it("a fragment and a custom element are valid TSX", () => {
+        expect(typecheckSnippet("export const F = () => <>hi</>;")).toEqual([]);
+        expect(typecheckSnippet("export const F = () => <my-widget/>;")).toEqual([]);
+        expect(typecheckSnippet("export const F = () => <>hi</>;", true, "tsx")).toEqual([]);
+    });
+    it("a block fenced as ts is checked as TS only", () => {
+        expect(typecheckSnippet("export const F = () => <div />;", true, "ts")).toEqual(["syntax_error"]);
     });
 });

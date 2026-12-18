@@ -1,6 +1,6 @@
 {
   "name": "prism-mcp-server",
-  "version": "20.22.5",
+  "version": "20.23.0",
   "mcpName": "io.github.dcostenco/prism-coder",
   "description": "Persistent session memory for AI coding agents that never leaves your machine — including the on-device model that reasons over it. Restores your prior decisions, open TODOs, and changed files across sessions; adds associative recall of related past work, semantic drift detection, and local inference. Local-first by default. Works with Claude Code, Cursor, and Codex.",
   "module": "index.ts",
@@ -14,6 +14,7 @@
   },
   "files": [
     "dist",
+    "config/local-defaults.json",
     "scripts/dev/browse.py",
     "docs/prism-browser.md"
   ],
@@ -22,7 +23,7 @@
     "prebuild": "npm run clean",
     "build": "tsc && npm run chmod-bins",
     "chmod-bins": "node -e \"['dist/cli.js','dist/server.js','dist/utils/universalImporter.js'].forEach(f => { try { require('fs').chmodSync(f, 0o755); } catch (e) { console.warn('chmod skipped', f, e.message); } })\"",
-    "prepublishOnly": "node scripts/check-no-private-content.mjs && node scripts/private-identifier-scan.mjs && node scripts/check-publish-clean.mjs && npm run build",
+    "prepublishOnly": "node scripts/check-publish-clean.mjs && npm run build",
     "lint:dashboard": "node scripts/lint-dashboard-es5.cjs",
     "check:lockfile": "node scripts/check-lockfile-drift.mjs",
     "start": "node dist/server.js",
@@ -30,8 +31,6 @@
     "test:watch": "vitest",
     "test:load": "vitest run tests/load/",
     "test:ci": "vitest run --reporter=junit --outputFile=test-results.xml",
-    "test:routing:live": "npm run build && node scripts/prism-infer-live-test.mjs",
-    "test:routing:models": "npm run build && node scripts/prism-infer-live-test.mjs --infer",
     "test:mcp": "node ./test_cross_mcp.js",
     "import": "node dist/utils/universalImporter.js",
     "postinstall": "node -e \"import('./dist/postinstall.js').catch(()=>{})\""

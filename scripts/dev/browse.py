@@ -135,9 +135,8 @@ def clear_stale_singleton_locks(profile_dir) -> bool:
     Chrome guards a user-data-dir with `SingletonLock`, a symlink whose target is
     `<hostname>-<pid>`. A clean exit removes it; a crash does not. The leftover then
     fails every LATER launch against that profile, so a single crash becomes a
-    permanent outage for every process sharing the profile -- measured 2026-08-16,
-    where one crashed run left `SingletonLock -> Dmitris-MBP-25638` and each
-    subsequent run inherited the failure until the file was removed by hand.
+    permanent outage for every process sharing the profile until the file is
+    removed by hand.
 
     Only a provably dead owner is cleared:
 

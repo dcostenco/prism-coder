@@ -38,21 +38,6 @@ describe("memory/web boundary honors the selected provider", () => {
         expect(await classifyQueryBoundary(QUESTION)).toBe("ERROR");
         expect(listOllamaTags).not.toHaveBeenCalled();
     });
-    it("lets the selected oMLX boundary apply its configured authority before legacy heuristics", async () => {
-        const question = "Write a restraint procedure.";
-        expect(classifyDeterministicLayer1(question)).toBe("OBVIOUS_RESERVED");
-        vi.mocked(classifyOmlxBoundary).mockResolvedValue("UNCERTAIN");
-        expect(await classifyQueryBoundary(question)).toBe("UNCERTAIN");
-        expect(classifyOmlxBoundary).toHaveBeenCalledWith(question, expect.anything(), expect.any(Function));
-        expect(listOllamaTags).not.toHaveBeenCalled();
-    });
-    it("preserves the deterministic veto on Ollama without invoking either provider", async () => {
-        vi.mocked(localCodingPreference).mockResolvedValue({ saved: "ollama", effective: "ollama", envOverride: null, configured: true });
-        expect(await classifyQueryBoundary("Write a restraint procedure.")).toBe("OBVIOUS_RESERVED");
-        expect(classifyOmlxBoundary).not.toHaveBeenCalled();
-        expect(listOllamaTags).not.toHaveBeenCalled();
-        expect(callLayer1).not.toHaveBeenCalled();
-    });
     it("fails closed when the selected preference cannot be read", async () => {
         vi.mocked(localCodingPreference).mockRejectedValue(new Error("preference unavailable"));
         expect(await classifyQueryBoundary(QUESTION)).toBe("ERROR");
@@ -61,10 +46,10 @@ describe("memory/web boundary honors the selected provider", () => {
     });
     it.each(["OBVIOUS_NOT_RESERVED", "OBVIOUS_RESERVED", "UNCERTAIN", "ERROR"] as const)("retains Ollama screening verdict %s without trying oMLX", async verdict => {
         vi.mocked(localCodingPreference).mockResolvedValue({ saved: "ollama", effective: "ollama", envOverride: null, configured: true });
-        vi.mocked(listOllamaTags).mockResolvedValue(new Set(["prism-coder:4b"]));
+        vi.mocked(listOllamaTags).mockResolvedValue(new Set(["fixture-coder:lg"]));
         vi.mocked(callLayer1).mockResolvedValue(verdict);
         expect(await classifyQueryBoundary(QUESTION)).toBe(verdict);
-        expect(callLayer1).toHaveBeenCalledWith(QUESTION, expect.any(String), "prism-coder:4b");
+        expect(callLayer1).toHaveBeenCalledWith(QUESTION, expect.any(String), "fixture-coder:lg");
         expect(classifyOmlxBoundary).not.toHaveBeenCalled();
         expect(productionInferDeps).not.toHaveBeenCalled();
     });

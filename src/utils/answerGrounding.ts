@@ -13,6 +13,7 @@
  *   UNGROUNDED  cloud when allowed, else withheld;
  *   ERROR/UNFIT unchecked: the same.
  */
+import { served } from "./thinPolicy.js";
 
 export type AnswerGroundingVerdict = "GROUNDED" | "UNGROUNDED" | "ERROR";
 export interface GroundingTurn { role: "user" | "assistant"; content: string }
@@ -60,18 +61,18 @@ export function parseGroundingVerdict(reply: string): AnswerGroundingVerdict {
 }
 
 /** The check reasons before its verdict. */
-export const ANSWER_GROUNDING_THINK = true;
+export const ANSWER_GROUNDING_THINK = (): boolean => served<boolean>("routing-feature", "inference.budgets.answer_check.think");
 /** Reasoning plus the one-word reply. */
-export const ANSWER_GROUNDING_THINK_TOKENS = 1_024;
+export const ANSWER_GROUNDING_THINK_TOKENS = (): number => served<number>("routing-feature", "inference.budgets.answer_check.think_tokens");
 /** Past this the answer is unchecked: cloud, or withheld. */
 export const ANSWER_GROUNDING_TIMEOUT_MS = 10_000;
 /** The one-word reply alone: a longer reply ends on "length" and is an ERROR. */
-export const ANSWER_GROUNDING_OUTPUT_TOKENS = 8;
+export const ANSWER_GROUNDING_OUTPUT_TOKENS = (): number => served<number>("routing-feature", "inference.budgets.answer_check.output_tokens");
 export const ANSWER_GROUNDING_RETRY_TIMEOUT_MS = 8_000;
 /** Room the size bound keeps for the one follow-up turn: the arithmetic
  *  correction, or the retry's closing turns around the reasoning it replays
  *  (that reasoning is already counted in ANSWER_GROUNDING_THINK_TOKENS). */
-export const ANSWER_GROUNDING_FOLLOW_UP_TOKENS = 512;
+export const ANSWER_GROUNDING_FOLLOW_UP_TOKENS = (): number => served<number>("routing-feature", "inference.budgets.answer_check.follow_up_tokens");
 
 /**
  * The request's size as a bound on its tokens: its UTF-8 bytes. A byte-level
@@ -148,7 +149,7 @@ export function arithmeticSlips(policy: AnswerCheckPolicy, text: string, sources
 }
 /** Most bytes of correction text: bytes bound tokens, so with the one-word
  *  first reply and the turn markup it stays inside ANSWER_GROUNDING_FOLLOW_UP_TOKENS. */
-export const ARITHMETIC_CORRECTION_MAX_BYTES = 400;
+export const ARITHMETIC_CORRECTION_MAX_BYTES = (): number => served<number>("routing-feature", "inference.budgets.answer_check.correction_max_bytes");
 /** The one re-ask after an arithmetic slip, stating the correct figures: as
  *  many slips as fit ARITHMETIC_CORRECTION_MAX_BYTES, or null when not even
  *  one does (then no re-ask is sent). */
@@ -159,7 +160,7 @@ export function arithmeticCorrection(policy: AnswerCheckPolicy, slips: readonly 
     for (const s of slips) {
         // Functions, not strings: "$&", "$'", "$`" or "$$" in a replacement string is a pattern, not text.
         const line = c.line.replace("{expression}", () => s.expression).replace("{correct}", () => s.correct).replace("{stated}", () => s.stated);
-        if (Buffer.byteLength(wrap([...lines, line]), "utf8") > ARITHMETIC_CORRECTION_MAX_BYTES) break;
+        if (Buffer.byteLength(wrap([...lines, line]), "utf8") > ARITHMETIC_CORRECTION_MAX_BYTES()) break;
         lines.push(line);
     }
     return lines.length ? wrap(lines) : null;

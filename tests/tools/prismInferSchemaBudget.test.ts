@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { PRISM_INFER_TOOL } from "../../src/tools/prismInferHandler.js";
 
-// Codex (codex-rs/tools/src/json_schema.rs, v0.146) re-serialises every MCP
-// input schema through its JsonSchema struct and, when the compact JSON is
-// over MAX_COMPACT_TOOL_SCHEMA_BYTES, runs `strip_schema_descriptions` as the
-// first compaction pass: EVERY parameter description is dropped and the Codex
-// model sees only names, types and enums. Proven on the wire 2026-09-16:
-// session_detect_drift (2,133 bytes) rendered a `//` comment per parameter,
-// prism_infer (5,812 bytes at the time) rendered none. Keep this tool under
-// the budget so `messages` keeps its contract text on Codex.
+// Codex re-serialises every MCP input schema through its JsonSchema struct
+// and, when the compact JSON is over a size budget, runs
+// `strip_schema_descriptions` as the first compaction pass: EVERY parameter
+// description is dropped and the Codex model sees only names, types and enums.
+// Keep this tool under the budget so `messages` keeps its contract text on
+// Codex.
 const CODEX_MAX_COMPACT_TOOL_SCHEMA_BYTES = 5_000;
 const HEADROOM = 200;
 

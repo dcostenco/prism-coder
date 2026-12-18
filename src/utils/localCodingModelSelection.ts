@@ -1,3 +1,5 @@
+import { decide } from "./thinPolicy.js";
+import { DecisionModuleUnavailable } from "./decisionModule.js";
 import { localCodingRecommendation } from "./localCodingRecommendation.js";
 import { configuredOmlxModel, inspectOmlxCodingModels } from "./omlxProvider.js";
 import { inspectOllamaCodingModels, selectedOllamaCodingModel, type LocalCodingModelObservation } from "./ollamaCodingModels.js";
@@ -25,11 +27,12 @@ const defaults: SelectionDependencies = { recommend: localCodingRecommendation,
     ollamaModels: inspectOllamaCodingModels, ollamaChoice: selectedOllamaCodingModel };
 const positive = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
 
-/** Generic local selection; recommendation ranking stays with the remote service. */
+/** Local selection of an unassigned coding model: which ceilings allow it and the order candidates are tried are the decision module's;
+ *  discovery, probes and cancellation are the client's. */
 export async function selectUnassignedCodingModel(options: LocalCodingSelection,
     overrides: Partial<SelectionDependencies> = {}): Promise<string> {
-    if (options.backend === "omlx" && options.ceiling !== "27b") throw new Error("omlx_model_ceiling");
-    if (!["2b", "4b", "9b", "27b"].includes(options.ceiling)) throw new Error("local_coding_model_unavailable");
+    const refused = decide<string | null>("codingSelectionAllowed", options.backend, options.ceiling);
+    if (refused !== null) throw new Error(refused);
     const deps = { ...defaults, ...overrides };
     const deadline = Math.min(options.deadlineMs, Date.now() + LOCAL_CODING_SELECTION_MS);
     if (!Number.isFinite(deadline) || deadline <= Date.now()) throw new Error("local_coding_selection_timeout");
@@ -70,14 +73,13 @@ export async function selectUnassignedCodingModel(options: LocalCodingSelection,
             check();
             if (options.backend === "omlx") return true;
             try { await deps.ollamaChoice(options.ollamaUrl, id, options.ceiling, undefined, probe); check(); return true; }
-            catch { check(); return false; }
+            catch (e) { if (e instanceof DecisionModuleUnavailable) throw e; check(); return false; }   // a failed decision is not a rejected candidate
         };
-        if (hint && models.some(model => model.id === hint) && await eligible(hint)) return hint;
-        const ordered = [...models].sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.weightBytes! - b.weightBytes!
-            || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        for (const model of ordered) {
+        // The order candidates are tried in is the decision module's; each is probed here.
+        const ordered = decide<string[]>("codingCandidateOrder", models.map(m => ({ id: m.id, loaded: m.loaded, weightBytes: m.weightBytes! })), hint);
+        for (const id of ordered) {
             check();
-            if (await eligible(model.id)) return model.id;
+            if (await eligible(id)) return id;
         }
         throw new Error("local_coding_model_unavailable");
     };

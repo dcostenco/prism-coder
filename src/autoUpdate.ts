@@ -1,7 +1,7 @@
 /**
  * `prism update` / `prism autoupdate` — unattended-safe package updates.
  *
- * Why this is NOT `prism connect` on a timer (design review 2026-08-14):
+ * Why this is NOT `prism connect` on a timer:
  * connect writes host configuration and expects hosts to be closed — a
  * condition no scheduler can guarantee. This module's whole authority is
  * `npm install -g prism-mcp-server@<latest>`:
@@ -31,9 +31,9 @@ export interface PackageUpdateDeps {
   /** Version of the CLI process making the request. Used only as a fallback. */
   currentVersion: string;
   /** Version of the globally INSTALLED package — the artifact this command
-   *  actually updates. Measured 2026-08-14: comparing the running CLI instead
-   *  let `prism update` report "current" from a 20.12.0 checkout while the
-   *  installed package sat at 20.11.1 and never moved. */
+   *  actually updates. Comparing the running CLI instead would let
+   *  `prism update` report "current" from a newer checkout while the
+   *  installed package sat at an older version and never moved. */
   installedVersion?: () => string;
   /** Fetch the latest published version; throws on network failure. */
   fetchLatest?: () => string;
@@ -226,10 +226,10 @@ function xmlEscape(value: string): string {
 /** The PATH a scheduled run needs. launchd hands an agent a minimal
  *  PATH (/usr/bin:/bin:/usr/sbin:/sbin) that excludes /usr/local/bin and
  *  /opt/homebrew/bin — where node and npm live on a standard macOS install.
- *  Measured 2026-08-14: without this the agent died at `env: node: No such
- *  file or directory` before running a single line of Prism. The directory
- *  of the interpreter running this code leads, because that is provably the
- *  node the operator uses. */
+ *  Without this the agent dies at `env: node: No such file or directory`
+ *  before running a single line of Prism. The directory of the interpreter
+ *  running this code leads, because that is provably the node the operator
+ *  uses. */
 export function schedulerPath(execPath: string = process.execPath): string {
   const lastSlash = execPath.lastIndexOf("/");
   const nodeDir = lastSlash > 0 ? execPath.slice(0, lastSlash) : "/usr/local/bin";
@@ -300,7 +300,7 @@ export function autoupdateStatus(): AutoupdateStatus {
       // Deliberately "may not run", not "cannot": launchd's default PATH does
       // contain /usr/bin, so an operator whose node lives there is fine. On a
       // standard install (Homebrew, /usr/local) it never runs. Claiming a
-      // certain failure we have not measured on THIS machine would be the same
+      // certain failure we have not verified on THIS machine would be an
       // overclaim in the other direction.
       : "enabled, but this agent predates the PATH fix and may not run (launchd's default PATH omits /usr/local/bin and /opt/homebrew/bin) — re-run `prism autoupdate enable` to repair",
   };

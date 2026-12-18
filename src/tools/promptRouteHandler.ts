@@ -1,19 +1,17 @@
 /**
  * session_route_prompt — mid-session skill routing.
  *
- * THE GAP THIS CLOSES (2026-08-12). Skill routing runs at session_bootstrap,
- * which by instruction happens on the first turn. Long sessions are where the
- * work actually is: an eight-hour session was asked six times for a UI/UX
- * review, and even after the routing table learned those phrasings, nothing
- * could deliver the skill — the ask arrived at turn ~530 and routing had run
- * at turn 1. The agent substituted source-grep assertions for rendered
- * evidence and shipped six reactive patches.
+ * THE GAP THIS CLOSES. Skill routing runs at session_bootstrap, which by
+ * instruction happens on the first turn. Long sessions are where the work
+ * actually is: a request that arrives hundreds of turns after routing ran
+ * (for example a UI/UX review) would otherwise get no skill, and the agent
+ * would substitute weaker evidence for the rule it should have followed.
  *
  * WHY THIS IS A TOOL AND NOT AUTOMATIC. An MCP server never sees the user's
  * prompt; the protocol only carries what a tool call carries. Truly automatic
- * per-prompt injection needs a HOST hook, which the operator has ruled out.
- * This is the honest approximation: the model passes the prompt, we match it
- * on-device and return only what is genuinely new.
+ * per-prompt injection needs a HOST hook. This is the honest approximation:
+ * the model passes the prompt, we match it on-device and return only what is
+ * genuinely new.
  *
  * CHEAP BY CONSTRUCTION, because an instruction to call it every turn is only
  * affordable if the common answer is nearly free:
@@ -30,20 +28,17 @@ import { debugLog } from "../utils/logger.js";
 /** Never return more than this many bodies in one call. */
 export const MAX_ROUTED_SKILLS = 3;
 /** Hard ceiling on returned characters, so one call cannot flood the window.
- *  Sized from measurement, not taste: the UI-review bundle
- *  (visual-screenshot-verification + playwright-screenshot-discipline +
- *  verified-shipping) is ~24.5k, and at 24k the third — the EVIDENCE-CLAIM
- *  rules, arguably the one that matters most at the merge moment — was
- *  reported "matched, not injected" on the first UI turn of a live session.
- *  A cap that trims the bundle it was built for is mis-sized. */
+ *  Sized so the largest skill bundle a single prompt can legitimately match
+ *  fits whole: a cap that trims the bundle it was built for would report a
+ *  matched skill (including the evidence-claim rules) as "matched, not
+ *  injected". */
 export const MAX_ROUTED_CHARS = 30_000;
 /** What a HOST will actually hand the model inline from a hook. Claude Code
  *  hard-caps hook additionalContext at 10,000 chars — over that, the full text
- *  goes to a file and the model gets a 2KB preview (three live instances
- *  observed 2026-08-13: 13.2/18/18.9KB injections, all offloaded). Codex
- *  truncates at ~2,500 tokens by default. MAX_ROUTED_CHARS bounds the PAYLOAD;
- *  this bounds what may ride INLINE through a hook — anything larger must be
- *  our own offload file with an imperative pointer, not the host's silent one. */
+ *  goes to a file and the model gets a short preview. Codex truncates at
+ *  ~2,500 tokens by default. MAX_ROUTED_CHARS bounds the PAYLOAD; this bounds
+ *  what may ride INLINE through a hook — anything larger must be our own
+ *  offload file with an imperative pointer, not the host's silent one. */
 export const HOOK_INLINE_SAFE_CHARS = 9_800;
 
 export interface PromptRouteDeps {
@@ -89,10 +84,9 @@ export interface PromptRouteResult {
 
 /**
  * Turns a host delivers as if a person typed them, although no person wrote
- * them. Measured 2026-09-23 over 30 days of Claude Code sessions: most of the
- * prompt hook's skill loads came from these turns, and few of those loads
- * helped the task. A reviewer agent's report that mentions Supabase is not a
- * request for the Supabase skill.
+ * them. Routing skills off these turns loads skills that do not help the task:
+ * a reviewer agent's report that mentions Supabase is not a request for the
+ * Supabase skill.
  *
  * Matched at the START only, never as a substring: a person who pastes a
  * notification after their own words still routes. Tags are matched without
@@ -193,7 +187,7 @@ export async function routePrompt(
   for (const name of selected) {
     // Select by the authorization source, not by which body happens to be
     // non-empty. Otherwise an unentitled local same-name skill could expose a
-    // stale paid body left in the cache after a downgrade.
+    // stale body left in the cache after a downgrade.
     const platformAuthorized = entitled.has(name);
     const body = (platformAuthorized
       ? await deps.getBody(name).catch(() => "")
@@ -224,8 +218,7 @@ export async function routePrompt(
   // The overflow list is CAPPED: the header feeds reshapeForInlineBudget's
   // base text, whose budget guarantee (and the pointer's first-2KB placement)
   // holds only if the header is bounded. An unbounded list of matched names
-  // was measured at 12,950 chars for a 400-skill match — over the host cap
-  // before a single body was added.
+  // could exceed the host cap before a single body was added.
   const overflowShown = overflow.slice(0, 8);
   const overflowNote =
     overflow.length > 0
@@ -283,10 +276,9 @@ export function reshapeForInlineBudget(
   // POINTER FIRST. Recoverability outranks prose order: skill names are
   // unbounded (portal manifest, unvalidated), so any text placed before the
   // pointer can push it past the ~2KB preview a host shows for offloaded
-  // context — or under the final clamp, slice it off entirely. Round-2 review
-  // measured both: 200-char names put the pointer at offset ~2,374 with the
-  // clamp never firing. With the pointer leading, its path sits within the
-  // first ~120 chars no matter what the header does.
+  // context — or under the final clamp, slice it off entirely. With the
+  // pointer leading, its path sits within the first ~120 chars no matter what
+  // the header does.
   const pieces: string[] = [];
   if (offloadPath) {
     pieces.push(
@@ -299,10 +291,9 @@ export function reshapeForInlineBudget(
   // Loud-failure footer when there is no offload file to point at — a
   // silently dropped skill is the defect this feature exists for. The reserve
   // is an EXACT FIXPOINT over the skipped set, not a bound: reserving for all
-  // delivered names was measured skipping a body that previously fit (188
-  // wasted chars), and a guessed constant was measured overrunning by 99.
-  // The skipped set only grows as the reserve grows, so this converges in at
-  // most blocks+1 rounds.
+  // delivered names would skip a body that fits, and a guessed constant can
+  // overrun. The skipped set only grows as the reserve grows, so this
+  // converges in at most blocks+1 rounds.
   const footerFor = (names: string[]) =>
     `\n\n**Not inlined (host size cap, offload unavailable): ${names.join(", ")} — fetch each with knowledge_search and follow it before proceeding.**`;
   const base = pieces.join("\n\n");

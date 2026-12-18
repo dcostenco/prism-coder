@@ -7,23 +7,22 @@
  * a multi-GB download with no progress bar reads as a hang, and ollama's
  * own progress output is better than anything we would reimplement.
  *
- * Adversarial review 2026-08-18 (pre-20.14.0), two findings fixed here:
+ * 1. SINGLE DAEMON TARGET: listTags reads /api/tags from PRISM_LOCAL_LLM_URL
+ *    while the spawned `ollama` CLI would otherwise target whatever
+ *    OLLAMA_HOST the user's shell had (default localhost). On a machine with
+ *    a remote Ollama, convergence would read tags from one daemon and
+ *    pull/re-alias against another. The spawn env pins OLLAMA_HOST to the
+ *    SAME url the tags came from — one daemon, one truth.
  *
- * 1. SPLIT-BRAIN DAEMON TARGETING: listTags read /api/tags from
- *    PRISM_LOCAL_LLM_URL while the spawned `ollama` CLI targeted whatever
- *    OLLAMA_HOST the user's shell had (default localhost). On a machine
- *    with a remote Ollama, convergence read tags from one daemon and
- *    pulled/re-aliased against another. The spawn env now pins OLLAMA_HOST
- *    to the SAME url the tags came from — one daemon, one truth.
- *
- * 2. SILENT MULTI-GB DOWNLOADS: connect gave no warning before pulling.
- *    Measured the day this shipped: the registry 27b had just changed
- *    bytes, so every 27b holder's first converge pulls ~16 GB. The plan
- *    is now announced up front, with the --no-models escape hatch named,
- *    before any network transfer starts.
+ * 2. NO SILENT MULTI-GB DOWNLOADS: a model whose registry bytes changed means
+ *    a large pull on the next converge. The plan is announced up front, with
+ *    the --no-models escape hatch named, before any network transfer starts.
  */
 import { spawn } from "node:child_process";
-import { convergeModels, type TierOutcome, MODEL_NAMESPACE, LOCAL_PREFIX, CONVERGE_TIERS } from "./utils/modelConverge.js";
+import { convergeModels, convergeNames, type TierOutcome, convergeTiers, convergeTiersOrUnavailable } from "./utils/modelConverge.js";
+import { getThinSafetyPolicy, importHeldDecisionModule } from "./utils/inferencePolicy.js";
+import { decisionsAvailable } from "./utils/thinPolicy.js";
+import { modelCatalogue } from "./utils/ollamaCatalogue.js";
 
 const OLLAMA_URL = process.env.PRISM_LOCAL_LLM_URL || "http://localhost:11434";
 
@@ -52,6 +51,21 @@ function runOllama(args: string[], inheritStdio: boolean): Promise<void> {
 }
 
 export async function runOllamaConverge(opts: { dryRun?: boolean } = {}): Promise<TierOutcome[]> {
+    // The tier names come from the served model catalogue. Without it no tier can be named, so say so rather than
+    // reporting every tier as not installed.
+    await getThinSafetyPolicy("model_catalogue").catch(() => null);
+    if (!modelCatalogue()) {
+        console.log("\nModel convergence skipped: the model catalogue is not available (sign in to Synalux in the Prism dashboard (`prism dashboard`, Account)).");
+        return [];
+    }
+    // Which size classes are tiers is the decision module's: load and import it now (a fresh process has neither), and say so when it is
+    // not available rather than reporting an empty convergence.
+    await getThinSafetyPolicy("decision_module").catch(() => null);
+    await importHeldDecisionModule();
+    if (!decisionsAvailable() || convergeTiersOrUnavailable() === null) {
+        console.log("\nModel convergence skipped: Prism's decision data from Synalux is not available (sign in to Synalux in the Prism dashboard (`prism dashboard`, Account)).");
+        return [];
+    }
     // Announce the plan BEFORE any network transfer: which tiers are
     // installed (and will be checked), that pulls can be large, and how to
     // opt out. A 16 GB download must never be the first sign convergence
@@ -62,8 +76,8 @@ export async function runOllamaConverge(opts: { dryRun?: boolean } = {}): Promis
         if (res.ok) {
             const data = (await res.json()) as { models?: Array<{ name: string }> };
             const names = new Set((data.models ?? []).map((m) => m.name));
-            installedTiers = CONVERGE_TIERS.filter(
-                (t) => names.has(`${MODEL_NAMESPACE}:${t}`) || names.has(`${LOCAL_PREFIX}:${t}`),
+            installedTiers = convergeTiers().filter(
+                (t) => { const n = convergeNames(t); return !!n && (names.has(n.source) || names.has(n.alias)); },
             );
         }
     } catch {

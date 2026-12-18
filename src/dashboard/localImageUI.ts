@@ -22,7 +22,7 @@ const IMAGE_INPUT_TEXT = Object.freeze({
 
 export function localImagePanelHTML(): string {
     return `<div class="setting-section" style="margin-top:24px">Image model</div>
-      <p class="setting-desc" id="local-image-boundary">Save a separate model for image tasks. oMLX requests check the server image-input capability before inference. Selected Ollama image execution is unavailable. Leave the backend unset to keep existing image routing. Advertised vision support is not a passed image test.</p>
+      <p class="setting-desc" id="local-image-boundary">Save a separate model for image tasks. oMLX requests check the server image-input capability before inference. Ollama requests use the selected model only when Ollama reports it can see images. Leave the backend unset to keep existing image routing. Advertised vision support is not a passed image test.</p>
       <form id="local-image-form" onsubmit="saveLocalImages(event)" style="display:grid;gap:12px;margin-top:14px">
         <label class="setting-label" for="local-image-backend">Preferred image backend</label>
         <select class="setting-select" id="local-image-backend" style="width:100%;max-width:100%" disabled><option value="">Not selected</option><option value="omlx">oMLX</option><option value="ollama">Ollama</option></select>

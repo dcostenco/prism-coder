@@ -137,7 +137,7 @@ export async function isAuthenticated(
       const verifyOpts: JWTVerifyOptions = {
         clockTolerance: 30,
         // audience + issuer are REQUIRED when JWKS is configured — prevents
-        // cross-service token confusion (adversarial review H1, 2026-06-12).
+        // cross-service token confusion.
         audience: config.jwtAudience || "prism-mcp",
         issuer: config.jwtIssuer || "https://synalux.ai",
       };

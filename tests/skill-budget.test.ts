@@ -1,5 +1,5 @@
 /**
- * Skill-delivery budgeting tests (local-first plan v2 Phase 1).
+ * Skill-delivery budgeting tests.
  * Policy: protected always inline; prompt-matched next; tail by priority;
  * overflow listed by name, never silently dropped.
  */
@@ -62,11 +62,11 @@ describe('assembleSkillBlock', () => {
       entry({ name: 'skipped-two', content: K(1000) }),
     ], 200);
     expect(r.block).toContain('SKILLS NOT INLINED');
-    // The overflow manifest is an INSTRUCTION, not metadata. The 2026-08-11
-    // incident: verified-shipping sat name-only in this list while an agent
-    // claimed UI fixes it never rendered — the passive wording invited
-    // skipping. The message must bind the agent to consult the governing
-    // skill before completion claims, and must name the mechanism.
+    // The overflow manifest is an INSTRUCTION, not metadata. A skill that
+    // sits name-only in this list while an agent makes claims it never
+    // verified is the failure: passive wording invites skipping. The message
+    // must bind the agent to consult the governing skill before completion
+    // claims, and must name the mechanism.
     expect(r.block).toContain('RULES YOU ARE BOUND BY');
     expect(r.block).toContain('before any completion claim');
     expect(r.block).toContain('Skill tool');
@@ -85,8 +85,8 @@ describe('assembleSkillBlock', () => {
   });
 
   it('realistic v26 shape: 13 protected (real size spread) + 19 tail under the standard budget', () => {
-    // Real v26 protected sizes (repo-measured, chars): floor stays below 39k —
-    // deliberately larger than the 8,400-char skill tranche (60% of 14k).
+    // Protected floor sizes: the floor stays below its ceiling —
+    // deliberately larger than the 8,400-char skill tranche (60% of a 4k-token response).
     const protSizes = [2513, 2173, 5000, 1619, 1462, 2092, 1896, 1683, 2186, 7066, 3913, 3354, 4035];
     const entries: SkillEntryForBudget[] = protSizes.map((n, i) =>
       entry({ name: `prot${i}`, protected: true, priority: i, content: K(n) }));
@@ -102,7 +102,7 @@ describe('assembleSkillBlock', () => {
     expect(r.block.length).toBeLessThan(52_000);                         // floor + tranche + manifest
   });
 
-  it('INCIDENT 2026-08-11: a prompt-matched skill inlines even when the floor alone exceeds the budget', () => {
+  it('a prompt-matched skill inlines even when the floor alone exceeds the budget', () => {
     // An agent shipped unverified UI claims while verified-shipping — prompt-
     // matched for its task — sat name-only in overflow. Routing gave it rank;
     // the accounting bug made rank irrelevant. This is the shape that must
@@ -122,11 +122,10 @@ describe('assembleSkillBlock', () => {
 });
 
 /**
- * 2026-08-01 regression: resolveSkillBudgetChars previously returned
- * POSITIVE_INFINITY whenever max_tokens was absent — the documented default,
- * and therefore the common call shape. Routing v25 (76 -> 95 skills) then grew
- * the unbudgeted block to 91,578 chars, past the host tool-result cap, and the
- * host diverted the WHOLE response to a file: the agent got no context at all.
+ * resolveSkillBudgetChars must not return POSITIVE_INFINITY when max_tokens is
+ * absent — the documented default, and therefore the common call shape. An
+ * unbudgeted block can grow past the host tool-result cap, and the host then
+ * diverts the WHOLE response to a file: the agent gets no context at all.
  */
 describe('resolveSkillBudgetChars', () => {
   const LEVELS = ['quick', 'standard', 'deep'] as const;
@@ -141,7 +140,7 @@ describe('resolveSkillBudgetChars', () => {
   it.each(LEVELS)('never returns a value assembleSkillBlock treats as unbudgeted (%s)', (level) => {
     // The contract coupling that matters: assembleSkillBlock reads <= 0 and
     // non-finite as "inline everything", so either would silently restore the
-    // incident while still looking like a configured number.
+    // unbudgeted behaviour while still looking like a configured number.
     const budget = resolveSkillBudgetChars(undefined, level);
     const oversized = { content: 'y'.repeat(budget + 5_000), protected: false } as const;
 
@@ -179,9 +178,8 @@ describe('resolveSkillBudgetChars', () => {
 
   it('the standard default IS the 60% tranche of a 4k-token response — the comment\'s derivation, executable', () => {
     // DEFAULT_SKILL_BUDGET_CHARS documents its 8,400 as "60% of a 4k-token
-    // response at 3.5 chars/token". An earlier comment said "60% of 14k
-    // tokens" — that arithmetic is in tokens, and resizing the constant to
-    // match it would have tripled the tranche (29,400 chars). Pin the units.
+    // response at 3.5 chars/token". That arithmetic is in chars; reading it as
+    // tokens would triple the tranche. Pin the units.
     expect(resolveSkillBudgetChars(4_000, 'standard')).toBe(DEFAULT_SKILL_BUDGET_CHARS.standard);
     expect(resolveSkillBudgetChars(14_000, 'standard')).not.toBe(DEFAULT_SKILL_BUDGET_CHARS.standard);
     expect(resolveSkillBudgetChars(14_000, 'standard')).toBe(29_400);

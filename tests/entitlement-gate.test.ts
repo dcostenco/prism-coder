@@ -1,12 +1,10 @@
 /**
  * The access gate lives in prism_infer and is driven by the plan tier.
  *
- * Leak found 2026-08-14: clampCeiling returned the CALLER'S requested tier
- * whenever the PLAN's ceiling was unrecognised. The portal was shipping
- * '14b' (standard) and '32b' (advanced/enterprise) — tiers the client retired —
- * so for every paid plan the gate silently evaporated and the request decided
- * its own ceiling. An entitlement the client cannot parse must never grant
- * MORE than the free floor.
+ * clampCeiling must never return the CALLER'S requested tier when the PLAN's
+ * ceiling is unrecognised, or the gate silently evaporates for every paid plan
+ * and the request decides its own ceiling. An entitlement the client cannot
+ * parse must never grant MORE than the free floor.
  */
 import { describe, it, expect } from "vitest";
 import { clampCeiling, FREE_ENTITLEMENTS } from "../src/utils/entitlements.js";
@@ -29,10 +27,11 @@ describe("clampCeiling — plan tier is the gate", () => {
     expect(clampCeiling("14b", "9b")).toBe("9b");
   });
 
-  it("an unrecognised plan uses the fallback cap and preserves a lower caller ceiling", () => {
-    expect(clampCeiling("27b", "14b")).toBe(FREE_ENTITLEMENTS.model_ceiling);
-    expect(clampCeiling("27b", "32b")).toBe(FREE_ENTITLEMENTS.model_ceiling);
-    expect(clampCeiling("9b", "8b")).toBe("9b");
+  it("an unrecognised plan ceiling takes the smallest ceiling, whatever the caller asks", () => {
+    expect(clampCeiling("27b", "14b")).toBe("2b");
+    expect(clampCeiling("27b", "32b")).toBe("2b");
+    expect(clampCeiling("9b", "8b")).toBe("2b");
+    expect(clampCeiling(undefined, "8b")).toBe("2b");
   });
 });
 
@@ -41,7 +40,7 @@ import { runInfer } from "../src/tools/prismInferHandler.js";
 import { _setCacheForTest, _resetEntitlementsForTest } from "../src/utils/entitlements.js";
 
 const GB = 1024 ** 3;
-const ALL = new Set(["prism-coder:27b", "prism-coder:9b", "prism-coder:4b", "prism-coder:2b"]);
+const ALL = new Set(["fixture-coder:xl", "fixture-coder:lg", "fixture-coder:md", "fixture-coder:sm"]);
 function ent(ceiling: string): any {
   return {
     plan: "standard", model_ceiling: ceiling, daily_infer_limit: 1e5, max_tokens: 4096, max_seats: 5,
@@ -69,28 +68,26 @@ async function tiersTried(planCeiling: string, requested?: string): Promise<stri
 describe("prism_infer enforces the gate end-to-end", () => {
   it("a 9b plan never reaches the 27b, even when the caller asks for it", async () => {
     const tried = await tiersTried("9b", "27b");
-    expect(tried.some(m => m.includes("27b"))).toBe(false);
-    expect(tried.some(m => m.includes("9b"))).toBe(true);
+    expect(tried.some(m => m.includes(":xl"))).toBe(false);
+    expect(tried.some(m => m.includes(":lg"))).toBe(true);
   });
 
   it("a 4b plan never reaches the 9b", async () => {
     const tried = await tiersTried("4b", "27b");
-    expect(tried.some(m => m.includes("27b") || m.includes("9b"))).toBe(false);
-    expect(tried.some(m => m.includes("4b"))).toBe(true);
+    expect(tried.some(m => m.includes(":xl") || m.includes(":lg"))).toBe(false);
+    expect(tried.some(m => m.includes(":md"))).toBe(true);
   });
 
   it("a 27b plan does reach the 27b", async () => {
-    expect((await tiersTried("27b", "27b")).some(m => m.includes("27b"))).toBe(true);
+    expect((await tiersTried("27b", "27b")).some(m => m.includes(":xl"))).toBe(true);
   });
 
-  it("a RETIRED plan tier ('14b') gets the free floor, never more", async () => {
-    // Since 2026-09-26 the free floor has no model cap (the local model runs on
-    // the user's own machine), so the floor is the whole ladder; the guard is
-    // that an unparseable ceiling grants exactly what a free user gets.
+  it("a RETIRED plan tier ('14b') gets the smallest ceiling, never the uncapped no-account default", async () => {
     const ladder = ["2b", "4b", "9b", "27b"];
-    const floor = ladder.indexOf(FREE_ENTITLEMENTS.model_ceiling);
+    const floor = 0;
     const tried = await tiersTried("14b", "27b");
-    const tiers = tried.map(m => ladder.indexOf(m.split(":")[1]));
+    const SIZE: Record<string, string> = { sm: "2b", md: "4b", lg: "9b", xl: "27b" };   // the fixture catalogue's tags by size class
+    const tiers = tried.map(m => ladder.indexOf(SIZE[m.split(":")[1]]));
     expect(tiers.length).toBeGreaterThan(0);
     expect(Math.max(...tiers)).toBe(floor);   // up to the free floor, never past it
   });

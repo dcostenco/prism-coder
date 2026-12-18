@@ -26,6 +26,7 @@ import { inferText, prismInferHandler } from "../../src/tools/prismInferHandler.
 import { localCodingPreference } from "../../src/utils/localCodingPreference.js";
 import { selectUnassignedCodingModel } from "../../src/utils/localCodingModelSelection.js";
 import { FREE_ENTITLEMENTS, getEntitlements } from "../../src/utils/entitlements.js";
+import { reloadThinPolicies } from "../fixtures/thinPolicySynthetic.js";
 
 describe("default production coding entrypoints", () => {
     beforeEach(() => {
@@ -45,6 +46,7 @@ describe("default production coding entrypoints", () => {
         vi.stubEnv("PRISM_LOCAL_LLM_URL", "http://network-ollama.test:11434");
         try {
             vi.resetModules();
+            await reloadThinPolicies();
             const { inferText } = await import("../../src/tools/prismInferHandler.js");
             const { getEntitlements } = await import("../../src/utils/entitlements.js");
             const { localCodingPreference } = await import("../../src/utils/localCodingPreference.js");
@@ -65,6 +67,7 @@ describe("default production coding entrypoints", () => {
         vi.stubEnv("PRISM_LOCAL_LLM_URL", "http://network-ollama.test:11434");
         try {
             vi.resetModules();
+            await reloadThinPolicies();
             const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
             const { getEntitlements } = await import("../../src/utils/entitlements.js");
             expect(await prismInferHandler({ prompt: "Describe a saved project decision.", mode: "chat",

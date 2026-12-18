@@ -15,6 +15,8 @@
 import { openai } from '@ai-sdk/openai';
 import { streamText, convertToModelMessages, type UIMessage } from 'ai';
 import { loadProjectContext, saveTurnToLedger } from '@/lib/prism-client';
+// Prism's packaged local-first defaults (config/local-defaults.json at the repository root).
+import defaults from "../../../../../config/local-defaults.json";
 
 export const maxDuration = 60;
 
@@ -41,7 +43,7 @@ export async function POST(req: Request) {
     : 'You are a helpful assistant.';
 
   const result = streamText({
-    model: openai('gpt-4o-mini'),
+    model: openai(process.env.OPENAI_MODEL ?? defaults.text.openai),   // Prism's packaged default unless OPENAI_MODEL is set
     system: systemPrompt,
     messages: convertToModelMessages(messages),
     // 2. Persist a tiny ledger entry once the stream completes. onFinish

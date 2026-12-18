@@ -60,7 +60,7 @@ afterEach(async () => {
 });
 
 const local = (over: Record<string, unknown> = {}) => ({
-  backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false,
+  backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false,
   prompt_tokens: 1_000, completion_tokens: 500, latency_ms: 900, ...over,
 });
 
@@ -96,7 +96,7 @@ describe('queryLocalSavings — what counts as displaced', () => {
     await appendInferMetricBatch([
       local(),
       { backend: 'refused', model: null, used_cloud: false, prompt_tokens: 50_000, completion_tokens: 0 },
-      { backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false,
+      { backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false,
         gate_outcome: 'refused', prompt_tokens: 50_000, completion_tokens: 0 },
     ]);
     const s = await queryLocalSavings();
@@ -114,13 +114,13 @@ describe('queryLocalSavings — what counts as displaced', () => {
 
   it('breaks down by model, local rows only', async () => {
     await appendInferMetricBatch([
-      local({ model: 'prism-coder:9b' }),
-      local({ model: 'prism-coder:4b', prompt_tokens: 10, completion_tokens: 20 }),
-      { backend: 'cloud', model: 'prism-coder:9b', used_cloud: true, prompt_tokens: 77_777, completion_tokens: 1 },
+      local({ model: 'fixture-coder:lg' }),
+      local({ model: 'fixture-coder:md', prompt_tokens: 10, completion_tokens: 20 }),
+      { backend: 'cloud', model: 'fixture-coder:lg', used_cloud: true, prompt_tokens: 77_777, completion_tokens: 1 },
     ]);
     const s = await queryLocalSavings();
-    expect(s!.by_model['prism-coder:9b']).toEqual({ calls: 1, prompt_tokens: 1_000, completion_tokens: 500 });
-    expect(s!.by_model['prism-coder:4b']).toEqual({ calls: 1, prompt_tokens: 10, completion_tokens: 20 });
+    expect(s!.by_model['fixture-coder:lg']).toEqual({ calls: 1, prompt_tokens: 1_000, completion_tokens: 500 });
+    expect(s!.by_model['fixture-coder:md']).toEqual({ calls: 1, prompt_tokens: 10, completion_tokens: 20 });
   });
 
   it('honours the since-timestamp window', async () => {
@@ -162,7 +162,7 @@ describe('undercount honesty counters', () => {
   it('counts local rows carrying no token data at all', async () => {
     await appendInferMetricBatch([
       local(),
-      { backend: 'ollama-9b', model: 'prism-coder:9b', used_cloud: false },
+      { backend: 'ollama-9b', model: 'fixture-coder:lg', used_cloud: false },
     ]);
     const s = await queryLocalSavings();
     expect(s!.local_calls).toBe(2);
@@ -187,9 +187,8 @@ describe('undercount honesty counters', () => {
 /**
  * The no-currency contract, shared so every rendered surface can assert it.
  *
- * Adversarial review C2 measured that the original two regexes passed
- * "≈4 dollars", "42 cents saved", "¥300", "0.42 EUR" — i.e. the guard only
- * killed the literal-$ mutant it was built against. This version covers
+ * A guard of two regexes would pass "≈4 dollars", "42 cents saved", "¥300",
+ * "0.42 EUR" — i.e. it would only kill a literal-$ mutant. This version covers
  * symbols, ISO codes, and spelled-out currency words, and the meta-test below
  * proves it against exactly those leaked shapes.
  */
@@ -200,7 +199,7 @@ function assertNoCurrency(text: string): void {
 }
 
 describe('no-currency guard is not vacuous', () => {
-  it('rejects every money-rendering shape the review measured as leaking', () => {
+  it('rejects every money-rendering shape that leaks currency', () => {
     for (const leak of [
       'saved you $4.20', '≈4 dollars', 'roughly 4 euros', '42 cents saved',
       '0.42 EUR', '0.42 GBP', '¥300', '₹30', 'price: 4.20', 'about 2 bucks',
@@ -227,9 +226,9 @@ describe('rendering', () => {
     renderSavings((await queryLocalSavings())!, period).text;
 
   it('states both axes of the basis without contradicting itself', async () => {
-    // Adversarial review C3: the first cut said "upper bound" three lines above
-    // "the real total is higher" about the same number. The fix names the axes:
-    // measured tokens are a floor; displacement is the upper-bound assumption.
+    // The basis must not say "upper bound" three lines above "the real total
+    // is higher" about the same number. It names the axes: measured tokens are
+    // a floor; displacement is the upper-bound assumption.
     await appendInferMetricBatch([local()]);
     const text = await render();
     expect(text).toMatch(/token count is measured — a floor/i);
@@ -274,7 +273,7 @@ describe('rendering', () => {
     expect(abbreviate(1_000_000)).toBe('1.0M');
     expect(abbreviate(NaN)).toBe('0');
     expect(abbreviate(-5)).toBe('0');
-    // Round-2 review: billion scale must not render "1000M".
+    // billion scale must not render "1000M".
     expect(abbreviate(999_999_999)).toBe('1.0B');
     expect(abbreviate(1_500_000_000)).toBe('1.5B');
     expect(abbreviate(999_499_000)).toBe('999M');
@@ -287,7 +286,7 @@ describe('session view', () => {
     // cloudTokensSavedEst - totalCompletionTokens, but totalCompletionTokens
     // spans cloud calls too, so any cloud call corrupted the split. The cloud
     // call below has a large completion count precisely to catch that.
-    recordInference({ backend: 'ollama-9b', model_picked: 'prism-coder:9b', used_cloud: false,
+    recordInference({ backend: 'ollama-9b', model_picked: 'fixture-coder:lg', used_cloud: false,
       latency_ms: 100, prompt_tokens: 1_000, completion_tokens: 200 });
     recordInference({ backend: 'cloud', model_picked: 'synalux', used_cloud: true,
       latency_ms: 100, prompt_tokens: 5_000, completion_tokens: 9_000 });
@@ -318,7 +317,7 @@ describe('session view', () => {
     // read >10x higher in 'session' than in 'month'/'all'. The first cut
     // hardcoded the session caveat counters to zero, so it structurally could
     // not disclose this. Now it must.
-    recordInference({ backend: 'ollama-9b', model_picked: 'prism-coder:9b', used_cloud: false,
+    recordInference({ backend: 'ollama-9b', model_picked: 'fixture-coder:lg', used_cloud: false,
       latency_ms: 100, prompt_tokens: 0, completion_tokens: 300,
       prompt_text: 'x'.repeat(11_000) });
 
@@ -336,7 +335,7 @@ describe('session view', () => {
   });
 
   it('keeps the measured-floor wording when no session call was estimated', () => {
-    recordInference({ backend: 'ollama-9b', model_picked: 'prism-coder:9b', used_cloud: false,
+    recordInference({ backend: 'ollama-9b', model_picked: 'fixture-coder:lg', used_cloud: false,
       latency_ms: 100, prompt_tokens: 800, completion_tokens: 200 });
     const s = sessionSavings();
     expect(s.local_calls_with_estimated_prompt).toBe(0);
@@ -346,7 +345,7 @@ describe('session view', () => {
   });
 
   it('counts session calls that recorded no tokens at all', () => {
-    recordInference({ backend: 'ollama-9b', model_picked: 'prism-coder:9b', used_cloud: false,
+    recordInference({ backend: 'ollama-9b', model_picked: 'fixture-coder:lg', used_cloud: false,
       latency_ms: 100 });
     const s = sessionSavings();
     expect(s.local_calls_without_tokens).toBe(1);
@@ -354,10 +353,10 @@ describe('session view', () => {
   });
 
   it('shows the real session span, never "no local calls yet" above real calls', () => {
-    // Round-2 review: sessionSavings() hardcoded first_ts/last_ts to null, so
+    // sessionSavings() hardcoded first_ts/last_ts to null, so
     // a populated session rendered "THIS SESSION (no local calls yet)" directly
     // above "2 call(s) served locally" — a visible self-contradiction.
-    recordInference({ backend: 'ollama-9b', model_picked: 'prism-coder:9b', used_cloud: false,
+    recordInference({ backend: 'ollama-9b', model_picked: 'fixture-coder:lg', used_cloud: false,
       latency_ms: 100, prompt_tokens: 800, completion_tokens: 200 });
     const s = sessionSavings();
     expect(s.first_ts).not.toBeNull();
@@ -421,7 +420,7 @@ describe('follow-ups with the conversation (history_turns > 0)', () => {
     await appendInferMetricBatch([
       local({ history_turns: 2 }),
       local({ history_turns: 4 }),
-      local({ history_turns: 2, backend: 'ollama-4b', model: 'prism-coder:4b' }),
+      local({ history_turns: 2, backend: 'ollama-4b', model: 'fixture-coder:md' }),
       local(), // single-turn: not a follow-up
       refused('prompt'), refused('prompt'), refused('isolated'), refused(undefined),
       refused('context', { history_turns: 0 }), // single-turn refusal: not a follow-up
@@ -467,7 +466,7 @@ describe('follow-ups with the conversation (history_turns > 0)', () => {
   });
 });
 
-describe('follow-ups: review fixes', () => {
+describe('follow-ups', () => {
   const refused = (over: Record<string, unknown>) => ({
     backend: 'refused', model: null, used_cloud: false, gate_outcome: 'refused', history_turns: 2, ...over,
   });
@@ -488,8 +487,8 @@ describe('follow-ups: review fixes', () => {
 
   it('counts a 9b by its tag, and never a 19b', async () => {
     await appendInferMetricBatch([
-      local({ history_turns: 2, model: 'dcostenco/prism-coder:9b' }),
-      local({ history_turns: 2, model: 'prism-coder:19b' }),
+      local({ history_turns: 2, model: 'fixture-registry/fixture-coder:lg' }),
+      local({ history_turns: 2, model: 'other-coder-19b', backend: 'ollama-other-coder-19b' }),   // a model outside the catalogue: labelled by its tag
       local({ history_turns: 2, model: null, backend: 'ollama-9b' }),
     ]);
     const f = (await queryLocalSavings())!.followups!;

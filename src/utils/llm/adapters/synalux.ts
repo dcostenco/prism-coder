@@ -2,10 +2,18 @@
 import { resolvePortalBaseUrl } from "../../synaluxSearch.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../../synaluxJwt.js";
 import type { LLMProvider } from "../provider.js";
+import { getThinSafetyPolicy } from "../../inferencePolicy.js";
+import { modelCatalogue } from "../../ollamaCatalogue.js";
 
-const MODEL = "gemini-embedding-001";
-const DIMENSIONS = 768;
-const TASK_TYPE = "SEMANTIC_SIMILARITY";
+/** The managed embedding identity, from the verified model catalogue Synalux serves (memory, the disk cache, else the portal once). With
+ *  none there is nothing to check a response against, so nothing is accepted: the request fails, it never guesses a vector space. */
+async function managedIdentity(): Promise<{ model: string; dimensions: number; task_type: string }> {
+  if (!modelCatalogue()) await getThinSafetyPolicy("model_catalogue").catch(() => null);
+  const identity = modelCatalogue()?.embedding;
+  if (!identity) throw new Error("Synalux embeddings are not available: the model catalogue from Synalux is not loaded on this device");
+  return identity;
+}
+
 const MAX_CHARS = 8_000;
 const MIN_RETRY_DELAY_MS = 1_000;
 const MAX_RETRY_DELAY_MS = 60_000;
@@ -78,6 +86,7 @@ export class SynaluxEmbeddingAdapter implements LLMProvider {
     const configuredBase = resolvePortalBaseUrl();
     if (!configuredBase) throw new Error("Synalux embedding origin is not configured");
     const base = configuredBase.replace(/\/+$/, "");
+    const identity = await managedIdentity();   // before any text leaves the device
     let authRetried = false;
     let rateRetried = false;
 
@@ -117,11 +126,11 @@ export class SynaluxEmbeddingAdapter implements LLMProvider {
       const data = await response.json();
       const values: unknown = data?.embedding;
       if (
-        data?.model !== MODEL
-        || data?.dimensions !== DIMENSIONS
-        || data?.task_type !== TASK_TYPE
+        data?.model !== identity.model
+        || data?.dimensions !== identity.dimensions
+        || data?.task_type !== identity.task_type
         || !Array.isArray(values)
-        || values.length !== DIMENSIONS
+        || values.length !== identity.dimensions
         || !values.every(value => typeof value === "number" && Number.isFinite(value))
         || !values.some(value => value !== 0)
       ) {

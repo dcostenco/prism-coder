@@ -3,11 +3,10 @@
  * prism-mcp-server sends to or receives from the Synalux portal.
  *
  * WHY THIS FILE EXISTS:
- *   The 2026-05-24 incident: `knowledge_search` sent `queryText` but
- *   the portal expected `query`. Both sides had passing unit tests
- *   because each test was written to match its own implementation,
- *   not the shared wire contract. This file is the single source of
- *   truth for that contract. A field rename here is a compile error
+ *   Client and portal tests written against their own implementations can both
+ *   pass while disagreeing on the wire (for example `knowledge_search` sending
+ *   `queryText` where the portal expects `query`). This file is the single
+ *   source of truth for that contract. A field rename here is a compile error
  *   in synalux.ts AND a schema-validation failure in route.ts —
  *   forcing both sides to update together.
  *
@@ -104,7 +103,7 @@ export const KnowledgeSearchRequestSchema = z.object({
   keywords: z.array(z.string()).default([]),
   category: z.string().optional(),
   /** Free-text filter applied via Postgres textSearch on summary.
-   *  WIRE NAME: `query` — NOT `queryText` (incident 2026-05-24). */
+   *  WIRE NAME: `query` — NOT `queryText`. */
   query: z.string().optional(),
   limit: z.number().int().min(1).max(50).default(10),
   role: z.string().optional(),

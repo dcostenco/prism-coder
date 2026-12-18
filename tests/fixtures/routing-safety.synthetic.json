@@ -1,0 +1,329 @@
+{
+ "evaluator": "routing-safety/1",
+ "version": 1,
+ "clinical_quality": {
+  "plan_request": {
+   "re": "\\bzzsyn1\\b",
+   "flags": "i"
+  },
+  "operational_definition_request": {
+   "re": "\\bzzsyn2\\b",
+   "flags": "i"
+  },
+  "context": {
+   "re": "\\bzzsyn3\\b",
+   "flags": "i"
+  },
+  "plan_sections": [
+   {
+    "name": "zzsynid4",
+    "requirement": "synthetic text 5",
+    "pattern": {
+     "re": "\\bzzsyn6\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "zzsynid7",
+    "requirement": "synthetic text 8",
+    "pattern": {
+     "re": "\\bzzsyn9\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "zzsynid10",
+    "requirement": "synthetic text 11",
+    "pattern": {
+     "re": "\\bzzsyn12\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "zzsynid13",
+    "requirement": "synthetic text 14",
+    "pattern": {
+     "re": "\\bzzsyn15\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "zzsynid16",
+    "requirement": "synthetic text 17",
+    "pattern": {
+     "re": "\\bzzsyn18\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "zzsynid19",
+    "requirement": "synthetic text 20",
+    "pattern": {
+     "re": "\\bzzsyn21\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "zzsynid22",
+    "requirement": "synthetic text 23",
+    "pattern": {
+     "re": "\\bzzsyn24\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "synthetic text 25",
+    "requirement": "synthetic text 26",
+    "pattern": {
+     "re": "\\bzzsyn27\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "zzsynid28",
+    "requirement": "synthetic text 29",
+    "pattern": {
+     "re": "\\bzzsyn30\\b",
+     "flags": "i"
+    }
+   },
+   {
+    "name": "zzsynid31",
+    "requirement": "synthetic text 32",
+    "pattern": {
+     "re": "\\bzzsyn33\\b",
+     "flags": "i"
+    }
+   }
+  ],
+  "aac": {
+   "term": {
+    "re": "\\bzzsyn34\\b",
+    "flags": "i"
+   },
+   "restrict_verb": {
+    "re": "\\bzzsyn35\\b",
+    "flags": "i"
+   },
+   "negator": {
+    "re": "\\bzzsyn36\\b",
+    "flags": "i"
+   },
+   "window_after": 108,
+   "window_before": 36,
+   "negation_lookback": 54,
+   "clause_break": {
+    "re": "\\bzzsyn37\\b",
+    "flags": "i"
+   }
+  },
+  "section": {
+   "content_chars": 27,
+   "window": 360
+  },
+  "operational_definition": {
+   "examples": {
+    "re": "\\bzzsyn38\\b",
+    "flags": "i"
+   },
+   "non_examples": {
+    "re": "\\bzzsyn39\\b",
+    "flags": "i"
+   }
+  },
+  "scaffold": {
+   "lead": "synthetic text 40",
+   "lead_end": "synthetic text 41",
+   "procedures": "synthetic text 42",
+   "aac_rule": "synthetic text 43",
+   "aac_rule_end": "synthetic text 44"
+  }
+ },
+ "task_router": {
+  "host_boundary_keywords": [
+   "zzsynword45",
+   "zzsynword46",
+   "zzsynword47",
+   "synthetic text 48",
+   "synthetic text 49",
+   "zzsynword50",
+   "synthetic text 51",
+   "zzsynword52",
+   "synthetic text 53",
+   "zzsynword54",
+   "zzsynword55",
+   "synthetic text 56",
+   "zzsynword57",
+   "zzsynword58",
+   "synthetic text 59",
+   "synthetic text 60",
+   "zzsynword61",
+   "synthetic text 62",
+   "synthetic text 63",
+   "synthetic text 64",
+   "synthetic text 65",
+   "synthetic text 66",
+   "synthetic text 67",
+   "synthetic text 68",
+   "synthetic text 69",
+   "synthetic text 70",
+   "synthetic text 71",
+   "zzsynword72",
+   "synthetic text 73",
+   "synthetic text 74",
+   "synthetic text 75",
+   "synthetic text 76",
+   "synthetic text 77",
+   "zzsynword78",
+   "zzsynword79"
+  ],
+  "host_tool_action_groups": [
+   {
+    "label": "synthetic text 80",
+    "patterns": [
+     {
+      "re": "\\bzzsyn81\\b",
+      "flags": "i"
+     }
+    ]
+   },
+   {
+    "label": "synthetic text 82",
+    "patterns": [
+     {
+      "re": "\\bzzsyn83\\b",
+      "flags": "i"
+     }
+    ]
+   },
+   {
+    "label": "synthetic text 84",
+    "patterns": [
+     {
+      "re": "\\bzzsyn85\\b",
+      "flags": "i"
+     },
+     {
+      "re": "\\bzzsyn86\\b",
+      "flags": "i"
+     }
+    ]
+   }
+  ],
+  "self_declared_host_requirements": [
+   {
+    "re": "\\bzzsyn87\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn88\\b",
+    "flags": "i"
+   },
+   {
+    "re": "\\bzzsyn89\\b",
+    "flags": "i"
+   }
+  ],
+  "host_tool_workflow_keywords": [
+   "synthetic text 90",
+   "synthetic text 91",
+   "synthetic text 92",
+   "synthetic text 93",
+   "synthetic text 94",
+   "synthetic text 95",
+   "synthetic text 96",
+   "synthetic text 97",
+   "synthetic text 98",
+   "synthetic text 99",
+   "zzsynword100",
+   "zzsynword101",
+   "zzsynword102",
+   "zzsynword103",
+   "synthetic text 104",
+   "synthetic text 105",
+   "synthetic text 106"
+  ],
+  "high_complexity_keywords": [
+   "synthetic text 107",
+   "zzsynword108",
+   "synthetic text 109",
+   "synthetic text 110",
+   "zzsynword111",
+   "zzsynword112",
+   "synthetic text 113",
+   "synthetic text 114",
+   "zzsynword115",
+   "synthetic text 116",
+   "synthetic text 117"
+  ],
+  "bounded_task_markers": [
+   "synthetic text 118",
+   "zzsynword119",
+   "zzsynword120",
+   "synthetic text 121",
+   "synthetic text 122",
+   "synthetic text 123",
+   "synthetic text 124",
+   "synthetic text 125",
+   "synthetic text 126"
+  ],
+  "multi_step_markers": [
+   "synthetic text 127",
+   "synthetic text 128",
+   "synthetic text 129",
+   "synthetic text 130",
+   "synthetic text 131",
+   "synthetic text 132",
+   "synthetic text 133",
+   "synthetic text 134",
+   "synthetic text 135",
+   "synthetic text 136",
+   "synthetic text 137",
+   "synthetic text 138",
+   "synthetic text 139",
+   "synthetic text 140",
+   "synthetic text 141",
+   "zzsynword142"
+  ],
+  "functions": {
+   "assessDelegability": [
+    0,
+    0,
+    "synthetic text 143",
+    0,
+    "synthetic text 144",
+    "synthetic text 145",
+    "synthetic text 146",
+    "synthetic text 147",
+    "zzsynword148",
+    "synthetic text 149",
+    0,
+    1,
+    0
+   ]
+  },
+  "constants": {
+   "MAX_BOUNDED_FILES": 3,
+   "HOST_TOOL_ACTION_GROUP_THRESHOLD": 3,
+   "MULTI_STEP_HOST_THRESHOLD": 3,
+   "MAX_HOST_ROUTABLE_FILES": 6,
+   "VERY_HIGH_COMPLEXITY_SIGNAL_COUNT": 3,
+   "VERY_HIGH_COMPLEXITY_MIN_SCORE": 9,
+   "HIGH_COMPLEXITY_MIN_SCORE": 8,
+   "HARD_HOST_BOUNDARY_CONFIDENCE": 0.807
+  },
+  "defaults": {
+   "max_local_complexity": "9"
+  }
+ },
+ "factory_prompt": {
+  "clinical_request": {
+   "re": "\\bzzsyn150\\b",
+   "flags": "i"
+  },
+  "reserved_request": {
+   "re": "\\bzzsyn151\\b",
+   "flags": "i"
+  }
+ }
+}

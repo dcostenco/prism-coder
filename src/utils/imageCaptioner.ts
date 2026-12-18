@@ -134,7 +134,7 @@ async function captionImageAsync(
     debugLog(
       `[ImageCaptioner] Active LLM provider does not support VLM — ` +
       `captioning skipped for [${imageId}]. ` +
-      `Switch to Gemini, OpenAI (gpt-4o-mini+), or Anthropic to enable.`
+      `Switch to a vision-capable provider (Gemini, OpenAI or Anthropic) to enable.`
     );
     return;
   }

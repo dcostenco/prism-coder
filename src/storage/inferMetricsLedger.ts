@@ -47,11 +47,11 @@ export interface InferMetricRow {
     completion_tokens?: number;
     latency_ms?: number;
     ram_free_mb?: number;
-    /** Stable ID supplied by external spools. Null for native MCP rows. */
+    /** Identifies the row: supplied by external spools, or a request id for a native request (so the unloads that finish after
+     *  its answer can be recorded on it). */
     source_event_id?: string;
     /** Prior turns sent with this call. 0 for a single-turn call. Without it,
-     *  "how often does a host actually pass history" needs a transcript scan
-     *  (2026-09-16: it did, and the answer was once). */
+     *  "how often does a host actually pass history" needs a transcript scan. */
     history_turns?: number;
     /** Which screen layer produced the verdict that decided this call:
      *  'rules' | 'isolated' | 'prompt' | 'context' | 'budget' | 'backstop'. Names the layer
@@ -62,6 +62,16 @@ export interface InferMetricRow {
      *  skipped_<why>. Null otherwise. Makes "how often did the 9b overturn a
      *  hedge" a query. */
     layer1_second_read?: string;
+    /** A saved-role request served by a fallback model: JSON of the primary
+     *  `{model, reason}` it replaced. Null otherwise. */
+    fallback_from?: string;
+    /** oMLX models the request served and what became of each after it: JSON of
+     *  `[{model, unloaded, reason?}]`. Null when nothing was considered. */
+    unload_outcomes?: string;
+    /** How long the unloads after the request took, after its answer was returned. */
+    unload_ms?: number;
+    /** 0 when the oMLX safety model was chosen by hand and is not qualified as a classifier; null otherwise. */
+    classifier_qualified?: number;
 }
 
 let client: ReturnType<typeof createClient> | null = null;
@@ -73,8 +83,8 @@ const LEDGER_UNAVAILABLE_ERROR = "Inference metrics ledger is unavailable";
 const INSERT_METRIC_SQL = `INSERT OR IGNORE INTO infer_metrics
     (ts, caller, mode, backend, model, used_cloud, gate_outcome,
      refusal_reason, prompt_tokens, completion_tokens, latency_ms, ram_free_mb,
-     source_event_id, history_turns, refusal_layer, layer1_second_read)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+     source_event_id, history_turns, refusal_layer, layer1_second_read, fallback_from, unload_outcomes, unload_ms, classifier_qualified)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 function closeClient(context: string): void {
     const activeClient = client;
@@ -116,7 +126,11 @@ function ensureTable(): Promise<void> {
                     source_event_id TEXT,
                     history_turns INTEGER,
                     refusal_layer TEXT,
-                    layer1_second_read TEXT
+                    layer1_second_read TEXT,
+                    fallback_from TEXT,
+                    unload_outcomes TEXT,
+                    unload_ms INTEGER,
+                    classifier_qualified INTEGER
                 )`);
             // Existing ledgers predate external panel-spool ingestion. SQLite has
             // no ADD COLUMN IF NOT EXISTS, so use the repository's established
@@ -126,6 +140,10 @@ function ensureTable(): Promise<void> {
                 "history_turns INTEGER",
                 "refusal_layer TEXT",
                 "layer1_second_read TEXT",
+                "fallback_from TEXT",
+                "unload_outcomes TEXT",
+                "unload_ms INTEGER",
+                "classifier_qualified INTEGER",
             ]) {
                 try {
                     await client.execute(`ALTER TABLE infer_metrics ADD COLUMN ${column}`);
@@ -163,6 +181,26 @@ export function appendInferMetric(row: InferMetricRow): void {
     });
 }
 
+/** The unloads after a request finish after its row was written. Fire-and-forget like the row itself: set the outcomes
+ * and their duration on the row of that request id (retried once, in case the row is still being written). When the
+ * request has no row (a thrown failure), `fallbackRow` is written instead. */
+export function recordInferUnload(requestId: string, outcomes: string, unloadMs: number, fallbackRow?: InferMetricRow): void {
+    if (disabled) return;
+    void (async () => {
+        await ensureTable();
+        if (disabled || !client) return;
+        const update = () => client!.execute({ sql: "UPDATE infer_metrics SET unload_outcomes = ?, unload_ms = ? WHERE source_event_id = ?",
+            args: [outcomes, Math.round(unloadMs), requestId] });
+        let updated = (await update()).rowsAffected;
+        if (!updated) { await new Promise(resolve => setTimeout(resolve, 250)); if (client) updated = (await update()).rowsAffected; }
+        if (!updated && fallbackRow && client) {
+            await client.execute({ sql: INSERT_METRIC_SQL, args: metricArgs({ ...fallbackRow, source_event_id: requestId, unload_outcomes: outcomes, unload_ms: Math.round(unloadMs) }) });
+        }
+    })().catch((e) => {
+        debugLog(`[infer-ledger] unload record failed: ${e instanceof Error ? e.message : e}`);
+    });
+}
+
 export interface InferMetricBatchResult {
     inserted: number;
     duplicates: number;
@@ -197,7 +235,7 @@ function metricArgs(row: InferMetricRow): Array<string | number | null> {
         row.completion_tokens ?? null, row.latency_ms ?? null,
         row.ram_free_mb ?? null, row.source_event_id ?? null,
         row.history_turns ?? null, row.refusal_layer ?? null,
-        row.layer1_second_read ?? null,
+        row.layer1_second_read ?? null, row.fallback_from ?? null, row.unload_outcomes ?? null, row.unload_ms ?? null, row.classifier_qualified ?? null,
     ];
 }
 
@@ -316,13 +354,13 @@ export interface LocalSavings {
      *  is estimated from prompt text instead of counted as 0 — which is why
      *  the same call can read far higher in 'session' than in 'month'/'all'.
      *  Nonzero ⇒ the headline is an estimate, not a floor, and the renderer
-     *  must say so (adversarial review finding C1). */
+     *  must say so. */
     local_calls_with_estimated_prompt: number;
     /** Local serves that came from the VS Code panel playground (caller
      *  'panel') rather than agent delegation, with their token volume. They
      *  ARE local serving, but "kept off your cloud model" is a weaker claim
      *  for playground traffic, so the renderer discloses the share instead of
-     *  folding it in silently (adversarial review finding O2). */
+     *  folding it in silently. */
     panel_local_calls: number;
     panel_local_tokens: number;
     /** Refused/never-served rows excluded from every figure above. */
@@ -411,7 +449,9 @@ export async function queryLocalSavings(sinceTs?: number): Promise<LocalSavings 
         const followWhere = `WHERE history_turns > 0${sinceTs != null ? " AND ts >= ?" : ""}`;
         const PLAN_REFUSAL = `COALESCE(refusal_reason, '') IN ('multi_turn_not_in_plan', 'history_over_plan_cap')`;
         // A 9b model: '9b' right after a non-digit, so a future '19b' is not counted.
-        const NINE_B = `(LOWER(COALESCE(model, backend)) GLOB '*[^0-9]9b*' OR LOWER(COALESCE(model, backend)) GLOB '9b*')`;
+        // The 9b tier by its backend label (`ollama-9b`, from the size class) or by its tag: tags are the served catalogue's, so the label
+        // is what does not depend on how a tag is spelled.
+        const NINE_B = `(LOWER(COALESCE(backend, '')) GLOB '*[^0-9]9b*' OR LOWER(COALESCE(model, backend)) GLOB '*[^0-9]9b*' OR LOWER(COALESCE(model, backend)) GLOB '9b*')`;
         const follow = await client.execute({
             sql: `SELECT
                 SUM(CASE WHEN ${SERVED_LOCAL} THEN 1 ELSE 0 END) AS served,
@@ -487,7 +527,7 @@ export interface DailySavingsRow {
 
 /**
  * Per-UTC-day aggregates of the same SERVED_LOCAL quantity the savings meter
- * reports — the shape the paid savings-sync uploads.
+ * reports — the shape the savings-sync uploads.
  *
  * Absolute per-day values, not deltas: the uploader re-sends a trailing
  * window and the portal upserts on (user, device, day), so a lost or repeated

@@ -2,21 +2,21 @@
  * Regression: an enterprise subscriber's web search must reach the Synalux
  * portal, not die asking for a provider key in the server's own environment.
  *
- * Field defect, measured 2026-09-16. Portal search availability was a
- * module-load constant derived from SYNALUX_CONFIGURED, which reads
- * process.env at import time. `prism connect` copies PRISM_SYNALUX_API_KEY
- * into the host's MCP env block only when that key already happened to be in
- * the environment when connect ran; on a machine that logged in through the
- * settings store it writes PRISM_SYNALUX_BASE_URL and no key. The key reached
- * process.env later, during startup — after the constant had frozen `false`.
+ * Portal search availability must not be a module-load constant derived from
+ * SYNALUX_CONFIGURED, which reads process.env at import time. `prism connect`
+ * copies PRISM_SYNALUX_API_KEY into the host's MCP env block only when that
+ * key already happened to be in the environment when connect ran; on a
+ * machine that logged in through the settings store it writes
+ * PRISM_SYNALUX_BASE_URL and no key. The key reaches process.env later,
+ * during startup — after such a constant would have frozen `false`.
  *
- * The visible result: every search skipped the portal and failed with
- * "BRAVE_API_KEY is not configured", while entitlements — resolved from that
- * same later-hydrated key — correctly reported the paid plan. Search and
+ * The visible result would be every search skipping the portal and failing
+ * with "BRAVE_API_KEY is not configured", while entitlements — resolved from
+ * that same later-hydrated key — correctly reported the paid plan. Search and
  * entitlements disagreeing about whether the portal is usable IS the defect,
  * so the last suite here pins that they agree.
  *
- * Every mock below is the real broken host: base URL captured at load, no
+ * Every mock below is the broken host: base URL captured at load, no
  * subscription key at load, no Brave key anywhere.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";

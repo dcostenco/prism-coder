@@ -21,30 +21,6 @@ step() {
   fi
 }
 
-# The term list is NOT duplicated here. It had four entries while the workflow
-# had five, so this script passed while CI failed on the missing term.
-# Both now read scripts/private-identifier-terms.mjs.
-leak_guard() {
-  local TERMS=()
-  while IFS= read -r line; do [ -n "$line" ] && TERMS+=("$line"); done \
-    < <(node scripts/private-identifier-terms.mjs)
-  if [ "${#TERMS[@]}" -eq 0 ]; then
-    echo "ERROR: no private identifier terms loaded — the guard would pass on anything"
-    return 1
-  fi
-  local failed=0
-  for TERM in "${TERMS[@]}"; do
-    local HITS
-    HITS=$(git ls-files | xargs grep -ln "$TERM" 2>/dev/null \
-      | grep -v "package-lock.json" || true)
-    if [ -n "$HITS" ]; then
-      echo "ERROR: private identifier '$TERM' leaked in tracked files:"
-      echo "$HITS"
-      failed=1
-    fi
-  done
-  return $failed
-}
 
 
 # ── npm ci parity, on linux ─────────────────────────────────────────────────
@@ -65,14 +41,11 @@ npm_ci_linux() {
   docker run --rm -v "$PWD":/w -w /w node:22-slim sh -c 'npm ci --dry-run' >/dev/null 2>&1
 }
 
-# These two are the FIRST CI job. local-ci.sh ran neither, so a local pass
-# said nothing about the guard that exists because training data reached this
-# public repo twice.
-step "Check for private content" node scripts/check-no-private-content.mjs
+# The FIRST CI job's check. (The private-content checks run in the owner's
+# private release check, not in this public repository.)
 step "Check lock file drift"     node scripts/check-lockfile-drift.mjs
 step "npm ci parity (linux)"     npm_ci_linux
 step "Audit Dependencies"        npm audit --audit-level=high
-step "Private repo leak guard"   leak_guard
 step "Build TypeScript"          npm run build
 step "Standalone Prism agent configuration tests" node --test scripts/__tests__/backend-selection.test.mjs scripts/__tests__/memory-selection.test.mjs
 step "Raw-inference chokepoint"  node scripts/no-raw-inference.mjs

@@ -27,8 +27,8 @@ const REPO = join(__dirname, "..");
 const read = (relative: string): string => readFileSync(join(REPO, relative), "utf8");
 
 // Claude Code renders only the first 2,048 characters of a server's MCP
-// instructions (observed live 2026-10-02: the text ends mid-word at 2,048 with
-// "[truncated]"). The remedy has to be inside that window to be seen there.
+// instructions (the text ends mid-word with "[truncated]"). The remedy has to
+// be inside that window to be seen there.
 const CLAUDE_CODE_INSTRUCTION_WINDOW = 2_048;
 // Codex drops EVERY parameter description when a tool's compact schema exceeds
 // 5,000 bytes (tests/tools/prismInferSchemaBudget.test.ts). JSON.stringify is an

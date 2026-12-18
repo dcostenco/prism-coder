@@ -7,6 +7,7 @@
  * ═══════════════════════════════════════════════════════════════════
  */
 
+import { awaitDecisions } from "../utils/thinPolicy.js";
 import { z } from "zod";
 import { getStorage } from "../storage/index.js";
 import { PRISM_USER_ID } from "../config.js";
@@ -14,13 +15,14 @@ import { getLLMProvider } from "../utils/llm/factory.js";
 import { inferText } from "./prismInferHandler.js";
 import { PRISM_FORCE_LOCAL, PRISM_LOCAL_LLM_ENABLED, PRISM_STRICT_LOCAL_MODE } from "../config.js";
 import { debugLog } from "../utils/logger.js";
-import { BCBA_RESPONSE, checkInputSafety, CRISIS_RESPONSE, MEDICAL_RESPONSE } from "../utils/safetyGate.js";
+import { checkInputSafety, safetyGateLoaded, safetyNotices } from "../utils/safetyGate.js";
+import { DecisionModuleUnavailable } from "../utils/decisionModule.js";
+import { loadMandatoryPolicies } from "../utils/inferencePolicy.js";
 
 // ─── Constants ────────────────────────────────────────────────
 
 const COMPACTION_CHUNK_SIZE = 10;
 const MAX_ENTRIES_PER_RUN = 100;
-const SAFETY_NOTICES = new Set([BCBA_RESPONSE, CRISIS_RESPONSE, MEDICAL_RESPONSE]);
 const UNUSABLE_SUMMARY = "Ledger compaction did not receive a usable summary. The original entries were retained.";
 
 const nonblankResponseText = z.string().refine(value => value.trim().length > 0);
@@ -131,6 +133,12 @@ function buildCompactionPrompt(entries: any[]): string {
 }
 
 
+/** Whether a summary is a served safety notice rather than content. A notice list that is not available throws
+ *  DecisionModuleUnavailable: compaction stops before any write and reports it (the original entries are kept). */
+function isSafetyNotice(summary: string): boolean {
+  return safetyNotices().has(summary);
+}
+
 /**
  * Parse LLM response into structured compaction result.
  * Shared by both execution paths.
@@ -157,7 +165,7 @@ function parseCompactionResponse(response: string, source: string) {
   }
   // Optional details must be safe to consume before any rollup or link write.
   const replyResult = compactionReplySchema.safeParse(typeof parsed === "string" && !tagged ? { summary: parsed } : parsed);
-  if (!replyResult.success || SAFETY_NOTICES.has(replyResult.data.summary)) {
+  if (!replyResult.success || isSafetyNotice(replyResult.data.summary)) {
     throw new Error(UNUSABLE_SUMMARY);
   }
   return replyResult.data;
@@ -168,12 +176,21 @@ async function summarizeEntries(entries: any[], signal?: AbortSignal) {
   const prompt = buildCompactionPrompt(entries);
   const localOnly = PRISM_FORCE_LOCAL || PRISM_STRICT_LOCAL_MODE;
 
-  // A safety notice is user guidance. It cannot replace the source entries.
-  if (checkInputSafety(prompt)) {
+  // The mandatory policies (with the decision module) are loaded first, bounded: a fresh process has none in memory.
+  await loadMandatoryPolicies();
+  // Without a verified safety gate nothing is summarized (the input gate would intercept every prompt): say so plainly.
+  if (!safetyGateLoaded()) {
+    throw new Error("Ledger compaction needs Prism's safety policy from Synalux, which is not loaded on this device. Sign in to Synalux in the Prism dashboard (prism dashboard, Account) and try again. The original entries were retained.");
+  }
+  // A safety notice is user guidance. It cannot replace the source entries. A cached decision module is imported first; a gate
+  // decision that is still not available throws DecisionModuleUnavailable, which the handler reports (entries kept).
+  await awaitDecisions();
+  const intercepted = checkInputSafety(prompt) !== null;
+  if (intercepted) {
     throw new Error("Ledger compaction stopped at the input safety gate. The original entries were retained.");
   }
 
-  // ── Path 1: Local LLM (prism-coder:9b) ───────────────────────────
+  // ── Path 1: Local LLM (the 9b tier) ───────────────────────────
   if (PRISM_LOCAL_LLM_ENABLED) {
     debugLog(`[compact_ledger] Attempting local LLM summarization (${entries.length} entries)`);
     // Ledger content goes through the full ladder so Layer 1 screening, the
@@ -368,6 +385,16 @@ export async function compactLedgerHandler(args: unknown, signal?: AbortSignal) 
       // HIPAA strict mode: local LLM failed and cloud fallback is blocked.
       // Return a graceful MCP error instead of crashing the server.
       const errMsg = err instanceof Error ? err.message : String(err);
+      if (err instanceof DecisionModuleUnavailable) {
+        return {
+          content: [{
+            type: "text",
+            text: `Compaction for "${proj}" was not run: Prism's safety decisions from Synalux are not available on this device right now. `
+              + `The original entries are kept unchanged. Sign in to Synalux in the Prism dashboard (prism dashboard, Account) and retry.`,
+          }],
+          isError: true,
+        };
+      }
       if (errMsg.includes('[HIPAA]')) {
         return {
           content: [{

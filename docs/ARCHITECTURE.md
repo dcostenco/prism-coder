@@ -259,27 +259,17 @@ When `embedding_provider=auto`:
 
 ### 5.3 Local Model Fleet (Ollama)
 
-For offline tool-routing via `prism_infer`:
+For offline tool-routing via `prism_infer`. The fleet comes in four size classes
+(2b, 4b, 9b, 27b). Which model fills each class, and its Ollama tag, is not in this
+package: it comes from the model catalogue Synalux serves to the signed-in account
+(`prism connect`). Without that catalogue, `prism_infer` hands requests to the host.
 
-| Tag | Base | Size | Routing accuracy¹ | Tier gate |
-|-----|------|------|-------------------|-----------|
-| `prism-coder:2b` | Qwen 3.5-4B Q4_K_S | 3.3 GB | 100% | Free (mobile) |
-| `prism-coder:4b` | Qwen 3.5-4B Q4_K_M | 3.5 GB | 100% | Free |
-| `prism-coder:9b` | Qwen 3.5-9B | 6.7 GB | 95.7%² | Standard+ automatic routing |
-| `prism-coder:27b` | Qwen 3.5-27B | 16.8 GB | 100% | Advanced+ automatic routing |
-
-¹ These are **self-run** results on a narrow 115-case MCP tool-selection suite —
-not [BFCL](https://gorilla.cs.berkeley.edu/leaderboard.html) leaderboard
-submissions. This column previously read "BFCL Accuracy", which claimed a public
-benchmark result the project has never submitted. It measures whether these
-models pick the right tool on our own eval, and nothing beyond that. See the
-README for the full methodology caveats.
-
-² The 9B is the only tier that reasons before answering, and is measured with
-reasoning enabled: 95.7% with thinking, 83.5% without.
-
-Prism auto-detects both namespaced (`dcostenco/prism-coder:9b`) and bare (`prism-coder:9b`)
-Ollama tags.
+| Size class | Role | Vision |
+|------------|------|--------|
+| 2b | On-device / lowest RAM | ✅ |
+| 4b | Verifier | ✅ |
+| 9b | Default router (reasons before answering) | ✅ |
+| 27b | Complex code / quality | — |
 
 ### 5.4 Configuration Priority
 
@@ -556,15 +546,12 @@ For prompt-driven use, `session_route_prompt` returns a read-only
 calls `session_start_pipeline` with the recommended arguments, and polls status.
 Routing itself never creates a pipeline or runs a command. The dashboard is optional.
 
-Suitable requests ask to fix, implement, add, update, create, write, or repair
-one or two concrete code files, with a verification command and current project
-and absolute workspace context. For example: "Fix slug.cjs so whitespace becomes
+Suitable requests are bounded implementation requests that name a small number
+of concrete code files, with a verification command and current project and
+absolute workspace context. For example: "Fix slug.cjs so whitespace becomes
 hyphens, then run node --test slug.test.cjs." The host supplies a write allowlist
 within those files; the independent test file should remain read-only.
-BCBA document drafting, assessments, operational definitions, crisis and
-consequence requests remain on the clinical host/skill route. Requests for
-deployment, credentials, payments, migrations, or destructive work also stay
-with the host. Paid Synalux storage probes the authenticated Portal API during
+Clinical requests and sensitive or destructive work stay with the host. Paid Synalux storage probes the authenticated Portal API during
 initialization. Automatic execution stays with the host until pipeline and
 verification storage report ready; it does not fall back to local storage.
 Pipeline writes use owner-scoped optimistic concurrency. Frozen verification

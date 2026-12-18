@@ -25,6 +25,7 @@ import { CONTEXT_RECOVERY_POLICY_LINES } from "./contextRecoveryPolicy.js";
 import { EVIDENCE_WORKFLOW_POLICY_LINES } from "./evidenceWorkflowPolicy.js";
 import { LOCAL_FIRST_POLICY_ID, LOCAL_FIRST_POLICY_LINES } from "./localFirstPolicy.js";
 import { HOST_IMAGE_ROUTING_GUIDANCE } from "./tools/hostImageRouting.js";
+import { localDefaults } from "./utils/localDefaults.js";
 
 export const CONNECT_HOSTS = [
   "claude-code",
@@ -201,19 +202,10 @@ const INSTALLATION_RECEIPT_OWNER = "prism-connect";
  * subagent-model setting was found for it.
  */
 const CLAUDE_FALLBACK_SUBAGENT_MODEL = "sonnet";
-/** Fastest tier of the GPT-5.6 line (Sol > Terra > Luna) for simple work. */
-const CODEX_ECONOMY_SUBAGENT_MODEL = "gpt-5.6-luna";
-/**
- * Gemini's speed tier for agentic work.
- *
- * Confirmed working in practice. An earlier revision changed this to
- * `gemini-3-flash-preview` because `gemini-3.6-flash` appears in none of the
- * 116 files of gemini-cli 0.49.0 — but the CLI does not validate Gemini model
- * names at all. Its only ALLOWED_MODELS list gates Whisper speech binaries.
- * Model names are passed through to the API, so absence from the bundle says
- * nothing about resolvability. That reversion was a regression to an older ID.
- */
-const GEMINI_ECONOMY_SUBAGENT_MODEL = "gemini-3.6-flash";
+/** The managed Codex host's economy subagent model (config/local-defaults.json). */
+const CODEX_ECONOMY_SUBAGENT_MODEL = (): string => localDefaults().managed_hosts.codex_economy_subagent;
+/** The managed Gemini host's economy subagent model (config/local-defaults.json). */
+const GEMINI_ECONOMY_SUBAGENT_MODEL = (): string => localDefaults().managed_hosts.gemini_economy_subagent;
 
 const CODEX_LOCAL_FIRST_POLICY = {
   features: {
@@ -224,7 +216,7 @@ const CODEX_LOCAL_FIRST_POLICY = {
   agents: {
     max_threads: 1,          // "at most one" — was 2
     max_depth: 1,            // "no nesting"
-    default_subagent_model: CODEX_ECONOMY_SUBAGENT_MODEL,
+    default_subagent_model: CODEX_ECONOMY_SUBAGENT_MODEL(),
     default_subagent_reasoning_effort: "low",
     job_max_runtime_seconds: 900,
   },
@@ -1134,7 +1126,7 @@ export interface ManagedStartupRefresh {
  *  the package: the MCP `initialize` instructions and every tool description
  *  update the moment the server binary does, but a native instruction file keeps
  *  whatever text `prism connect` last wrote. Released 20.21.0 changed that text —
- *  it used to tell hosts to pass `cloud_fallback: false`, which made a paid
+ *  it used to tell hosts to pass `cloud_fallback: false`, which made a
  *  plan's escalation unreachable — and a machine that never re-runs connect keeps
  *  telling its host the retracted thing. `prism update` deliberately never
  *  touches host configuration, autoupdate runs `update`, and npm's ignore-scripts
@@ -1179,14 +1171,14 @@ export function refreshManagedStartupBlocks(options: {
   const results: ManagedStartupRefresh[] = [];
   // Two hosts can resolve to ONE file — GEMINI.md symlinked to CLAUDE.md is a
   // common single-file setup — and Claude and Gemini serialize the SAME
-  // ownership marker, so without this each start rewrote that file twice and
-  // never converged: two "refreshed" lines on every start, forever. Whoever
+  // ownership marker, so without this each start would rewrite that file twice
+  // and never converge: two "refreshed" lines on every start, forever. Whoever
   // gets there first owns it; the second reports it as already handled.
   // Identity is the FILE, not the path: statSync follows symlinks, and dev:ino
   // is shared by hard links too, which a path comparison misses entirely (an
   // atomic replace would then break the link and hand both hosts a "refreshed"
   // they should never have got). Resolved ONCE per target and reused, so the
-  // decision below is the one that was actually measured; a target retargeted
+  // decision below is the one that was actually checked; a target retargeted
   // after this point is the same inherent window as the compare-to-rename one
   // documented on writeTextAtomically.
   const identityOf = (path: string): string => {
@@ -1321,11 +1313,11 @@ export function configureGeminiAgentPolicy(
     // off still gets the economy default if they later turn them on.
     const userDisabledDeliberately = experimental.enableAgents === false;
     const alreadyApplied = (userDisabledDeliberately || experimental.enableAgents === true)
-      && modelConfig.model === GEMINI_ECONOMY_SUBAGENT_MODEL;
+      && modelConfig.model === GEMINI_ECONOMY_SUBAGENT_MODEL();
     if (alreadyApplied) return false;
 
     if (!userDisabledDeliberately) experimental.enableAgents = true;
-    modelConfig.model = GEMINI_ECONOMY_SUBAGENT_MODEL;
+    modelConfig.model = GEMINI_ECONOMY_SUBAGENT_MODEL();
     investigator.modelConfig = modelConfig;
     overrides.codebase_investigator = investigator;
     agents.overrides = overrides;
@@ -1756,13 +1748,11 @@ function registerJsonHost(
 
   // Claude Code keeps ADDITIONAL, directory-scoped registrations under
   // projects["<dir>"].mcpServers, and the scoped one wins for sessions started
-  // in that directory. Refreshing only the top-level entry left those pinned to
-  // a stale server path forever — measured live 2026-08-14 on a machine
-  // carrying three registrations, where `--refresh` converged exactly one and
-  // two directories kept launching an old build indefinitely. Only entries
-  // Prism itself created are eligible, and only under --refresh, so this
-  // cannot reach a hand-rolled entry. Hosts without a `projects` map are
-  // unaffected: the collector returns nothing.
+  // in that directory. Refreshing only the top-level entry would leave those
+  // pinned to a stale server path forever, so directories would keep launching
+  // an old build indefinitely. Only entries Prism itself created are eligible,
+  // and only under --refresh, so this cannot reach a hand-rolled entry. Hosts
+  // without a `projects` map are unaffected: the collector returns nothing.
   const pendingProjects = refresh ? collectProjectScopedRefreshes(config, entry) : [];
   const scopedCount = pendingProjects.length;
   const scopedNoun = `${scopedCount} project-scoped ${scopedCount === 1 ? "entry" : "entries"}`;
@@ -2005,20 +1995,20 @@ function serializeCodexManagedBlock(entry: JsonObject, existingText: string): st
  * Installing the plugin and running `prism connect` both register a server
  * under the key `prism-mcp`, so doing both leaves the same server configured
  * twice — every Prism tool appears in duplicate, and which one wins depends on
- * load order. Previously this was only documented ("install the plugin OR run
- * prism connect, not both"), which puts the burden on the user to remember.
+ * load order. Documenting "install the plugin OR run prism connect, not both"
+ * would put the burden on the user to remember.
  *
  * Detection reads the installed plugin's own manifest rather than matching a
  * plugin NAME, so it keeps working if the plugin is renamed or vendored:
  *   <codexHome>/plugins/cache/<marketplace>/<plugin>/<version>/.mcp.json
  *
  * A cache manifest is necessary but NOT sufficient: a disabled or half-removed
- * plugin leaves its .mcp.json on disk (verified 2026-08-06 — flipping
- * `enabled = false` in config.toml does not clear the cache). Counting file
- * presence alone would make `prism connect` skip its own registration for a
- * plugin that is not actually providing the server, leaving the user with no
- * prism-mcp at all. So the plugin@marketplace key must ALSO be enabled in the
- * caller's parsed config for it to count.
+ * plugin leaves its .mcp.json on disk (flipping `enabled = false` in
+ * config.toml does not clear the cache). Counting file presence alone would
+ * make `prism connect` skip its own registration for a plugin that is not
+ * actually providing the server, leaving the user with no prism-mcp at all. So
+ * the plugin@marketplace key must ALSO be enabled in the caller's parsed
+ * config for it to count.
  */
 export function codexPluginProvidesPrismMcp(
   codexHome: string,

@@ -92,7 +92,7 @@ export function parseAgentDefinition(content: string): ParsedAgentDefinition {
 // The canonical format is Claude Code's agent markdown; other hosts receive a
 // translation of the universally-expressible subset. Model tier is
 // DELIBERATELY not translated: model namespaces are host-specific and rotate
-// (gpt-5.6-* today), so foreign hosts keep their own configured defaults
+// (the packaged defaults), so foreign hosts keep their own configured defaults
 // (codex: default_subagent_model) and only the proven effort/tool-surface
 // levers travel.
 

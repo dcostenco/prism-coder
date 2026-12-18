@@ -10,6 +10,12 @@ const policyFile = process.env.PRISM_OMLX_CLASSIFIER_POLICY_FILE;
 const policyDigest = process.env.PRISM_OMLX_CLASSIFIER_POLICY_SHA256;
 const policyAuthority = process.env.PRISM_OMLX_CLASSIFIER_POLICY_AUTHORITY;
 
+/** An operator classifier policy (or its authority switch) is configured: the
+ * dashboard must not change the classifier model then. */
+export function omlxClassifierPolicyConfigured(): boolean {
+    return policyFile !== undefined || policyDigest !== undefined || policyAuthority !== undefined;
+}
+
 /** Authority is a separate host opt-in; a prompt override alone keeps legacy guards. */
 export function hasOmlxClassifierPolicyAuthority(): boolean {
     if (policyAuthority === undefined || policyAuthority === "legacy") return false;

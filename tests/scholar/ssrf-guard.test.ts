@@ -3,9 +3,8 @@
  *
  * The URL passed to scrapeArticleLocal comes from search-engine output, so it
  * is attacker-influenceable via SEO poisoning, and a successful fetch is
- * persisted into the memory corpus. The 2026-07-29 review found four working
- * bypasses of the previous string-prefix guard — every one of them is pinned
- * here.
+ * persisted into the memory corpus. A string-prefix guard has working
+ * bypasses — every known one is pinned here.
  */
 import { describe, expect, it } from 'vitest';
 import { assertSafeScrapeTarget, classifyScrapeHost } from '../../src/scholar/freeSearch.js';
@@ -33,7 +32,7 @@ describe('scholar scrape-target guard', () => {
     expect(allowed('http://[::ffff:7f00:1]/')).toBe(false);
   });
 
-  it('blocks the two bypasses the adversarial review found in the fixed guard', () => {
+  it('blocks the two known bypasses of the string-prefix guard', () => {
     // A trailing dot is a valid FQDN spelling that Node preserves on named
     // hosts. `localhost.` resolves to 127.0.0.1 and defeated every suffix
     // check at once — .localhost, .internal and .local alike.

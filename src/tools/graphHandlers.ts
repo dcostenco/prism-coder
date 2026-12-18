@@ -144,15 +144,13 @@ export function formatKnowledgeHeader(
  * Header + per-hit scoring for session_search_memory results.
  *
  * Exported so wording is covered by tests that call the shipped functions —
- * a lesson from the knowledge_search match_mode fix, whose first tests
- * mirrored the logic and would have passed while the handler regressed.
+ * tests that mirror the logic would pass while the handler regressed.
  *
- * Hybrid detection is per-row: portal fusion (weighted RRF, measured 59%
- * blind hit@1 vs 45% semantic-only) annotates each row with semantic_rank /
- * lexical_rank. Any row carrying lexical_rank means the lexical arm ran, so
- * calling the results "semantically similar" would misstate how they were
- * found — and a lexical-only rescue has NO similarity score at all, which
- * previously rendered as "N/A similar".
+ * Hybrid detection is per-row: portal fusion (weighted RRF) annotates each
+ * row with semantic_rank / lexical_rank. Any row carrying lexical_rank means
+ * the lexical arm ran, so calling the results "semantically similar" would
+ * misstate how they were found — and a lexical-only rescue has NO similarity
+ * score at all, which must not render as "N/A similar".
  */
 export function isHybridSearchResults(results: unknown[]): boolean {
   return results.some((r) => (r as any)?.lexical_rank !== undefined && (r as any)?.lexical_rank !== null);

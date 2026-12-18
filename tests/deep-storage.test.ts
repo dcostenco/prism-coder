@@ -5,14 +5,14 @@
  * WHAT IS DEEP STORAGE MODE?
  *
  *   v5.0 introduced TurboQuant, which compresses 768-dimensional float32
- *   embeddings (3KB each) into ~400-byte blobs with 95%+ cosine accuracy.
+ *   embeddings (3KB each) into ~400-byte blobs that preserve cosine similarity.
  *   After compression, old entries have BOTH representations stored:
  *     - embedding (BLOB):            original float32 vector (3KB)
  *     - embedding_compressed (TEXT):  TurboQuant compressed blob (~400B)
  *
  *   v5.1 Deep Storage Mode ("The Purge") NULLs out the redundant float32
- *   column for old entries, reclaiming ~90% of vector storage while
- *   maintaining search accuracy via Tier-2 TurboQuant search.
+ *   column for old entries, reclaiming most of the vector storage while
+ *   keeping search working via Tier-2 TurboQuant search.
  *
  * WHAT THESE TESTS VERIFY:
  *

@@ -134,10 +134,10 @@ function gcmOpen(key: Buffer, nonce: Buffer, sealed: Buffer, aad: Buffer): Buffe
     if (sealed.length < GCM_TAG_LEN) throw new EnvelopeError("ciphertext shorter than a GCM tag");
     const ct = sealed.subarray(0, sealed.length - GCM_TAG_LEN);
     const tag = sealed.subarray(sealed.length - GCM_TAG_LEN);
-    // Every crypto call sits INSIDE the try. An adversarial review measured
-    // that createDecipheriv on a 0-byte IV (base64 is lenient — a relay can
-    // set n:"" and Buffer.from decodes it to 0 bytes) threw a raw TypeError
-    // from outside the old try, breaking the uniform-EnvelopeError contract.
+    // Every crypto call sits INSIDE the try: createDecipheriv on a 0-byte IV
+    // (base64 is lenient — a relay can set n:"" and Buffer.from decodes it to
+    // 0 bytes) throws a raw TypeError, which must not escape and break the
+    // uniform-EnvelopeError contract.
     try {
         const decipher = createDecipheriv("aes-256-gcm", key, nonce);
         decipher.setAAD(aad);

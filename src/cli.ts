@@ -176,7 +176,7 @@ export async function runBootstrapCommand(): Promise<void> {
     } catch (err) {
       if (!isRecoverableBootstrapStorageError(err)) throw err;
 
-      // Startup is a read-only display. If paid cloud memory is temporarily
+      // Startup is a read-only display. If cloud memory is temporarily
       // unavailable, retry this one read against the local last-good database
       // instead of blocking the host's entire first turn. Do not persist the
       // override: normal saves still use the configured subscription backend.
@@ -355,10 +355,10 @@ program
       }
       // ── Converge the PACKAGE first, then the configs ──────────────
       // connect is the one command the operator runs to make a machine
-      // current; leaving it configuring with stale code produced the
-      // "fresh hook, stale CLI" state observed live on 2026-08-13. After a
-      // successful update we RE-EXEC the new binary so the remainder of
-      // connect runs the code it just installed. Dry runs never update.
+      // current; leaving it configuring with stale code would produce a
+      // "fresh hook, stale CLI" state. After a successful update we RE-EXEC
+      // the new binary so the remainder of connect runs the code it just
+      // installed. Dry runs never update.
       if (options.selfUpdate !== false && !options.dryRun) {
         const { maybeSelfUpdate } = await import('./selfUpdate.js');
         const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
@@ -581,9 +581,9 @@ program
       }
       // ── Converge the MODELS last ────────────────────────────────
       // selfUpdate above is the package half of convergence; without this
-      // half a machine kept vision-less models for four days after the
-      // registry carried the fix (2026-08-18), and `ollama cp` aliases are
-      // snapshots that silently detach from their source on every re-pull.
+      // half a machine keeps stale models after the registry carries a fix,
+      // and `ollama cp` aliases are snapshots that silently detach from their
+      // source on every re-pull.
       // Failures here never fail connect — runOllamaConverge reports and
       // returns.
       if (options.models !== false) {
@@ -743,10 +743,10 @@ program
       // v9.2.2: --storage flag overrides PRISM_STORAGE env var to prevent
       // split-brain when CLI environment differs from MCP server config.
       if (storage) {
-        // Must mirror the PRISM_STORAGE union in config.ts. This list shipped
-        // as ['local','supabase'] — rejecting 'auto' (the documented default in
-        // this very command's --storage help text) and 'synalux' (the actual
-        // production backend). Found 2026-08-03; the config type is the truth.
+        // Must mirror the PRISM_STORAGE union in config.ts: the list must accept
+        // 'auto' (the documented default in this very command's --storage help
+        // text) and 'synalux' (the production backend); the config type is the
+        // truth.
         const validStorages = ['auto', 'local', 'supabase', 'synalux'];
         if (!validStorages.includes(storage)) {
           console.error(`Error: Invalid storage "${storage}". Must be one of: ${validStorages.join(', ')}`);
@@ -884,10 +884,10 @@ saveCmd
     try {
       // Storage override
       if (options.storage) {
-        // Must mirror the PRISM_STORAGE union in config.ts. This list shipped
-        // as ['local','supabase'] — rejecting 'auto' (the documented default in
-        // this very command's --storage help text) and 'synalux' (the actual
-        // production backend). Found 2026-08-03; the config type is the truth.
+        // Must mirror the PRISM_STORAGE union in config.ts: the list must accept
+        // 'auto' (the documented default in this very command's --storage help
+        // text) and 'synalux' (the production backend); the config type is the
+        // truth.
         const validStorages = ['auto', 'local', 'supabase', 'synalux'];
         if (!validStorages.includes(options.storage)) {
           console.error(`Error: Invalid storage "${options.storage}". Must be one of: ${validStorages.join(', ')}`);
@@ -954,10 +954,10 @@ saveCmd
     try {
       // Storage override
       if (options.storage) {
-        // Must mirror the PRISM_STORAGE union in config.ts. This list shipped
-        // as ['local','supabase'] — rejecting 'auto' (the documented default in
-        // this very command's --storage help text) and 'synalux' (the actual
-        // production backend). Found 2026-08-03; the config type is the truth.
+        // Must mirror the PRISM_STORAGE union in config.ts: the list must accept
+        // 'auto' (the documented default in this very command's --storage help
+        // text) and 'synalux' (the production backend); the config type is the
+        // truth.
         const validStorages = ['auto', 'local', 'supabase', 'synalux'];
         if (!validStorages.includes(options.storage)) {
           console.error(`Error: Invalid storage "${options.storage}". Must be one of: ${validStorages.join(', ')}`);
@@ -1269,9 +1269,9 @@ program
   .description('Show token volume displaced by local serving (all time by default)')
   .option('-p, --period <period>', 'Window: all | month | week | session', 'all')
   .option('-d, --days <n>', 'Custom trailing window in days (overrides --period)')
-  .option('--team', 'Show the team roll-up from the portal (paid; members who opted in)')
+  .option('--team', 'Show the team roll-up from the portal (if your plan includes it; members who opted in)')
   .option('--workspace <id>', 'Workspace id for --team')
-  .option('--sync-enable', 'Opt in to savings sync (paid): daily COUNTERS only, never content')
+  .option('--sync-enable', 'Opt in to savings sync (if your plan includes it): daily COUNTERS only, never content')
   .option('--sync-disable', 'Opt out of savings sync')
   .option('--sync-now', 'Push the trailing window of daily counters now (requires sync enabled first)')
   .option('--json', 'Emit machine-readable JSON output')
@@ -1304,7 +1304,7 @@ program
         const result = await fetchTeamSavings(options.workspace, teamDays);
         if (!result.ok) {
           console.error(result.reason === 'not_entitled'
-            ? 'Team savings needs a paid plan with team features and workspace membership.'
+            ? 'Team savings needs a plan that includes team features, and workspace membership.'
             : `Team savings unavailable: ${result.reason}`);
           process.exit(1);
         }
@@ -1374,7 +1374,7 @@ program
           console.log(action === 'enable'
             ? 'Handoff sync enabled. On each session_save_handoff, the handoff is sealed to your '
               + 'account devices (end-to-end encrypted — the relay stores ciphertext only) and uploaded. '
-              + 'Paid plans; disable anytime with: prism handoff disable'
+              + 'Needs a plan that includes it; disable anytime with: prism handoff disable'
             : 'Handoff sync disabled. Nothing further leaves this machine on this channel.');
           return;
         }
@@ -1438,11 +1438,10 @@ program
   });
 
 // ─── prism register-models ────────────────────────────────────
-// Convenience: alias namespaced HF-style prism-coder tags
-// (`dcostenco/prism-coder:9b`) to the bare tags (`prism-coder:9b`)
+// Convenience: alias the namespaced prism-coder tags to the bare tags
 // some external tooling expects. The MCP picker handles both forms
 // natively as of v15.5, so this command is OPTIONAL — useful only
-// when a user wants to run `ollama run prism-coder:9b` directly,
+// when a user wants to run a tier with `ollama run` directly,
 // or for tools that pre-date the picker's namespace fallback.
 
 program

@@ -553,9 +553,8 @@ export class SqliteStorage implements StorageBackend {
 
     // ─── v6.0 Migration: Associative Memory Graph ──────────────
     //
-    // REVIEWER NOTE: memory_links implements a typed, weighted edge table
-    // that turns the flat session_ledger into an associative graph.
-    // See: memory_links_rfc.md (approved 2026-03-30, 2 rounds external review)
+    // memory_links implements a typed, weighted edge table that turns the
+    // flat session_ledger into an associative graph.
     //
     // KEY DESIGN:
     //   - Composite PK (source_id, target_id, link_type) prevents duplicate edges
@@ -2733,10 +2732,10 @@ export class SqliteStorage implements StorageBackend {
   // ─── v5.1: Deep Storage Mode ("The Purge") ────────────────────
   //
   // WHAT THIS DOES:
-  //   NULLs out bulky float32 `embedding` columns (3KB each) for entries
-  //   that already have TurboQuant `embedding_compressed` blobs (~400B each).
-  //   This reclaims ~90% of vector storage while maintaining Tier-2 search
-  //   accuracy at 95%+ via asymmetric TurboQuant cosine estimation.
+  //   NULLs out bulky float32 `embedding` columns for entries that already
+  //   have TurboQuant `embedding_compressed` blobs (much smaller). This
+  //   reclaims most of the vector storage while Tier-2 search keeps working
+  //   via asymmetric TurboQuant cosine estimation.
   //
   // WHY IT'S SAFE:
   //   1. Only purges entries where embedding_compressed IS NOT NULL (guard clause)
@@ -2758,7 +2757,7 @@ export class SqliteStorage implements StorageBackend {
   //   - Tier-2 (TurboQuant JS-side): unaffected — uses embedding_compressed
   //   - Tier-3 (FTS5 keyword): unaffected — uses text columns
   //
-  // REVIEWER NOTE: We intentionally do NOT run VACUUM after purge.
+  // We intentionally do NOT run VACUUM after purge.
   //   VACUUM rewrites the entire database file and can be very slow
   //   on large databases. Users who want to reclaim physical disk
   //   space can run VACUUM manually via SQLite CLI. The NULLed columns
@@ -3053,10 +3052,10 @@ export class SqliteStorage implements StorageBackend {
 
   // ─── v6.0: Associative Memory Graph ─────────────────────────
   //
-  // These methods implement the memory_links RFC (approved 2026-03-30).
+  // These methods implement the memory_links design.
   // All use @libsql/client's execute({ sql, args }) pattern.
   // Cap enforcement and reinforcement are designed to be called from
-  // application logic (not triggers) per the RFC design decisions.
+  // application logic (not triggers).
 
   async createLink(link: MemoryLink, _userId: string): Promise<void> {
     // INSERT OR IGNORE — idempotent on composite PK (source, target, type)

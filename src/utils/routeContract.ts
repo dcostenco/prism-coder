@@ -222,24 +222,19 @@ function parseEnvelope(
 }
 
 /**
- * Closing markers seen in the wild, in the order they are tried.
- *
- * `</|tool_call|>` is not a marker this codebase ever emitted — it is what
- * prism-coder:9b produces with thinking off, the same way it produces
- * `</tool_call>` with thinking on. Neither is the canonical partner of the pipe
- * opener, so a strictly-paired parse rejected both.
+ * Closing markers accepted, in the order they are tried. Neither of the
+ * non-canonical ones is the canonical partner of the pipe opener, so a
+ * strictly-paired parse would reject both.
  */
 const END_TOKENS = [PIPE_END, ANGLE_END, "</|tool_call|>"] as const;
 
 /**
  * Try each known closing marker against a given opener.
  *
- * Models mix openers and closers: measured 2026-08-15, prism-coder:9b opens
- * with `<|tool_call|>` and closes with `</tool_call>`. Requiring the matching
- * partner classified a CORRECT tool call as malformed, which
- * applyLocalRouteContract then rewrote to "NO_TOOL" and served. End to end that
- * cost the 9b 95.7% -> 43.5% on the 115-case routing suite; the whole gap was
- * this pairing. Only the ENVELOPE is tolerant — the body still has to be a
+ * Models mix openers and closers (for example `<|tool_call|>` closed by
+ * `</tool_call>`). Requiring the matching partner would classify a correct
+ * tool call as malformed, which applyLocalRouteContract would then rewrite to
+ * "NO_TOOL". Only the ENVELOPE is tolerant — the body still has to be a
  * valid tool call, so a malformed payload is suppressed exactly as before.
  */
 function parseWithAnyTerminator(trimmed: string, startToken: string): ParsedRouteOutput {
@@ -250,7 +245,7 @@ function parseWithAnyTerminator(trimmed: string, startToken: string): ParsedRout
         if (parsed.kind === "tool_call") return parsed;
         lastResult = parsed;
     }
-    // No terminator at all — measured: the 9b emits
+    // No terminator at all — some models emit
     // `<|tool_call|> {"name": ..., "arguments": {...}}` with nothing after it.
     //
     // Accept ONLY when everything after the opener parses as a COMPLETE tool

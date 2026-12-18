@@ -3,17 +3,14 @@
  * local-file-survey — answer one question about N files without any of them
  * entering the cloud context.
  * ─────────────────────────────────────────────────────────────────────────────
- * THE CLAIM UNDER TEST
+ * WHY THIS SHAPE
  *
- * An earlier analysis concluded local delegation is ~50x net-negative, on the
- * grounds that one extra agent turn costs ~$0.24-0.32 of cache re-read while
- * the generation it replaces is worth ~$0.006. That accounting is correct and
- * incomplete: it prices only GENERATION.
+ * Delegating a single generation from inside an agent turn rarely pays: the
+ * turn re-reads the cached context, which costs more than the generation saves.
  *
  * Surveying a codebase is not generation. Done in-loop it costs one turn per
  * file read PLUS the file's full text deposited into context permanently, where
- * it is re-read as cache on every later turn of the session. 40 route files is
- * ~112k tokens of permanent context and a double-digit number of turns.
+ * it is re-read as cache on every later turn of the session.
  *
  * This does the same survey in ONE turn and deposits only the answers.
  *
@@ -26,13 +23,13 @@
  * have to be inspected rather than counted.
  *
  * Uses /api/chat — the endpoint prism actually calls. /api/generate bypasses the
- * model's chat template and measurably changes answers (9b: 8/12 vs 12/12 on
- * the same images), so a survey run through it measures the wrong thing.
+ * model's chat template and can change answers, so a survey run through it
+ * measures the wrong thing.
  *
  * Usage:
  *   node scripts/local-file-survey.mjs --files /tmp/routes.txt \
  *     --question "Does this file verify authentication before handling the request?" \
- *     --truth-grep "requireAuth|getServerSession" --model prism-coder:9b
+ *     --truth-grep "requireAuth|getServerSession" --model <an installed tag>
  */
 
 import * as fs from "node:fs";
@@ -45,22 +42,17 @@ const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1]
 const listFile = argOf("--files");
 const QUESTION = argOf("--question", "Describe this file in one line.");
 const TRUTH = argOf("--truth-grep");
-const MODEL = argOf("--model", "prism-coder:9b");
+const MODEL = argOf("--model", "");
+if (!MODEL) { console.error("--model <an installed Ollama tag> is required"); process.exit(2); }
 /**
  * Clipping is the single largest source of WRONG answers in this tool, and it
  * fails in the dangerous direction: a file whose auth check sits past the cut
  * comes back "NO — no authentication check in code", which reads as a finding
  * rather than as missing evidence.
  *
- * Measured on a 49,500-byte Stripe webhook route in a private companion repo: the
- * Stripe HMAC verification is at char 14,651. At the old 12,000 default the
- * model answered NO and was correct about what it was shown; at 60,000 it
- * answers YES. That one clip was the entire difference between 39/40 and 40/40
- * on the 40-file corpus.
- *
- * 9b's window is 32,768 tokens (~130k chars). 60,000 chars is ~15k tokens,
- * leaving ample room for the prompt and answer, and covers the large majority
- * of source files whole. Anything still clipped is flagged in the row so a NO
+ * 60,000 chars is roughly 15k tokens: it fits a 32k-token context window with
+ * room for the prompt and answer, and covers most source files whole. Raise
+ * --max-chars for a larger window. Anything still clipped is flagged in the row so a NO
  * on a clipped file is never mistaken for a clean read.
  */
 const MAX_CHARS = Number(argOf("--max-chars", "60000"));
@@ -74,8 +66,7 @@ async function chat(prompt, maxTokens) {
             model: MODEL,
             messages: [{ role: "user", content: prompt }],
             stream: false,
-            // Structured YES/NO output: thinking degrades format compliance on
-            // 9b (measured 8/24 unparseable at both 600 and 2048 budgets).
+            // Structured YES/NO output: thinking can degrade format compliance.
             think: false,
             options: { num_predict: maxTokens, temperature: 0 },
         }),
@@ -108,11 +99,7 @@ const rows = [], disagreements = [];
  *
  * Truncation fails in the dangerous direction: a file whose evidence sits past
  * the cut answers NO — "no authentication check in code" — which reads as a
- * finding rather than as an unread remainder. Measured on
- * a 49,500-byte Stripe webhook route in a private companion repo: the Stripe HMAC
- * verification is at char 14,651, and a 12,000-char clip turned "I could not
- * see it" into "there is none". That one clip was the whole difference between
- * 39/40 and 40/40 on the 40-file corpus.
+ * finding rather than as an unread remainder.
  *
  * Scanning every window, and answering YES if ANY window does, removes the
  * failure mode instead of moving the cliff further out. A NO now means every

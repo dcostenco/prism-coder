@@ -1,20 +1,20 @@
 /**
  * Directory creation and repair that a restrictive umask cannot defeat.
  *
- * WHY THIS EXISTS (2026-08-10)
- * Skill delivery died silently for nine days. `.prism-skill-transactions` had
- * been created with `mkdir(..., { mode: 0o700 })`, but mkdir's mode is masked by
- * the process umask: a umask carrying the owner-execute bit yields drw-------,
- * a directory that can be read and written but never entered. Every subsequent
- * mkdtemp threw EACCES, materialization aborted, and — because the config DB
- * half of a sync commits before the file half — the client went on reporting the
+ * WHY THIS EXISTS
+ * Skill delivery can die silently on a restrictive umask. A directory created
+ * with `mkdir(..., { mode: 0o700 })` still has its mode masked by the process
+ * umask: a umask carrying the owner-execute bit yields drw-------, a directory
+ * that can be read and written but never entered. Every subsequent mkdtemp
+ * throws EACCES, materialization aborts, and — because the config DB half of a
+ * sync commits before the file half — the client would go on reporting the
  * new generation while every managed skill root stayed frozen at older content.
  *
- * The first fix repaired a directory that was already broken and left the cause
- * alone: a umask that is still restrictive masks every directory created after
- * it, so a repaired base simply gained a brand-new unusable child. Node exposes
- * no per-call umask, so the only portable defeat is to create one level at a
- * time and repair what we just made.
+ * Repairing a directory that is already broken is not enough: a umask that is
+ * still restrictive masks every directory created after it, so a repaired base
+ * simply gains a brand-new unusable child. Node exposes no per-call umask, so
+ * the only portable defeat is to create one level at a time and repair what we
+ * just made.
  *
  * These helpers are shared rather than duplicated because the same trap exists
  * anywhere Prism creates a private directory — skill roots, agent roots, and the

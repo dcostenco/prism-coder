@@ -320,9 +320,9 @@ export function runHealthCheck(stats: HealthStats): HealthReport {
     });
   } else if (stats.missingEmbeddings < 0) {
     // -1 = coverage is UNKNOWN (portal unreachable, or a portal that predates
-    // the ledger_missing_embeddings field). Saying nothing here is how a
-    // 100%-missing outage was certified "HEALTHY — all clean": the storage
-    // layer hardcoded 0 and this check had no way to distinguish "verified
+    // the ledger_missing_embeddings field). Saying nothing here would let a
+    // 100%-missing outage be certified "HEALTHY — all clean": the storage
+    // layer must not hardcode 0, and this check must distinguish "verified
     // zero" from "never looked".
     issues.push({
       check: "missing_embeddings",

@@ -1,7 +1,7 @@
 /**
  * Synalux Storage Backend (v13 — thin HTTP client)
  *
- * The paid-tier write path. Forwards every storage operation to the
+ * The portal write path. Forwards every storage operation to the
  * synalux portal at PRISM_SYNALUX_BASE_URL. Auth is a two-step dance:
  * `PRISM_SYNALUX_API_KEY` is a `synalux_sk_*` refresh token that the
  * client exchanges for a 15-minute EdDSA JWT via
@@ -42,7 +42,7 @@
  *   Methods still falling through to SupabaseStorage (Phase 3 Tier B+):
  *   save_experience direct entrypoint, compactLedger, image ops,
  *   hivemind, etc. Anything in this group requires a direct SUPABASE_URL
- *   and therefore does NOT work on paid-tier installs — that is precisely
+ *   and therefore does NOT work on portal-backed installs — that is precisely
  *   how embedding writes failed silently: patchLedger was inherited, threw
  *   against a URL that is not configured, and the caller swallowed it.
  *   Before relying on an inherited method, check it is actually reachable.
@@ -760,9 +760,9 @@ export class SynaluxStorage extends SupabaseStorage {
     const result = await this.portalPost("/api/v1/prism/memory", wireBody as Record<string, unknown>);
 
     // Validate the RESPONSE against the shared contract, not just the request.
-    // Before this, only the outgoing shape was checked — so a portal-side
-    // field rename would have gone unnoticed on both sides, which is exactly
-    // the 2026-05-24 class of incident this file exists to prevent.
+    // Checking only the outgoing shape would let a portal-side field rename go
+    // unnoticed on both sides, which is the class of drift this file exists to
+    // prevent.
     // safeParse (not parse) on purpose: drift must be loud, but it must not
     // take knowledge_search offline. The build-time contract test is what
     // fails hard; at runtime we log and degrade to lenient extraction.
@@ -786,7 +786,7 @@ export class SynaluxStorage extends SupabaseStorage {
    *
    * MUST be overridden here. SupabaseStorage.patchLedger writes straight to
    * Supabase via supabasePatch, which needs a direct SUPABASE_URL — not
-   * configured for paid-tier installs. Inheriting it meant every embedding
+   * configured for portal-backed installs. Inheriting it meant every embedding
    * write threw, and session_save_ledger's fire-and-forget catch swallowed
    * the error while still reporting "Embedding generation queued". The
    * result was 0 of 8,560 rows carrying an embedding and semantic search
@@ -826,7 +826,7 @@ export class SynaluxStorage extends SupabaseStorage {
    * Rows semantic search cannot find, read through the portal.
    *
    * The backfill tool used to reach these via inherited getLedgerEntries —
-   * a direct Supabase read paid-tier installs cannot make (NXDOMAIN), so the
+   * a direct Supabase read portal-backed installs cannot make (NXDOMAIN), so the
    * repair tool could never see what needed repairing. The portal endpoint
    * ignores cursorId (it always returns the oldest missing rows, and rows
    * gain embeddings as the backfill proceeds, so the frontier advances by
@@ -1020,10 +1020,9 @@ export class SynaluxStorage extends SupabaseStorage {
   }
 
   // ─── Project inventory + export ──────────────────────────────
-  // Both portal actions shipped in Phase 3 but the client was never
-  // wired: listProjects and the export path fell through to
-  // SupabaseStorage and threw "Supabase not configured" on every
-  // paid-tier install (2026-08-18 audit).
+  // Both are portal actions; without wiring, listProjects and the export path
+  // would fall through to SupabaseStorage and throw "Supabase not configured"
+  // on every portal-backed install.
 
   async listProjects(): Promise<string[]> {
     const result = await this.portalPost("/api/v1/prism/memory", {
@@ -1032,7 +1031,7 @@ export class SynaluxStorage extends SupabaseStorage {
     // Strict on drift: a 200 without a projects ARRAY is a contract change,
     // not "no projects" — the portal returns projects:[] for genuinely none.
     // Coercing drift to [] would make callers report empty inventories while
-    // claiming success. (R1 adversarial review 2026-08-18.)
+    // claiming success.
     if (!Array.isArray(result.projects)) {
       throw new Error("[SynaluxStorage] list_projects: portal response missing projects[] — contract drift");
     }
@@ -1046,10 +1045,10 @@ export class SynaluxStorage extends SupabaseStorage {
     // next_offset until has_more is false, capped at 10 pages to match the
     // local path's 10k-row OOM guard.
     //
-    // Strict on drift (R1 adversarial review 2026-08-18): this feeds a
-    // BACKUP. A 200 missing ledger[] or page{} must throw, not degrade —
-    // coercing either would write an empty or silently-truncated export
-    // file that reports ✅ success, which is worse than any error.
+    // Strict on drift: this feeds a BACKUP. A 200 missing ledger[] or page{}
+    // must throw, not degrade — coercing either would write an empty or
+    // silently-truncated export file that reports ✅ success, which is worse
+    // than any error.
     const rows: unknown[] = [];
     let offset = 0;
     for (let page = 0; page < 10; page++) {
@@ -1099,7 +1098,7 @@ export class SynaluxStorage extends SupabaseStorage {
   // ─── Time Travel ─────────────────────────────────────────────
   // Phase 3 Tier B: route memory_history through portal instead of
   // falling through to SupabaseStorage (which requires a direct
-  // SUPABASE_URL that is no longer configured for paid-tier installs).
+  // SUPABASE_URL that is no longer configured for portal-backed installs).
 
   async getHistory(project: string, _userId: string, limit: number = 10): Promise<HistorySnapshot[]> {
     const result = await this.portalPost("/api/v1/prism/memory", {
@@ -1120,7 +1119,7 @@ export class SynaluxStorage extends SupabaseStorage {
   }
 
   /**
-   * Paid-tier CRDT base reads must use the portal-scoped history endpoint.
+   * Portal-backed CRDT base reads must use the portal-scoped history endpoint.
    * The inherited direct-Supabase implementation has no workspace/role
    * principal and can return null on a direct-DB error, which makes a
    * completed handoff look like an empty base during conflict recovery.
@@ -1249,7 +1248,7 @@ export class SynaluxStorage extends SupabaseStorage {
       }
       const totalActiveEntries = typeof inventory?.ledger_entries === "number" ? inventory.ledger_entries : 0;
       const totalHandoffs = typeof inventory?.active_projects === "number" ? inventory.active_projects : 0;
-      // Hardcoding 0 here certified a 100%-missing-embeddings outage as
+      // Hardcoding 0 here would certify a 100%-missing-embeddings outage as
       // "HEALTHY — all clean". Use the portal's real count; if the portal
       // predates the field, report -1 so healthCheck can say "unknown"
       // instead of lying in either direction.
@@ -1341,7 +1340,7 @@ export class SynaluxStorage extends SupabaseStorage {
   }
 
   /**
-   * Fetch skill content from Synalux portal (paid-tier single source of truth).
+   * Fetch skill content from Synalux portal (single source of truth).
    * Returns a map of { skillName → SKILL.md content } for all names that exist.
    * Missing skills are absent from the map — caller falls back to local SQLite.
    *

@@ -2,11 +2,11 @@
  * Tests — SynaluxStorage listProjects (action=list_projects) and
  * exportLedger (action=export_memory, paginated).
  *
- * Both portal actions shipped in Phase 3 but the client overrides were
- * never written, so on paid thin-client installs (no SUPABASE_URL) both
- * paths fell through to SupabaseStorage and threw "Supabase not
- * configured" — session_export_memory and the 3 listProjects call sites
- * were dead on exactly the tier that pays for them (2026-08-18 audit).
+ * Both are portal actions; without client overrides, both paths would fall
+ * through to SupabaseStorage and throw "Supabase not configured" on paid
+ * thin-client installs (no SUPABASE_URL) — session_export_memory and the
+ * listProjects call sites would be dead on exactly the tier that pays for
+ * them.
  */
 
 import { readDashboardLedger } from "../../src/dashboard/ledgerReader.js";
@@ -158,9 +158,9 @@ describe("SynaluxStorage — exportLedger (action=export_memory)", () => {
   });
 
   it("throws on a 200 missing ledger[] — drift must not become an empty backup", async () => {
-    // R1 adversarial review: coercing a renamed/missing field to [] writes
-    // an empty export file that reports ✅ success. For a backup path, that
-    // is strictly worse than an error.
+    // Coercing a renamed/missing field to [] writes an empty export file that
+    // reports ✅ success. For a backup path, that is strictly worse than an
+    // error.
     fetchMock
       .mockResolvedValueOnce(freshJwtResp())
       .mockResolvedValueOnce(jsonResponse(200, { status: "success", rows: [{ id: "1" }] }));

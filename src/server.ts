@@ -111,6 +111,7 @@ import { getSetting, getSettingSync, initConfigStorage } from "./storage/configS
 import { sanitizeMcpOutput } from "./utils/sanitizer.js";
 import { debugLog, sanitizeForLog } from "./utils/logger.js";
 import { hydrateSynaluxCredentials } from "./utils/synaluxSearch.js";
+import { getThinSafetyPolicy, startSafetyPolicyLoads } from "./utils/inferencePolicy.js";
 import { getTracer, initTelemetry } from "./utils/telemetry.js";
 import { context as otelContext, trace, SpanStatusCode } from "@opentelemetry/api";
 import { ddInfo, ddError as ddLogError } from "./utils/ddLogger.js";
@@ -613,12 +614,16 @@ export function createServer() {
       const { name, arguments: promptArgs } = request.params;
 
       if (name === "aba_protocol") {
+        // Served by Synalux and pinned (disk cache first, then the portal); never a built-in copy.
+        const protocol = await getThinSafetyPolicy("behaviour_protocol").catch(() => null);
+        const text = buildVSCodePrompt("You are an MCP-powered assistant with Prism behavioral alignment.", protocol)
+          ?? "The ABA behavioural protocol is not available: Prism has no verified copy from Synalux yet. Sign in to Synalux in the Prism dashboard (prism dashboard, Account) and try again.";
         return {
           messages: [{
             role: "user",
             content: {
               type: "text",
-              text: buildVSCodePrompt("You are an MCP-powered assistant with Prism behavioral alignment.")
+              text,
             }
           }]
         };
@@ -962,7 +967,7 @@ export function createServer() {
             result = await sessionSaveLedgerHandler(args);
             // GATE 5: the handler records a ledger checkpoint itself, only when it wrote an entry. A checkpoint
             // never clears the drift reminder; only a completed session_detect_drift does.
-            // Savings sync (paid, opt-in, fail-soft): session end is the natural
+            // Savings sync (plan-gated, opt-in, fail-soft): session end is the natural
             // push point. pushSavings gates itself — disabled/free/no-jwt all
             // return without a request, and nothing here awaits it.
             void import("./sync/savingsSync.js").then(m => m.pushSavings()).catch(() => {});
@@ -974,7 +979,7 @@ export function createServer() {
             // handler can trigger resource update notifications after
             // a successful save. See notifyResourceUpdate() above.
             result = await sessionSaveHandoffHandler(args, server);
-            // Handoff sync (paid, opt-in, fail-soft): seal to the account's devices and relay ciphertext, only after a
+            // Handoff sync (plan-gated, opt-in, fail-soft): seal to the account's devices and relay ciphertext, only after a
             // saved handoff (a refused or failed save relays nothing). Gated entirely inside the module.
             if (result && !result.isError) {
               void import("./sync/handoffSync.js").then(m => m.pushHandoffFromArgs(args)).catch(() => {});
@@ -1534,12 +1539,14 @@ export async function startServer() {
   // Put the subscription key in process.env before anything asks whether the
   // portal is reachable. `prism connect` copies it into the host's MCP env
   // block only if it was in the environment when connect ran; otherwise it is
-  // in the settings store, and a paid subscriber's searches were failing on a
+  // in the settings store, and a subscriber's searches were failing on a
   // Brave key in the server's own environment, which a host launched from the
   // graphical shell does not carry.
   // getSetting reads the cache initConfigStorage() just warmed, so this adds
   // no I/O to the path the Initialize handshake waits on.
   const portalSearchReady = await hydrateSynaluxCredentials(getSetting);
+  // The safety policies (disk cache first, then the portal) load in the background; nothing waits for them.
+  startSafetyPolicyLoads();
   if (!portalSearchReady) {
     debugLog("[Prism] no Synalux subscription key in the environment or the settings store — search falls back to BRAVE_API_KEY");
   }
@@ -1561,7 +1568,7 @@ export async function startServer() {
   // path covers only the prompt-routing hook and is routinely disabled by
   // npm's ignore-scripts. 20.21.0 is the release that
   // proved the cost: the old text told hosts to pass `cloud_fallback: false`,
-  // which made a paid plan's escalation unreachable.
+  // which made a plan's escalation unreachable.
   //
   // Refresh-only, so this can only ever rewrite a block the operator already
   // consented to by running connect once: the install branch is unreachable
@@ -1847,7 +1854,7 @@ async function resumeServerStartup(server: ReturnType<typeof createServer>): Pro
   // Vercel cron (/api/v1/cron/scholar) every 6h. The client-side
   // scheduler caused 5,293 garbage entries when multiple MCP
   // instances ran in parallel. Manual trigger via MCP tool still
-  // works for local/free-tier users. See: webScholar.ts
+  // works without an account. See: webScholar.ts
 
   // ─── v7.3: Dark Factory Background Runner ────────────────
   // Autonomous pipeline orchestration engine. Picks up RUNNING

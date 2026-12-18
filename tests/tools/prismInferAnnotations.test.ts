@@ -5,21 +5,13 @@ import { PRISM_INFER_TOOL } from "../../src/tools/prismInferHandler.js";
  * prism_infer must declare MCP annotations, or non-interactive hosts refuse it.
  *
  * Under the MCP spec an ABSENT `readOnlyHint` defaults to FALSE — a tool that
- * declares nothing is treated as potentially environment-modifying. Codex
- * running `codex exec` sits at approval:never with a read-only sandbox, so it
- * auto-denies such a tool: there is no user present to approve it.
+ * declares nothing is treated as potentially environment-modifying. A host
+ * running non-interactively sits at approval:never with a read-only sandbox, so
+ * it auto-denies such a tool: there is no user present to approve it, and the
+ * call is rejected before any work happens.
  *
- * Measured 2026-08-16 against codex-cli 0.146.0, same dist/server.js both hosts
- * launch:
- *
- *   before — result {"Err":"user cancelled MCP tool call"},
- *            duration {secs:0, nanos:0}   (rejected before any work)
- *   after  — mcp: prism-mcp/prism_infer (completed),
- *            backend=ollama-4b used_cloud=false latency=494ms
- *
- * session_bootstrap already declared readOnlyHint and completed throughout,
- * which is what isolated the cause to the annotation rather than the transport,
- * the timeout, or the sandbox.
+ * session_bootstrap already declares readOnlyHint, which isolates the cause to
+ * the annotation rather than the transport, the timeout, or the sandbox.
  *
  * This is a host-interop contract, so it is asserted on the exported definition
  * rather than through a live host.

@@ -41,13 +41,13 @@ async function rows(expect: number): Promise<Array<Record<string, unknown>>> {
 
 describe("layer1_second_read in the ledger", () => {
     it("is stored when given and null otherwise", async () => {
-        appendInferMetric({ backend: "ollama-9b", model: "prism-coder:9b", used_cloud: false, history_turns: 2, layer1_second_read: "cleared_9b" });
-        appendInferMetric({ backend: "ollama-9b", model: "prism-coder:9b", used_cloud: false, history_turns: 0 });
+        appendInferMetric({ backend: "ollama-9b", model: "fixture-coder:lg", used_cloud: false, history_turns: 2, layer1_second_read: "cleared_9b" });
+        appendInferMetric({ backend: "ollama-9b", model: "fixture-coder:lg", used_cloud: false, history_turns: 0 });
         const r = await rows(2);
         expect(r.map(x => x.layer1_second_read)).toEqual(["cleared_9b", null]);
     });
     it("reaches the ledger from a recorded prism_infer result", async () => {
-        recordInference({ backend: "ollama-9b", model_picked: "prism-coder:9b", used_cloud: false, latency_ms: 900, history_turns: 2, layer1_second_read: "cleared_9b" });
+        recordInference({ backend: "ollama-9b", model_picked: "fixture-coder:lg", used_cloud: false, latency_ms: 900, history_turns: 2, layer1_second_read: "cleared_9b" });
         const r = await rows(1);
         expect(r.map(x => x.layer1_second_read)).toEqual(["cleared_9b"]);
     });

@@ -193,7 +193,7 @@ describe("install", () => {
   });
 
   it("a rewritten codex hooks.json VOIDS detected trust — approvals are keyed by definition hash", () => {
-    // Round-7 review: a v3 machine whose config.toml already trusts the
+    // A v3 machine whose config.toml already trusts the
     // prompt hook gains a brand-new SessionStart definition on refresh. The
     // old detector still said "detected", so connect printed a green ✓ for a
     // hook Codex would silently skip — the "configured and inert" lie again.
@@ -225,9 +225,9 @@ describe("install", () => {
   });
 
   it("trust on file for an OLDER hook version never reads as detected — the command is the key, version included", () => {
-    // Round-8 review: the signature was version-agnostic, so a v3 approval
-    // read as "detected" from the second connect after every bump — the
-    // rewrite voided it for exactly one invocation.
+    // A version-agnostic signature would let a v3 approval read as "detected"
+    // from the second connect after every bump — the rewrite voids it for
+    // exactly one invocation.
     const codexApproval = () => ensurePromptRouteHook({ homeDir: home, env: {} }).find((r) => r.host === "codex")!;
     const script = `${home}/.codex/hooks/prism-route/on_prompt.py`;
     const state = (...commands: string[]) =>
@@ -265,7 +265,7 @@ describe("install", () => {
   });
 
   it("matches a Windows approval whose path is TOML-escaped — a run of backslashes is one separator", () => {
-    // Round-10 review: Codex writes the command into a TOML basic string, so
+    // Codex writes the command into a TOML basic string, so
     // a Windows path arrives as `C:\\Users\\…`. One-for-one replacement made
     // that `C://Users//…`, which never equals the forward-slash form of the
     // command we register — every Windows operator read as AWAITING TRUST
@@ -284,8 +284,8 @@ describe("install", () => {
   });
 
   it("leaves an unparseable host config byte-identical and registers nothing there — the other host still installs", () => {
-    // Round-8 review: a settings.json with a trailing comma was REPLACED by
-    // {hooks: …} — model, env and permissions gone with the syntax slip.
+    // A settings.json with a trailing comma must not be REPLACED by
+    // {hooks: …} — model, env and permissions would go with the syntax slip.
     const corrupt = `{\n  "model": "opus",\n  "env": { "A": "1" },\n  "permissions": { "allow": ["Bash"] },\n}\n`;
     const settingsPath = join(home, ".claude", "settings.json");
     writeFileSync(settingsPath, corrupt);
@@ -377,7 +377,7 @@ describe("consent — auto paths must not touch a stranger's machine", () => {
     expect(existsSync(join(home, ".claude", "settings.json"))).toBe(false);
   });
 
-  it("an MCP registration alone is NOT consent — the plugin-install hole (2026-09 directory review)", () => {
+  it("an MCP registration alone is NOT consent — the plugin-install hole", () => {
     // This test previously asserted the OPPOSITE: registration-as-consent.
     // Installing the Claude Code PLUGIN registers `prism-mcp` in host config,
     // so under that rule a plugin install transitively "consented" to a
@@ -742,9 +742,9 @@ echo '{"names":[],"text":""}'
 
     // Codex's hook payloads are documented as Claude-COMPATIBLE, and the
     // prompt lookup already hedges three spellings for that reason. The event
-    // and source lookups read exactly one spelling each (round-11 review), so
-    // a Codex payload spelled hookEventName/trigger fell to the prompt path
-    // and passed through — no digest, no signal.
+    // and source lookups must hedge the same way, or a Codex payload spelled
+    // hookEventName/trigger would fall to the prompt path and pass through —
+    // no digest, no signal.
     it.each([
       [{ hookEventName: "SessionStart", source: "compact" }],
       [{ event: "session_start", trigger: "compaction" }],
@@ -761,8 +761,8 @@ echo '{"names":[],"text":""}'
       [{ hookEventName: "SessionStart", trigger: "startup" }],
       [{ event: "SessionStart", reason: "resume" }],
       [{ event: "SessionStart", prompt: "the totals are not sticky" }],
-      // Round-12 review: a non-string event is not an event (dropping the
-      // isinstance guard made this one fire), and PreCompact is a real host
+      // A non-string event is not an event (dropping the
+      // isinstance guard would make this one fire), and PreCompact is a real host
       // event — "pre-compact" must not read as a compaction (`in` vs prefix).
       [{ event: ["SessionStart"], source: "compact" }],
       [{ hook_event_name: "SessionStart", source: "pre-compact" }],

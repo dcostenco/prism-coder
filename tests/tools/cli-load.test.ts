@@ -159,7 +159,7 @@ const MOCK_HANDOFF_DATA = {
 describe("CLI Load — Text Mode (handler delegation)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockSettings["agent_name"] = "Dmitri";
+    mockSettings["agent_name"] = "Avery";
     mockSettings["default_role"] = "";
     mockLoadContext.mockResolvedValue(MOCK_HANDOFF_DATA);
   });
@@ -184,7 +184,7 @@ describe("CLI Load — Text Mode (handler delegation)", () => {
   });
 
   it("includes agent identity block when agent_name is set", async () => {
-    mockSettings["agent_name"] = "Dmitri";
+    mockSettings["agent_name"] = "Avery";
     mockSettings["default_role"] = "dev";
 
     const result = await sessionLoadContextHandler({
@@ -194,7 +194,7 @@ describe("CLI Load — Text Mode (handler delegation)", () => {
 
     const text = (result.content[0] as any).text;
     expect(text).toContain("AGENT IDENTITY");
-    expect(text).toContain("Dmitri");
+    expect(text).toContain("Avery");
   });
 
   it("omits agent identity block when agent_name is empty", async () => {
@@ -252,7 +252,7 @@ describe("CLI Load — Text Mode (handler delegation)", () => {
 describe("CLI Load — JSON Mode", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockSettings["agent_name"] = "Dmitri";
+    mockSettings["agent_name"] = "Avery";
     mockSettings["default_role"] = "";
     mockLoadContext.mockResolvedValue(MOCK_HANDOFF_DATA);
   });
@@ -276,7 +276,7 @@ describe("CLI Load — JSON Mode", () => {
       pkg_version: "9.2.1",
     };
 
-    expect(output.agent_name).toBe("Dmitri");
+    expect(output.agent_name).toBe("Avery");
     expect(output.handoff[0].last_summary).toContain("OAuth2 PKCE");
     expect(output.handoff[0].version).toBe(42);
     expect(output.git_hash).toBe("abc1234");
@@ -300,7 +300,7 @@ describe("CLI Load — JSON Mode", () => {
     const data = await storage.loadContext("test-project", "deep", "default") as any;
 
     const output = {
-      agent_name: "Dmitri",
+      agent_name: "Avery",
       handoff: [{
         project: "test-project",
         role: data.role || "global",
@@ -344,7 +344,7 @@ describe("CLI Load — JSON Mode", () => {
       ...MOCK_HANDOFF_DATA,
       session_history: [{ summary: "must stay hidden" }],
     }, "quick", {
-      agentName: "Dmitri",
+      agentName: "Avery",
       gitHash: "abc1234",
       gitBranch: "main",
       packageVersion: "9.2.1",
@@ -364,7 +364,7 @@ describe("CLI Load — JSON Mode", () => {
       })),
       session_history: [{ summary: "deep field must not win" }],
     }, "standard", {
-      agentName: "Dmitri",
+      agentName: "Avery",
       gitHash: "abc1234",
       gitBranch: "main",
       packageVersion: "9.2.1",
@@ -384,26 +384,6 @@ describe("CLI Load — JSON Mode", () => {
     });
   });
 
-  it("omits greeting-only handoff and ledger rows from JSON output", () => {
-    const output = buildLoadJsonOutput("prism-mcp", {
-      last_summary: "[VSCode] Hello! How can I assist you today?",
-      recent_sessions: [
-        { summary: "Hi! 👋", session_date: "2026-07-22T12:00:00Z" },
-        { summary: "Fixed duplicate greeting memory", session_date: "2026-07-21T12:00:00Z" },
-      ],
-    }, "standard", {
-      agentName: "Dmitri",
-      gitHash: "abc1234",
-      gitBranch: "main",
-      packageVersion: "9.2.1",
-    });
-
-    expect(output.handoff[0].last_summary).toBeNull();
-    expect(output.recent_ledger.map((entry) => entry.summary)).toEqual([
-      "Fixed duplicate greeting memory",
-    ]);
-  });
-
   it("serializes at most fifty canonical session_history entries at deep depth", () => {
     const output = buildLoadJsonOutput("test-project", {
       ...MOCK_HANDOFF_DATA,
@@ -414,7 +394,7 @@ describe("CLI Load — JSON Mode", () => {
         created_at: `2026-06-${String((index % 28) + 1).padStart(2, "0")}T12:00:00Z`,
       })),
     }, "deep", {
-      agentName: "Dmitri",
+      agentName: "Avery",
       gitHash: "abc1234",
       gitBranch: "main",
       packageVersion: "9.2.1",
@@ -428,7 +408,7 @@ describe("CLI Load — JSON Mode", () => {
 
   it("keeps recent_ledger compatibility while using level-specific precedence and deep legacy fallback", () => {
     const metadata = {
-      agentName: "Dmitri",
+      agentName: "Avery",
       gitHash: "abc1234",
       gitBranch: "main",
       packageVersion: "9.2.1",
@@ -464,7 +444,7 @@ describe("CLI Load — JSON Mode", () => {
 describe("CLI Load — Feature parity verification", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockSettings["agent_name"] = "Dmitri";
+    mockSettings["agent_name"] = "Avery";
     mockSettings["default_role"] = "dev";
     mockLoadContext.mockResolvedValue(MOCK_HANDOFF_DATA);
   });

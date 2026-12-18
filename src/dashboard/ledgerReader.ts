@@ -1,7 +1,7 @@
 import type { StorageBackend } from "../storage/interface.js";
 import { PRISM_USER_ID } from '../config.js';
 
-/** Paid clients have Portal credentials, not direct Supabase credentials. */
+/** Portal-backed clients have Portal credentials, not direct Supabase credentials. */
 export async function readDashboardLedger(
   storage: Pick<StorageBackend, "getDashboardLedger" | "getLedgerEntries">,
   backend: string,

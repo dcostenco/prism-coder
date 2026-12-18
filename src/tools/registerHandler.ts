@@ -24,7 +24,7 @@ export async function sessionSetProgramRegisterHandler(args: unknown): Promise<T
     const storage = await getStorage();
     if (typeof (storage as { setProgramRegister?: unknown }).setProgramRegister !== "function") {
       return {
-        content: [{ type: "text", text: "session_set_program_register needs the Synalux cloud memory (Standard plan or higher)." }],
+        content: [{ type: "text", text: "session_set_program_register needs Synalux cloud memory, which is not included in this account's plan." }],
         isError: true,
       };
     }

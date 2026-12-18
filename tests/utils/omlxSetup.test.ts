@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { OmlxSetupManager, OMLX_SETUP_COMMIT, OMLX_SETUP_MODELS, runSetupCommand } from "../../src/utils/omlxSetup.js";
+import { reloadThinPolicies, unloadThinPolicy } from "../fixtures/thinPolicySynthetic.js";
 
 const PREVIOUS_MANAGED_COMMIT = "883fd6d00464d0193146a1cba20a64fb7cd8e116";
 const EXISTING_SERVER_SETTINGS = '{"sampling":{"max_context_window":16384}}';
 // A prior configured installation has operator-edited profiles. Upgrading
 // runtime must preserve these exact bytes, while the new empty-profile tests
 // above verify that opting into the pack adds only missing entries.
-const EXISTING_MODEL_SETTINGS = JSON.stringify({ version: 1, models: Object.fromEntries(OMLX_SETUP_MODELS.map(model => [model.id, { max_context_window: 8192, thinking_budget_tokens: 512 }])) });
+const EXISTING_MODEL_SETTINGS = JSON.stringify({ version: 1, models: Object.fromEntries(OMLX_SETUP_MODELS().map(model => [model.id, { max_context_window: 8192, thinking_budget_tokens: 512 }])) });
 const PREVIOUS_RUNTIME_CONTENT = "previous runtime preserved";
 const SOURCE_ORIGIN = "https://github.com";
 const SOURCE_PATH = /^\/dcostenco\/omlx\/(?:commit|blob)\/([a-f0-9]{40})(?:\/|$)/;
@@ -94,7 +95,7 @@ async function previousInstallationFixture() {
     await mkdir(join(previousExecutable, ".."), { recursive: true });
     await writeFile(previousExecutable, PREVIOUS_RUNTIME_CONTENT);
     await writeFile(join(f.manager.root, "runtime.json"), JSON.stringify({ commit: PREVIOUS_MANAGED_COMMIT }));
-    for (const model of OMLX_SETUP_MODELS) {
+    for (const model of OMLX_SETUP_MODELS()) {
         const destination = join(f.manager.basePath, "models", model.id);
         await mkdir(destination, { recursive: true });
         await writeFile(join(destination, "config.json"), "{}");
@@ -108,7 +109,7 @@ async function previousInstallationFixture() {
 
 async function modelBytes(manager: OmlxSetupManager) {
     const bytes: Record<string, Buffer> = {};
-    for (const model of OMLX_SETUP_MODELS) for (const name of ["config.json", "model.safetensors"]) {
+    for (const model of OMLX_SETUP_MODELS()) for (const name of ["config.json", "model.safetensors"]) {
         bytes[model.id + "/" + name] = await readFile(join(manager.basePath, "models", model.id, name));
     }
     return bytes;
@@ -125,8 +126,8 @@ describe("opt-in managed oMLX setup", () => {
         await f.manager.install(); await f.manager.waitForInstall();
         const profiles = JSON.parse(await readFile(profilePath, "utf8")).models;
         expect(profiles['operator/model']).toEqual(operatorProfile);
-        expect(profiles[OMLX_SETUP_MODELS[0].id]).toMatchObject({ is_default: false, max_context_window: 32768 });
-        expect(profiles[OMLX_SETUP_MODELS[1].id]).toMatchObject({ is_default: false, enable_thinking: true, thinking_budget_tokens: 2048 });
+        expect(profiles[OMLX_SETUP_MODELS()[0].id]).toMatchObject({ is_default: false, max_context_window: 32768 });
+        expect(profiles[OMLX_SETUP_MODELS()[1].id]).toMatchObject({ is_default: false, enable_thinking: true, thinking_budget_tokens: 2048 });
         expect((await f.manager.status()).job?.state).toBe('complete');
     });
     it("configures the starter writer default when the server-only profile is empty", async () => {
@@ -134,7 +135,7 @@ describe("opt-in managed oMLX setup", () => {
         await f.manager.install({ models: false }); await f.manager.waitForInstall();
         await f.manager.install(); await f.manager.waitForInstall();
         const profiles = JSON.parse(await readFile(join(f.manager.basePath, 'model_settings.json'), 'utf8')).models;
-        expect(profiles[OMLX_SETUP_MODELS[1].id]).toMatchObject({ is_default: true, thinking_budget_tokens: 2048 });
+        expect(profiles[OMLX_SETUP_MODELS()[1].id]).toMatchObject({ is_default: true, thinking_budget_tokens: 2048 });
     });
     it("installs runtime and configuration without downloading models when requested", async () => {
         const f = await fixture({ totalmem: 8 * 1024 ** 3, freeDisk: async () => 20 * 1024 ** 3 });
@@ -143,6 +144,17 @@ describe("opt-in managed oMLX setup", () => {
         const settings = JSON.parse(await readFile(join(f.manager.basePath, "settings.json"), "utf8"));
         expect(settings.server.port).toBeGreaterThan(0);
         expect(settings.model.model_dirs).toEqual([join(f.manager.basePath, "models")]);
+    });
+
+    it("refuses the model pack when no model catalogue is served, and still installs the server alone (thin client, commit C)", async () => {
+        unloadThinPolicy("model_catalogue");
+        try {
+            const f = await fixture();
+            await expect(f.manager.install()).rejects.toThrow("The model list comes from Synalux");
+            expect(f.commands).toEqual([]);
+            await f.manager.install({ models: false }); await f.manager.waitForInstall();
+            expect((await f.manager.status()).job?.state).toBe("complete");
+        } finally { await reloadThinPolicies(); }
     });
 
     it("refuses restart when a connected server is not proven managed-owned", async () => {
@@ -348,13 +360,14 @@ describe("opt-in managed oMLX setup", () => {
         const base = f.run.getMockImplementation()!;
         let interrupt = true;
         f.run.mockImplementation(async (program, args) => {
-            if (interrupt && args[0] === "download" && args[1] === OMLX_SETUP_MODELS[1].repo) throw new Error("interrupted download");
+            if (interrupt && args[0] === "download" && args[1] === OMLX_SETUP_MODELS()[1].repo) throw new Error("interrupted download");
             return base(program, args);
         });
         await f.manager.install(); await f.manager.waitForInstall();
         expect((await f.manager.status()).models[0].downloaded).toBe(true);
         free = 30; interrupt = false;
-        expect((await f.manager.status()).requirements.freeDiskGB).toBe(26);
+        // the base allowance plus the one model still to download (the catalogue's size, not a restated number)
+        expect((await f.manager.status()).requirements.freeDiskGB).toBe(10 + OMLX_SETUP_MODELS()[1].approximateGB);
         await f.manager.install(); await f.manager.waitForInstall();
         expect((await f.manager.status()).job?.state).toBe("complete");
     });
@@ -396,8 +409,8 @@ describe("opt-in managed oMLX setup", () => {
         const pip = f.commands.find(command => command.args.includes("pip"))!;
         expect(pip.args).toContain("git+https://github.com/dcostenco/omlx.git@" + OMLX_SETUP_COMMIT);
         const downloads = f.commands.filter(command => command.args[0] === "download");
-        expect(downloads.map(command => command.args[1])).toEqual(OMLX_SETUP_MODELS.map(model => model.repo));
-        for (let index = 0; index < downloads.length; index++) expect(downloads[index].args).toContain(OMLX_SETUP_MODELS[index].revision);
+        expect(downloads.map(command => command.args[1])).toEqual(OMLX_SETUP_MODELS().map(model => model.repo));
+        for (let index = 0; index < downloads.length; index++) expect(downloads[index].args).toContain(OMLX_SETUP_MODELS()[index].revision);
         expect(await readFile(join(f.home, ".omlx", "settings.json"), "utf8")).toBe(original);
         const settings = JSON.parse(await readFile(join(f.manager.basePath, "settings.json"), "utf8"));
         expect(settings).toMatchObject({ scheduler: { chunked_prefill: true }, server: { host: "127.0.0.1", port: 8001 }, cache: { ssd_cache_max_size: "10GB" }, huggingface: { hf_cache_enabled: false } });
@@ -410,7 +423,7 @@ describe("opt-in managed oMLX setup", () => {
     });
     it("does not claim a downloaded model is ready after its weights were removed", async () => {
         const f = await fixture(); await f.manager.install(); await f.manager.waitForInstall();
-        await unlink(join(f.manager.basePath, "models", OMLX_SETUP_MODELS[0].id, "model.safetensors"));
+        await unlink(join(f.manager.basePath, "models", OMLX_SETUP_MODELS()[0].id, "model.safetensors"));
         expect((await f.manager.status()).models[0].downloaded).toBe(false);
     });
     it("reports a failed stage without leaking the subprocess error", async () => {

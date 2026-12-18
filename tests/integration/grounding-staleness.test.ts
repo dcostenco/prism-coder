@@ -1,23 +1,22 @@
 /**
  * Grounding staleness — the external-review probe, as a runnable test.
  *
- * Posed by a public reviewer on 2026-08-02: "feed one deliberately outdated
- * note and verify the agent rejects or corrects it using visible grounding
- * evidence", under the rule "keep local memory only when privacy and grounding
- * are both visible". The risk named — "the data stays local, but bad grounding
- * becomes permanent" — is the correct failure mode for local-first memory,
- * because locality removes the external correction pressure.
+ * The probe: "feed one deliberately outdated note and verify the agent rejects
+ * or corrects it using visible grounding evidence", under the rule "keep local
+ * memory only when privacy and grounding are both visible". The risk named —
+ * "the data stays local, but bad grounding becomes permanent" — is the correct
+ * failure mode for local-first memory, because locality removes the external
+ * correction pressure.
  *
  * This asserts the half that is implemented: a stale memory reaches the model
  * VISIBLY dated, and a contradicting fresh one is distinguishable by age. It
  * deliberately does NOT assert that the model resolves the contradiction —
  * retrieval does not rank on age and nothing detects contradiction. That gap
- * is TECH_DEBT #4 and must not be smuggled into a green test.
+ * is a known limitation and must not be smuggled into a green test.
  *
  * Isolation is a constructor argument, never an env var: PRISM_DB_PATH does not
- * exist, and an earlier hand-run of this probe wrote two rows into the real
- * store because it assumed otherwise. sqlite.ts documents why (env vars race
- * under parallel suites).
+ * exist, and a hand-run probe that assumed otherwise would write rows into the
+ * real store. sqlite.ts documents why (env vars race under parallel suites).
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -92,17 +91,16 @@ describe("grounding staleness probe", () => {
         } finally {
             // Best-effort cleanup, deliberately non-fatal.
             //
-            // ROOT CAUSE, now identified (2026-08-05, measured on
-            // windows-x64): libsql's close() does not finalize outstanding
+            // ROOT CAUSE: libsql's close() does not finalize outstanding
             // prepared statements, so the connection — and its lock on the
             // database file — survives until GC runs finalizers. Release is
             // nondeterministic. Upstream: tursodatabase/libsql-js#228.
             //
-            // That is why the two earlier fixes here could never have worked:
+            // That is why neither of these can work:
             //   1. calling storage.close()   — close() is precisely what does
             //                                  not release the handle
-            //   2. maxRetries/retryDelay     — a 3s wait fails too; it is not
-            //                                  a timing race
+            //   2. maxRetries/retryDelay     — a longer wait fails too; it is
+            //                                  not a timing race
             //
             // On Windows the lock blocks unlink/rename ONLY; reading and
             // overwriting still succeed, so no shipped feature is affected.

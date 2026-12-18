@@ -13,6 +13,7 @@ import { execFileSync } from "child_process";
 import { closeConfigStorage } from "./storage/configStorage.js";
 import { getStorage } from "./storage/index.js";
 import { shutdownTelemetry } from "./utils/telemetry.js";
+import { BackgroundTaskRegistry } from "./utils/backgroundTasks.js";
 
 const PRISM_DIR = path.join(os.homedir(), ".prism-mcp");
 
@@ -29,39 +30,8 @@ function log(msg: string) {
   console.error(`[Prism Lifecycle] ${msg}`);
 }
 
-/**
- * Global registry for tracking critical background tasks (like embeddings or SDM writes).
- * Ensures they complete gracefully during server shutdown.
- */
-export const BackgroundTaskRegistry = {
-  tasks: new Set<Promise<any>>(),
-
-  register<T>(task: Promise<T>): Promise<T> {
-    this.tasks.add(task);
-    task.finally(() => this.tasks.delete(task)).catch(() => {});
-    return task;
-  },
-
-  async awaitAll(timeoutMs = 5000): Promise<void> {
-    if (this.tasks.size === 0) return;
-    
-    log(`Waiting for ${this.tasks.size} background tasks to complete...`);
-    
-    const timeout = new Promise((_, reject) => {
-      setTimeout(() => reject(new Error("Timeout waiting for tasks")), timeoutMs);
-    });
-    
-    try {
-      await Promise.race([
-        Promise.allSettled(Array.from(this.tasks)),
-        timeout
-      ]);
-      log("Background tasks completed.");
-    } catch (e: any) {
-      log(`Background tasks shutdown warning: ${e.message || e}`);
-    }
-  }
-};
+// The registry lives in its own small module so request code can register a task without importing the server lifecycle.
+export { BackgroundTaskRegistry };
 
 /**
  * Checks if a process is an orphan (adopted by init/launchd, PPID=1).

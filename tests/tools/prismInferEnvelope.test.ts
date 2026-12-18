@@ -17,7 +17,7 @@ import { inferStructuredResult } from "../../src/tools/prismInferHandler.js";
 import { FREE_ENTITLEMENTS } from "../../src/utils/entitlements.js";
 import { OmlxError } from "../../src/utils/omlxProvider.js";
 
-const MODEL = "Qwen3.8-Flash-Next-oQ8e-mtp";
+const MODEL = "fixture-omlx-coder";
 const OUTPUT = "def identity(value):\n    return value\n";
 const REQUEST = { prompt: "Draft a Python identity helper.", local_backend: "omlx", local_model: MODEL,
     mode: "code", cloud_fallback: false, escalation: "report", verify: false };
@@ -26,7 +26,7 @@ beforeEach(() => {
     injected.deps = {
         entitlements: { ...FREE_ENTITLEMENTS, source: "unconfigured" },
         freemem: () => 30 * 1024 ** 3,
-        listTags: vi.fn(async () => new Set(["prism-coder:4b"])),
+        listTags: vi.fn(async () => new Set(["fixture-coder:md"])),
         listLoaded: vi.fn(async () => new Set()),
         callLayer1: vi.fn(async () => "OBVIOUS_NOT_RESERVED"),
         classifierInputPolicy: async () => null,

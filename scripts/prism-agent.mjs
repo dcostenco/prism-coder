@@ -7,7 +7,7 @@
  *
  * Usage:
  *   node scripts/prism-agent.mjs "your question"
- *   With Ollama selected: PRISM_MODEL=dcostenco/prism-coder:9b node scripts/prism-agent.mjs "..."
+ *   With Ollama selected: PRISM_MODEL=<an installed Ollama tag> node scripts/prism-agent.mjs "..."
  *   node scripts/prism-agent.mjs --ceiling 9b "your question"
  *   PRISM_MODEL overrides the model within the selected backend. Ollama uses
  *   Prism's configured loopback endpoint and refuses remote endpoints.
@@ -51,8 +51,8 @@ const env = Object.fromEntries(
 const BRAVE_API_KEY = env.BRAVE_API_KEY;
 
 // ── model selection ───────────────────────────────────────────────────────────
-const TIER_ORDER = ["27b", "9b", "4b", "2b"];
-const TIER_RAM   = { "27b": 17_000, "9b": 7_000, "4b": 3_000, "2b": 1_500 }; // MB
+/** The plan vocabulary --ceiling accepts (the prism_infer model_ceiling values). */
+const CEILING_VALUES = ["27b", "9b", "4b", "2b"];
 const OLLAMA_CONTEXT_TOKENS = 16_384;
 
 async function loadCodingConfig() {
@@ -95,8 +95,14 @@ async function resolveAgentRuntime(ceiling, explicitModel) {
   try { url = loopbackUrl(PRISM_LOCAL_LLM_URL, ""); }
   catch { throw new Error("PRISM_LOCAL_LLM_URL must point to a loopback Ollama endpoint."); }
   const { getAvailableMemoryBytes } = await import("../dist/utils/availableMemory.js");
+  // The model catalogue and the decision module (served by Synalux and cached on disk together) are loaded once, before either path:
+  // a script process has neither in memory.
+  const { getThinSafetyPolicy, importHeldDecisionModule } = await import("../dist/utils/inferencePolicy.js");
+  await Promise.all(["model_catalogue", "decision_module"].map(kind => getThinSafetyPolicy(kind).catch(() => null)));
+  await importHeldDecisionModule();
   if (model) {
     const { selectedOllamaCodingModel } = await import("../dist/utils/ollamaCodingModels.js");
+    // An explicit or saved model needs the catalogue only (its ceiling check is generic arithmetic), not the decision module.
     const selected = await selectedOllamaCodingModel(url, model, effectiveCeiling, undefined, {
       requestedContextTokens: OLLAMA_CONTEXT_TOKENS,
     });
@@ -107,18 +113,32 @@ async function resolveAgentRuntime(ceiling, explicitModel) {
     return { backend, model: selected.tag, url, contextTokens: selected.ctxTokens,
       supportsTools: selected.supportsTools };
   }
-  const selected = pickModel(effectiveCeiling, await getAvailableMemoryBytes());
+  // The tier names are the served model catalogue's (loaded above).
+  const { modelCatalogue } = await import("../dist/utils/ollamaCatalogue.js");
+  if (!modelCatalogue()) throw new Error("The model list comes from Synalux and is not available. Sign in to Synalux in the Prism dashboard (prism dashboard, Account), then retry.");
+  const { convergeNames } = await import("../dist/utils/modelConverge.js");
+  // The tiers, their memory floors and where the walk starts are the decision module's (synced from Synalux with the catalogue).
+  const { ollamaSizeClasses } = await import("../dist/utils/ollamaSizeClasses.js");
+  const { decide } = await import("../dist/utils/thinPolicy.js");
+  let tiers, start;
+  try {
+    tiers = ollamaSizeClasses().map(spec => ({ sizeClass: spec.sizeClass, minFreeBytes: spec.minFreeGb * 1024 ** 3 }));
+    start = decide("pickerStart", tiers.map(t => t.sizeClass), effectiveCeiling);
+  } catch {
+    throw new Error("Automatic model selection needs Prism's decisions from Synalux, which are not available. Sign in to Synalux in the Prism dashboard (prism dashboard, Account), or set PRISM_MODEL.");
+  }
+  const selected = pickModel(tiers, start, await getAvailableMemoryBytes(), tier => convergeNames(tier)?.source ?? null);
   if (!selected) throw new Error("Available memory is below the minimum for automatic Ollama model selection.");
   return { backend, model: selected, url, contextTokens: OLLAMA_CONTEXT_TOKENS };
 }
 
-export function pickModel(ceiling, availableBytes) {
+/** The first tier from `start` whose memory floor fits and that the served catalogue names. tiers: [{ sizeClass, minFreeBytes }], largest
+ *  first (the decision module's); sourceOf(sizeClass): the registry name of that class's tier, or null when it has none. */
+export function pickModel(tiers, start, availableBytes, sourceOf) {
   if (!Number.isSafeInteger(availableBytes) || availableBytes < 0) return null;
-  const ceilingIdx = ceiling ? TIER_ORDER.indexOf(ceiling) : 0;
-  const freeMB = availableBytes / (1024 ** 2);
-  for (let i = Math.max(0, ceilingIdx); i < TIER_ORDER.length; i++) {
-    const tier = TIER_ORDER[i];
-    if (freeMB >= TIER_RAM[tier]) return `dcostenco/prism-coder:${tier}`;
+  for (let i = Math.max(0, start); i < tiers.length; i++) {
+    const source = availableBytes >= tiers[i].minFreeBytes ? sourceOf(tiers[i].sizeClass) : null;
+    if (source) return source;
   }
   return null;
 }
@@ -143,7 +163,7 @@ if (IS_MAIN) {
   const ceilingIdx = args.indexOf("--ceiling");
   if (ceilingIdx !== -1) {
     ceiling = args[ceilingIdx + 1];
-    if (!TIER_ORDER.includes(ceiling)) {
+    if (!CEILING_VALUES.includes(ceiling)) {
       console.error("Invalid --ceiling. Choose 27b, 9b, 4b, or 2b.");
       process.exit(1);
     }

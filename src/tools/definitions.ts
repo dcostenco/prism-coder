@@ -285,7 +285,7 @@ export const BRAVE_ANSWERS_TOOL: Tool = {
 export const RESEARCH_PAPER_ANALYSIS_TOOL: Tool = {
   name: "gemini_research_paper_analysis",
   description:
-    "Performs in-depth analysis of research papers using Google's Gemini-2.0-flash model. " +
+    "Performs in-depth analysis of research papers using a Google Gemini model. " +
     "Ideal for academic research, literature reviews, and deep understanding of scientific papers. " +
     "Can extract key findings, provide critical evaluation, summarize complex research, " +
     "and place papers within the broader research landscape. " +

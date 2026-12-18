@@ -228,11 +228,11 @@ async function initializeStorage(): Promise<StorageBackend> {
   // backend outright is a stronger statement of intent, so it must not be
   // weaker about protecting history.
   //
-  // Observed in the field: a base URL present without its API key (a
-  // `prism connect` run from a shell that never exported the key strips it)
-  // downgraded every subsequent session to local storage for weeks. The local
-  // copy kept serving months-old context while the cloud held current history,
-  // and nothing in-band surfaced the downgrade.
+  // A base URL present without its API key (for example a `prism connect` run
+  // from a shell that never exported the key strips it) would otherwise
+  // downgrade every subsequent session to local storage. The local copy would
+  // keep serving stale context while the cloud held current history, and
+  // nothing in-band would surface the downgrade.
   //
   // This throw is deliberately NOT matched by isRecoverableStartupStorageError
   // (startupRecovery.ts): a missing credential is a configuration fault, not a

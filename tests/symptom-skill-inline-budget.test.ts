@@ -1,12 +1,10 @@
 /**
  * A symptom-routed rule must arrive whole, or say plainly that it did not.
  *
- * Incident 2026-08-31 + adversarial review 2026-09-01. The review confirmed
- * the FIRST version of this file had the vacuous-test disease: SHARE was a
- * mirrored literal (production drift invisible), and the notice assertions
- * grepped SOURCE TEXT — a dead-code wrap around the branch passed every test.
- * This version reads every constant from source and executes the REAL
- * exported renderer, so both failures now red.
+ * These tests read every constant from source and execute the REAL exported
+ * renderer, so a mirrored literal cannot hide production drift and a
+ * dead-code wrap around the branch cannot pass: assertions on source text
+ * alone would not notice.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
@@ -166,7 +164,7 @@ describe('capNativeStartupText — the FINAL budget guarantee, executed', () => 
   });
 });
 
-describe('round-2 review regressions', () => {
+describe('inline budget regressions', () => {
   it('chrome estimate is honest for EVERY allowed name length and a long offload path (property)', () => {
     const LONG_PATH = '/srv/example-home/.prism-mcp/route-context/' + 'x'.repeat(120) + '.md';
     for (const n of [3, 10, 40, 64, 100, 128]) {
@@ -193,7 +191,7 @@ describe('round-2 review regressions', () => {
   });
 });
 
-describe('routeOffload prune — round-2 coverage', () => {
+describe('routeOffload prune coverage', () => {
   it('prunes stale files oldest-first across bounded calls', async () => {
     const { mkdtempSync, writeFileSync, utimesSync, readdirSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');

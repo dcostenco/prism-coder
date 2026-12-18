@@ -324,7 +324,7 @@ describe("LLM Provider Factory — Split Architecture", () => {
 
   // ── Graceful fallback ─────────────────────────────────────────────────────
 
-  it("falls back to Gemini+Gemini when text adapter throws on init", () => {
+  it("falls back to Gemini for text only when the text adapter throws on init", () => {
     mockProviders("openai", "auto", { openai_api_key: "" }); // missing key
     vi.mocked(OpenAIAdapter).mockImplementationOnce(() => {
       throw new Error("Missing API key");
@@ -332,9 +332,27 @@ describe("LLM Provider Factory — Split Architecture", () => {
 
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const provider = getLLMProvider();
-    expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining("Falling back to GeminiAdapter for both"));
+    expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining("Falling back to GeminiAdapter for text; embeddings keep their own provider"));
     expect(GeminiAdapter).toHaveBeenCalledOnce();
     expect(provider).toBeDefined();
+    consoleSpy.mockRestore();
+  });
+
+  it("a saved local embedding choice survives a text adapter that fails to start (local first)", async () => {
+    mockProviders("openai", "local", { openai_api_key: "" });
+    vi.mocked(OpenAIAdapter).mockImplementationOnce(() => { throw new Error("Missing API key"); });
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const provider = getLLMProvider();
+    mockLocalEmbeddingAdapter.mockClear();
+    const SENTINEL = [0.125, -0.5, 0.75];
+    mockLocalEmbeddingAdapter.mockImplementationOnce(function (this: any) {
+      this.generateEmbedding = vi.fn().mockResolvedValue(SENTINEL);
+      this.loadPromise = Promise.resolve();
+    } as any);
+    expect(await provider.generateEmbedding("some memory")).toEqual(SENTINEL);
+    expect(mockLocalEmbeddingAdapter).toHaveBeenCalled();
+    const gemini = vi.mocked(GeminiAdapter).mock.instances.at(-1) as unknown as { generateEmbedding: ReturnType<typeof vi.fn> };
+    expect(gemini.generateEmbedding).not.toHaveBeenCalled();
     consoleSpy.mockRestore();
   });
 

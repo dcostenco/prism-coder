@@ -166,10 +166,10 @@ describe("skill_save — signed in", () => {
 });
 
 describe("host delivery — structuredContent must never be used", () => {
-  // Same 2026-08-11 defect as session_bootstrap: a result carrying both text
-  // and structuredContent lets a host surface only the JSON, which silently
-  // discarded every explanation these tools produce — the scope classification,
-  // the floor-guard refusal, the how-to-share hint. Data now rides in the text.
+  // Same contract as session_bootstrap: a result carrying both text and
+  // structuredContent lets a host surface only the JSON, which would silently
+  // discard every explanation these tools produce — the scope classification,
+  // the floor-guard refusal, the how-to-share hint. Data rides in the text.
   it("skill_manage list returns no structuredContent and serializes the data into the text", async () => {
     mocks.getSynaluxJwt.mockResolvedValue("jwt");
     fetchSpy.mockResolvedValue(new Response(JSON.stringify({ status: "ok", user_skills: [{ name: "my-notes", version: 1 }], team_skills: [], memberships: [] }), { status: 200 }));

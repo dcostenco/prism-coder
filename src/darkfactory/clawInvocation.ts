@@ -102,6 +102,10 @@ export async function invokeClawAgent(
     return { success: false, resultText: error instanceof Error ? error.message : String(error) };
   }
 
+  // A Factory step generates only under the verified safety policy (the S3 route contract), whichever model it uses.
+  try { await (await import('../utils/inferencePolicy.js')).requireMandatoryPolicies(); }
+  catch (error) { return { success: false, resultText: error instanceof Error ? error.message : String(error) }; }
+
   // Scope injection via SafetyController — single source of truth
   const systemPrompt = SafetyController.generateBoundaryPrompt(spec, state);
   let contextObservation = '';

@@ -17,6 +17,32 @@ const state = () => mkdtempSync(join(tmpdir(), "prism-owned-omlx-"));
 const markerPath = (directory: string) => join(directory, createHash("sha256").update(URL_).digest("hex") + ".json");
 const marker = (directory: string) => JSON.parse(readFileSync(markerPath(directory), "utf8"));
 
+describe("the keep-loaded flag on the owned request", () => {
+    const bodies = async (request: OmlxRequest) => {
+        const fake = fakeControl({ script: completes("Hello") });
+        const result = await ownedOmlxGenerate(target(), request, new AbortController().signal, { fetchImpl: fake.fetchImpl, stateDirectory: state(), drainBudgetMs: 300 });
+        expect(result).toMatchObject({ ok: true });
+        return fake.calls.filter(call => call.method === "PUT" || call.path.endsWith("/execute")).map(call => call.body as { request: Record<string, unknown> } & Record<string, unknown>);
+    };
+    it("a kept model's request carries keep_loaded: true, in the register and the execute alike, inside the request", async () => {
+        const sent = await bodies({ ...REQUEST, keepLoaded: true });
+        expect(sent).toHaveLength(2);
+        for (const body of sent) {
+            expect(body.request.keep_loaded).toBe(true);
+            // The envelope around the request admits nothing new.
+            expect(Object.keys(body).sort()).not.toContain("keep_loaded");
+        }
+    });
+    it.each([["unset", undefined], ["false", false]])("a model that is not kept sends no flag at all (%s)", async (_label, keepLoaded) => {
+        const sent = await bodies({ ...REQUEST, ...(keepLoaded === undefined ? {} : { keepLoaded }) });
+        for (const body of sent) expect(Object.keys(body.request)).not.toContain("keep_loaded");
+    });
+    it("an unset request is exactly what it was before the flag existed", async () => {
+        const [withFlagField] = await bodies({ ...REQUEST });
+        expect(Object.keys(withFlagField.request).sort()).toEqual(["input", "max_output_tokens", "model", "temperature", "chat_template_kwargs"].sort());
+    });
+});
+
 describe("owned oMLX generation through the control routes", () => {
     it("keeps an acknowledged operation quarantined when its record disappears", async () => {
         const directory = state();

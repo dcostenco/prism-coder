@@ -2,12 +2,12 @@
  * Regression: the host that has NO Synalux credentials in its MCP env block at
  * all, and receives both of them from Prism's settings store during startup.
  *
- * This is the second half of the 2026-09-16 field defect. Making availability a
- * live read is not enough on its own: the portal request builder used to take
- * its base URL from the same module-load constant, behind a non-null assertion.
- * On this host that constant is undefined, so the first search on a correctly
- * hydrated enterprise account would have thrown a TypeError instead of
- * searching. Availability and addressability have to resolve together.
+ * Making availability a live read is not enough on its own: if the portal
+ * request builder took its base URL from a module-load constant behind a
+ * non-null assertion, that constant would be undefined on this host, and the
+ * first search on a correctly hydrated enterprise account would throw a
+ * TypeError instead of searching. Availability and addressability have to
+ * resolve together.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 

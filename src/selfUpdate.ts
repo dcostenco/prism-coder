@@ -3,11 +3,9 @@
  *
  * The operator's model, which this implements: connect re-checks EVERYTHING —
  * package version, host configs, hooks, skills — and applies what's needed.
- * Before this, `npm i -g` and `prism connect` were two separate steps, and a
- * machine that ran only the second stayed on old code with fresh config: the
- * "hook exists but the CLI behind it is stale" state observed live on
- * 2026-08-13, where a rebuilt hook called a pre-fix global CLI and quietly
- * injected two skills instead of three.
+ * Keeping package install and `prism connect` as two separate steps would let
+ * a machine that ran only the second stay on old code with fresh config: the
+ * "hook exists but the CLI behind it is stale" state.
  *
  * After a successful update, the caller RE-EXECS the new binary so the rest
  * of connect runs with the code it just installed — reconciliation logic from

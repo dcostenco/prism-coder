@@ -233,7 +233,7 @@ describe("Residual Norm Distribution", () => {
 
 // ─── 2. Long-Tail Residuals vs. R@k ─────────────────────────────
 //
-// THE KEY QUESTION from @m13v:
+// THE KEY QUESTION:
 //   Do high-residualNorm vectors (P95+) have worse retrieval accuracy
 //   than low-residualNorm vectors?
 //

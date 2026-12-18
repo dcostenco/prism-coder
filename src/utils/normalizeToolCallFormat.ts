@@ -1,5 +1,5 @@
 /**
- * normalizeToolCallFormat — coerce stochastic Qwen2.5-Coder tool-call
+ * normalizeToolCallFormat — coerce stochastic local-model tool-call
  * formats into the canonical singular-wrapper JSON form.
  *
  * v18-clean SFT models occasionally emit non-canonical formats despite

@@ -1,14 +1,13 @@
 /**
- * projectResolver — the save-path gate that was measured DROPPING data.
+ * projectResolver — the save-path gate must never DROP data.
  *
- * Incident 2026-08-13: session_save_ledger hard-rejected legitimate saves
- * with contradictory verdicts ("declared X but files indicate Y", then
- * "declared Y but files indicate Z" on identical input). Root cause on the
- * live machine's registry: an auto-created row whose repo_path was the HOME
- * DIRECTORY — every absolute path matches — plus five relative-path rows
- * ("Tests/UITests", "src/__tests__"). Auto-create wrote junk, the
- * validator treated junk as authoritative, and the hard-reject turned a
- * taxonomy heuristic into data loss — in a memory product.
+ * session_save_ledger must not hard-reject legitimate saves with
+ * contradictory verdicts ("declared X but files indicate Y", then "declared Y
+ * but files indicate Z" on identical input). A registry can contain
+ * auto-created junk: a row whose repo_path is the HOME DIRECTORY — every
+ * absolute path matches — plus relative-path rows ("Tests/UITests",
+ * "src/__tests__"). If the validator treats junk as authoritative, a
+ * hard-reject turns a taxonomy heuristic into data loss — in a memory product.
  *
  * The contract these tests pin: the resolver NEVER refuses a write, and
  * auto-create can no longer register junk.

@@ -68,7 +68,7 @@ vi.mock("../../src/tools/behavioralVerifierHandler.js", () => ({
 
 import { runBootstrapCommand, runVerifyBehaviorCommand } from "../../src/cli.js";
 
-const CANONICAL_BOOTSTRAP_TEXT = "👋 Welcome back, Dmitri.\n\n> **Prism System Ready**";
+const CANONICAL_BOOTSTRAP_TEXT = "👋 Welcome back, Avery.\n\n> **Prism System Ready**";
 const ORIGINAL_SYNALUX_BASE_URL = process.env.PRISM_SYNALUX_BASE_URL;
 const ORIGINAL_SYNALUX_API_KEY = process.env.PRISM_SYNALUX_API_KEY;
 

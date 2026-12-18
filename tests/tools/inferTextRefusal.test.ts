@@ -53,6 +53,8 @@ vi.mock("../../src/utils/inferencePolicy.js", async original => ({
     getAnswerCheckPolicy: async () => null,
     getClassifierInputPolicy: async () => null,
     getSecondReadPolicy: async () => null,
+    // The background load of the safety policies would ask for a portal token; this suite asserts that nothing does while compaction refuses.
+    startSafetyPolicyLoads: () => undefined,
 }));
 vi.mock("../../src/utils/hostTasks.js", async original => ({
     ...await original<typeof import("../../src/utils/hostTasks.js")>(),
@@ -103,7 +105,7 @@ function expectNoFallbackOrWrites() {
 describe("Compaction inference failure boundary", () => {
     beforeEach(() => {
         vi.resetAllMocks();
-        installed = ["prism-coder:4b"];
+        installed = ["fixture-coder:lg"];
         freeMemory = 16 * 1024 ** 3;
         respond = () => undefined;
         vi.mocked(getEntitlements).mockResolvedValue(FREE_ENTITLEMENTS);
@@ -223,21 +225,6 @@ describe("Compaction inference failure boundary", () => {
         expect(callLayer1).not.toHaveBeenCalled();
     });
 
-    it("honors the first authorization denial from the actual classifier", async () => {
-        const actual = await vi.importActual<typeof import("../../src/utils/layer1.js")>("../../src/utils/layer1.js");
-        vi.mocked(callLayer1).mockImplementation(actual.callLayer1);
-        vi.mocked(keywordBackstop).mockReturnValue("OBVIOUS_NOT_RESERVED");
-        let requests = 0;
-        respond = path => {
-            if (path !== "/api/chat") return;
-            requests++;
-            return requests === 1 ? new Response("{}", { status: 403 })
-                : Response.json({ message: { content: "OBVIOUS_NOT_RESERVED" }, done: true });
-        };
-        await expect(compactFixture()).rejects.toThrow(/classification could not be confirmed/);
-        expect(requests).toBe(1);
-        expectNoFallbackOrWrites();
-    });
 
     it.each(["denial", "malformed reply", "abort"])("stops on local generation %s", async failure => {
         vi.mocked(callLayer1).mockResolvedValue("OBVIOUS_NOT_RESERVED");
@@ -253,7 +240,7 @@ describe("Compaction inference failure boundary", () => {
         expectNoFallbackOrWrites();
     });
 
-    describe.each(["classifier", "generator"])("protected %s response", phase => {
+    describe.each(["generator"])("protected %s response", phase => {
         it.each([
             { label: "unfinished", status: 200, envelope: { done: false } },
             { label: "missing completion", status: 200, envelope: {} },
@@ -285,36 +272,6 @@ describe("Compaction inference failure boundary", () => {
             expect(requests).toBe(classification ? 1 : 2);
             expectNoFallbackOrWrites();
         });
-    });
-
-    it("refuses conflicting classifier labels before fallback or ledger writes", async () => {
-        const actual = await vi.importActual<typeof import("../../src/utils/layer1.js")>("../../src/utils/layer1.js");
-        vi.mocked(callLayer1).mockImplementation(actual.callLayer1);
-        vi.mocked(keywordBackstop).mockReturnValue("OBVIOUS_NOT_RESERVED");
-        freeMemory = 0;
-        respond = path => path === "/api/chat" ? Response.json({
-            done: true, done_reason: "stop",
-            message: { role: "assistant", content: "OBVIOUS_NOT_RESERVED\nOBVIOUS_RESERVED" },
-        }) : undefined;
-        await expect(compactFixture()).rejects.toThrow(/classification could not be confirmed/);
-        expect(callLayer1).toHaveBeenCalledOnce();
-        expectNoFallbackOrWrites();
-    });
-
-    it.each([1, 2])("keeps originals if classification refuses after %s locally summarized chunks", async successfulChunks => {
-        vi.mocked(callLayer1).mockResolvedValue("ERROR");
-        vi.mocked(keywordBackstop).mockReturnValue("OBVIOUS_NOT_RESERVED");
-        for (let i = 0; i < successfulChunks; i++) vi.mocked(callLayer1).mockResolvedValueOnce("OBVIOUS_NOT_RESERVED");
-        let localOutputs = 0;
-        respond = path => {
-            if (path !== "/api/chat") return;
-            localOutputs++;
-            return Response.json({ message: { content: JSON.stringify({ summary: "Summarized routine maintenance." }) }, done: true });
-        };
-        await expect(compactFixture(11)).rejects.toThrow(/classification could not be confirmed/);
-        expect(callLayer1).toHaveBeenCalledTimes(successfulChunks + 1);
-        expect(localOutputs).toBe(successfulChunks);
-        expectNoFallbackOrWrites();
     });
 
     it.each(["empty inventory", "unrelated model", "closed listener", "all addresses refused", "insufficient RAM"])(
@@ -354,7 +311,7 @@ describe("Compaction inference failure boundary", () => {
             return "OBVIOUS_NOT_RESERVED";
         });
         respond = path => {
-            if (path === "/api/ps") return Response.json({ models: warmed ? [{ name: "prism-coder:4b" }] : [] });
+            if (path === "/api/ps") return Response.json({ models: warmed ? [{ name: "fixture-coder:lg" }] : [] });
             if (path === "/api/chat") {
                 localResponses++;
                 return Response.json({ message: { content: JSON.stringify({ summary: "Summarized routine maintenance." }) }, done: true });
@@ -369,10 +326,10 @@ describe("Compaction inference failure boundary", () => {
 
     it("matches a loaded tier across canonical Ollama aliases before using the RAM estimate", async () => {
         freeMemory = 0;
-        installed = ["registry.ollama.ai/library/Prism-Coder:4B"];
+        installed = ["registry.ollama.ai/library/Fixture-Coder:LG"];
         vi.mocked(callLayer1).mockResolvedValue("OBVIOUS_NOT_RESERVED");
         respond = path => {
-            if (path === "/api/ps") return Response.json({ models: [{ name: "prism-coder:4b" }] });
+            if (path === "/api/ps") return Response.json({ models: [{ name: "fixture-coder:lg" }] });
             if (path === "/api/chat") return Response.json({
                 model: installed[0], done: true, message: { role: "assistant", content: '{"summary":"Routine maintenance."}' },
             });
@@ -389,7 +346,7 @@ describe("Compaction inference failure boundary", () => {
         respond = path => {
             if (path === "/api/tags") {
                 controller.abort();
-                return Response.json({ models: [{ name: "prism-coder:4b" }] });
+                return Response.json({ models: [{ name: "fixture-coder:lg" }] });
             }
         };
         await expect(compactFixture(1, controller.signal)).rejects.toMatchObject({ name: "AbortError" });

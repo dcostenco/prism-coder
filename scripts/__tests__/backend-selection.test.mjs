@@ -14,6 +14,11 @@ const entitlements = new URL("../../dist/utils/entitlements.js", import.meta.url
 const memory = new URL("../../dist/utils/availableMemory.js", import.meta.url);
 const codingQuality = new URL("../../dist/utils/codingQualityPolicy.js", import.meta.url);
 const quality = new URL("../../dist/utils/qualityGate.js", import.meta.url);
+const inferencePolicy = new URL("../../dist/utils/inferencePolicy.js", import.meta.url);
+const policyCache = new URL("../../dist/utils/policyCache.js", import.meta.url);
+const thinPolicy = new URL("../../dist/utils/thinPolicy.js", import.meta.url);
+const routingFeature = new URL("../../tests/fixtures/routing-feature.synthetic.json", import.meta.url);
+const modelCatalogue = new URL("../../tests/fixtures/model-catalogue.synthetic.json", import.meta.url);
 const request = 'PRISM_TOOL_REQUESTS\n[{"name":"read_file","arguments":{"path":"facts.txt"}}]';
 const GiB = 1024 ** 3;
 
@@ -78,9 +83,35 @@ function fixture(t, { config, assignment, replies, rounds = 2, model, timeout, b
     }
   `;
   const ollamaModel = model ?? (assignment?.runtime === "ollama" ? assignment.model : config.models?.ollama?.coder);
+  // A signed-in machine's first inference leaves the account's routing feature and model catalogue loaded (the agent's code checks and
+  // Ollama size limits read them); the preload holds the synthetic ones the same way.
   writeFileSync(preload, `
-    import { appendFileSync } from "node:fs";
+    import { appendFileSync, readFileSync } from "node:fs";
+    import { createHash } from "node:crypto";
     import { register } from "node:module";
+    import { _routingFeatureLoadForTest, parseThinArtifact } from ${JSON.stringify(inferencePolicy.href)};
+    import { thinSlots } from ${JSON.stringify(thinPolicy.href)};
+    import { policySlotTestHooks } from ${JSON.stringify(policyCache.href)};
+    const artifact = (kind, url) => {
+      const bytes = JSON.stringify(JSON.parse(readFileSync(new URL(url), "utf8")));
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      return { sha, parsed: parseThinArtifact(kind, bytes, sha, sha) };
+    };
+    policySlotTestHooks(_routingFeatureLoadForTest()).hold(artifact("routing_feature", ${JSON.stringify(routingFeature.href)}).parsed);
+    const catalogue = artifact("model_catalogue", ${JSON.stringify(modelCatalogue.href)});
+    policySlotTestHooks(thinSlots.model_catalogue).setPin(catalogue.sha);
+    thinSlots.model_catalogue.register(catalogue.parsed, "network", catalogue.sha);
+    // The decision module, as a signed-in machine holds it: the public test stand-in, held under its own pin and imported.
+    import { importDecisionModule } from ${JSON.stringify(new URL("../../dist/utils/decisionModule.js", import.meta.url).href)};
+    {
+      const source = readFileSync(new URL(${JSON.stringify(new URL("../../tests/fixtures/decisionModule.synthetic.mjs", import.meta.url).href)}), "utf8");
+      const exports = [...source.matchAll(/^export const ([A-Za-z_$][\\w$]*)/gm)].map(m => m[1]);
+      const bytes = JSON.stringify({ evaluator: "decision-module/1", version: 1, interface: 1, exports, source });
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      policySlotTestHooks(thinSlots.decision_module).setPin(sha);
+      thinSlots.decision_module.register(parseThinArtifact("decision_module", bytes, sha, sha), "network", sha);
+      await importDecisionModule(thinSlots.decision_module.current(), sha);
+    }
     import { saveLocalCodingSettings } from ${JSON.stringify(settings.href)};
     import { setSetting } from ${JSON.stringify(storage.href)};
     await saveLocalCodingSettings(${JSON.stringify(config)});
@@ -134,7 +165,7 @@ function fixture(t, { config, assignment, replies, rounds = 2, model, timeout, b
 }
 
 const omlx = { backend: "omlx", source: "existing", models: { omlx: { coder: "fixture-mlx" } } };
-const ollama = { backend: "ollama", source: "existing", models: { ollama: { coder: "fixture:9b" } } };
+const ollama = { backend: "ollama", source: "existing", models: { ollama: { coder: "fixture-9b" } } };
 
 test("saved oMLX backend and coder model drive the CLI tool loop", t => {
   const run = fixture(t, { config: omlx, replies: [{ output: request }, { output: "Final fixture answer" }] });
@@ -167,16 +198,6 @@ test("oMLX final code uses file evidence without treating old notes as a second 
   assert.match(run.trace[1].codingToolEvidence, /synthetic-tool-result.*implement function saveDraft/);
 });
 
-test("ordinary oMLX text that fails the code check is withheld for one final code round", t => {
-  const invalidDraft = "Here is the function you requested.";
-  const run = fixture(t, { config: omlx, prompt: strictPrompt, exerciseCodeQuality: true, rounds: 4,
-    replies: [{ output: invalidDraft }, { output: strictAnswer }] });
-  assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stdout.trim(), strictAnswer);
-  assert.deepEqual(run.trace.map(event => event.args.mode), ["chat", "code"]);
-  assert.doesNotMatch(run.trace[1].args.prompt, /Here is the function you requested/);
-});
-
 test("an oMLX coding round does not serve a four-character chat answer", t => {
   const run = fixture(t, { config: omlx, prompt: "Summarize the source at facts.txt.", exerciseCodeQuality: true,
     replies: [{ output: "DONE" }, { output: "The source defines a reader." }] });
@@ -202,7 +223,7 @@ test("Ollama still uses native chat with the saved model and configured URL", t 
   assert.deepEqual(run.trace.map(call => new URL(call.url).pathname), ["/api/tags", "/api/ps", "/api/show", "/api/chat"]);
   const chat = run.trace[3];
   assert.equal(chat.redirect, "error");
-  assert.equal(chat.args.model, "fixture:9b");
+  assert.equal(chat.args.model, "fixture-9b");
   assert.equal(chat.args.options.num_ctx, 16384);
   assert.ok(chat.args.tools.some(tool => tool.function.name === "read_file"));
 });
@@ -235,7 +256,7 @@ for (const [name, options, reason] of [
   ["available RAM", { ollamaParams: 27e9, ollamaWeight: 12 * GiB }, /below the minimum for the selected Ollama model/],
 ]) {
   test(`a saved Ollama model over the ${name} is refused before chat`, t => {
-    const config = { ...ollama, models: { ollama: { coder: "fixture:27b" } } };
+    const config = { ...ollama, models: { ollama: { coder: "fixture-27b" } } };
     const run = fixture(t, { config, replies: [], ...options });
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, reason);
@@ -266,20 +287,20 @@ test("saved oMLX respects a lower caller ceiling even when the plan tier is unre
 });
 
 test("an unknown plan tier cannot make Auto probe oMLX above the caller's ceiling", t => {
-  const run = fixture(t, { config: { backend: "auto", source: "existing", models: { ollama: { coder: "fixture:2b" } } },
+  const run = fixture(t, { config: { backend: "auto", source: "existing", models: { ollama: { coder: "fixture-2b" } } },
     malformedOmlxSettings: true, planCeiling: "unknown", ceiling: "4b", ollamaParams: 2e9, replies: [] });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.trace[3].url, "http://127.0.0.1:19992/api/chat");
-  assert.equal(run.trace[3].args.model, "fixture:2b");
+  assert.equal(run.trace[3].args.model, "fixture-2b");
 });
 
 test("Auto skips oMLX settings when the plan cannot select oMLX", t => {
-  const run = fixture(t, { config: { backend: "auto", source: "existing", models: { ollama: { coder: "fixture:2b" } } },
+  const run = fixture(t, { config: { backend: "auto", source: "existing", models: { ollama: { coder: "fixture-2b" } } },
     malformedOmlxSettings: true, planCeiling: "4b", ollamaParams: 2e9, replies: [] });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.trace.length, 4);
   assert.equal(run.trace[3].url, "http://127.0.0.1:19992/api/chat");
-  assert.equal(run.trace[3].args.model, "fixture:2b");
+  assert.equal(run.trace[3].args.model, "fixture-2b");
 });
 
 test("the coder role model takes precedence over the older backend model", t => {

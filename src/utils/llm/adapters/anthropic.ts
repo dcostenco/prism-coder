@@ -7,7 +7,7 @@
  *
  * EMBEDDING LIMITATION:
  *   Anthropic does NOT offer a native text embedding API.
- *   Their official recommendation is Voyage AI (voyage-3, voyage-3-lite).
+ *   Their official recommendation is Voyage AI's embedding models.
  *   `generateEmbedding()` throws an explicit, actionable error rather than
  *   silently returning garbage — the factory's auto-resolution logic means
  *   this should never be called in practice (see factory.ts).
@@ -26,18 +26,14 @@
  *
  * CONFIG KEYS (Prism dashboard "AI Providers" tab):
  *   anthropic_api_key  — Required. Claude API key (sk-ant-...)
- *   anthropic_model    — Chat model (default: claude-3-5-sonnet-20241022)
- *
- * MODEL SUGGESTIONS:
- *   claude-3-5-sonnet-20241022   — Best quality for compaction & summarization
- *   claude-3-haiku-20240307      — Fastest & cheapest; good for briefings
- *   claude-3-opus-20240229       — Most capable; use for complex fact merging
+ *   anthropic_model    — Chat model (default: config/local-defaults.json text.anthropic)
  */
 
 import Anthropic from "@anthropic-ai/sdk";
 import { getSettingSync } from "../../../storage/configStorage.js";
 import { debugLog } from "../../logger.js";
 import type { LLMProvider, TextGenerationOptions } from "../provider.js";
+import { localDefaults } from "../../localDefaults.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -45,7 +41,7 @@ let _defaultModel: string | null = null;
 let _maxTokens: number | null = null;
 
 function getDefaultModel(): string {
-  if (!_defaultModel) _defaultModel = getSettingSync("anthropic_model", process.env.PRISM_ANTHROPIC_MODEL ?? "claude-sonnet-4-20250514");
+  if (!_defaultModel) _defaultModel = getSettingSync("anthropic_model", process.env.PRISM_ANTHROPIC_MODEL ?? localDefaults().text.anthropic);
   return _defaultModel;
 }
 
@@ -128,10 +124,10 @@ export class AnthropicAdapter implements LLMProvider {
     throw new Error(
       "AnthropicAdapter does not support text embeddings. " +
       "Anthropic has no native embedding API. " +
-      "Their official recommendation is Voyage AI (voyage-3, voyage-3-lite). " +
+      "Their official recommendation is Voyage AI's embedding models. " +
       "In the Mind Palace dashboard, set 'Embedding Provider' to: " +
       "'voyage' (Anthropic-recommended, set VOYAGE_API_KEY), " +
-      "'openai' (OpenAI cloud or local Ollama with nomic-embed-text), " +
+      "'openai' (OpenAI cloud or a local Ollama embedding model), " +
       "or 'gemini' (Google AI, set GOOGLE_API_KEY)."
     );
   }

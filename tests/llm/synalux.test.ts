@@ -34,8 +34,8 @@ import { SynaluxEmbeddingAdapter, SynaluxEmbeddingRefusedError } from "../../src
 import { embeddingSupportOf, FULL_EMBEDDING_SUPPORT } from "../../src/storage/interface.js";
 import { embeddingFailures, clearEmbeddingFailures, recordEmbeddingFailure } from "../../src/utils/embeddingHealth.js";
 
-const MODEL = "gemini-embedding-001";
-const TASK_TYPE = "SEMANTIC_SIMILARITY";
+const MODEL = "fixture-embedding-model";   // the synthetic catalogue's managed embedding identity
+const TASK_TYPE = "FIXTURE_SIMILARITY";
 const vector = Array.from({ length: 768 }, () => 0.01);
 
 function embeddingResponse(patch: Record<string, unknown> = {}): Response {
@@ -66,6 +66,16 @@ describe("Synalux embedding client", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it("with no verified model catalogue nothing is sent: there is no identity to check a response against", async () => {
+    const { unloadThinPolicy, reloadThinPolicies } = await import("../fixtures/thinPolicySynthetic.js");
+    unloadThinPolicy("model_catalogue");
+    fetchMock.mockRejectedValue(new TypeError("offline"));   // the catalogue cannot be fetched either
+    try {
+      await expect(new SynaluxEmbeddingAdapter().generateEmbedding("pos")).rejects.toThrow(/model catalogue from Synalux is not loaded/);
+      expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/v1/prism/embeddings"))).toBe(false);
+    } finally { await reloadThinPolicies(); }
   });
 
   it("sends a JWT to Portal, not a provider key or caller tier", async () => {

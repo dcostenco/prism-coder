@@ -184,16 +184,16 @@ describe("inference_metrics handler", () => {
             await import("../src/utils/inferenceMetrics.js");
         resetInferenceMetrics();
 
-        recordInference({ backend: "ollama", model_picked: "prism-coder:2b", used_cloud: false, latency_ms: 150, prompt_tokens: 100, completion_tokens: 50 });
+        recordInference({ backend: "ollama", model_picked: "fixture-coder:sm", used_cloud: false, latency_ms: 150, prompt_tokens: 100, completion_tokens: 50 });
         recordInference({ backend: "synalux-portal", model_picked: "claude-opus-4-6", used_cloud: true, latency_ms: 800, prompt_tokens: 200, completion_tokens: 300 });
-        recordInference({ backend: "ollama", model_picked: "prism-coder:2b", used_cloud: false, latency_ms: 120, prompt_tokens: 80, completion_tokens: 40 });
+        recordInference({ backend: "ollama", model_picked: "fixture-coder:sm", used_cloud: false, latency_ms: 120, prompt_tokens: 80, completion_tokens: 40 });
 
         const result = await inferenceMetricsHandler();
         const text = result.content[0].text;
         expect(text).toContain("Total calls: 3");
         expect(text).toContain("Local: 2");
         expect(text).toContain("Cloud: 1");
-        expect(text).toContain("prism-coder:2b");
+        expect(text).toContain("fixture-coder:sm");
         expect(text).toContain("claude-opus-4-6");
 
         resetInferenceMetrics();

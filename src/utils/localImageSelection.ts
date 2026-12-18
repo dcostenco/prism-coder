@@ -9,7 +9,6 @@ export const LOCAL_IMAGE_ERRORS = Object.freeze({
     preference: "local_image_preference_invalid",
     timeout: "local_image_selection_timeout",
     omlx: "local_image_execution_not_qualified",
-    ollama: "local_image_backend_not_enabled",
 });
 export interface LocalImageRequestArguments {
     images?: unknown;

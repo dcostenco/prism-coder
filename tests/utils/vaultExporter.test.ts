@@ -43,7 +43,7 @@ describe("vaultExporter", () => {
     });
   });
 
-  describe("round-6 review — prototype-named keywords", () => {
+  describe("prototype-named keywords", () => {
     it("a ledger keyword like 'constructor' cannot crash the export", () => {
       // Keywords are auto-extracted from free-text summaries, so ordinary
       // words that collide with Object.prototype property names reach the

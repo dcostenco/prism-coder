@@ -24,48 +24,19 @@ interface RejectionPattern {
     pattern: RegExp;
 }
 
-const IMPLEMENTATION_REQUEST_RE =
-    /\b(?:implement|write|create|generate|complete|finish|fix)\b[\s\S]{0,160}\b(?:code|source|function|method|class|interface|struct|enum|implementation|algorithm|component|endpoint)\b/i;
+const IMPLEMENTATION_REQUEST_RE = (): RegExp => served<RegExp>("routing-feature", "coding_quality.implementation_request");
 
-const STRICT_SOURCE_REQUEST_RE =
-    /\b(?:return|output|respond with)\s+only\s+(?:the\s+)?(?:implementation\s+)?(?:source\s+)?code\b/i;
+const STRICT_SOURCE_REQUEST_RE = (): RegExp => served<RegExp>("routing-feature", "coding_quality.strict_source_request");
 
 const CODE_SHAPE_RE =
     /(?:^|\n)\s*(?:(?:export|public|private|protected|internal|open|pub|static|final|abstract|async)\s+)*(?:class|interface|struct|enum|function|def|func|fun|fn|type)\s+[A-Za-z_$][\w$]*|(?:^|\n)\s*(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=|(?:^|\n)\s*(?:[A-Za-z_$][\w$:<>,.?*[\]&]*\s+)+[A-Za-z_$][\w$]*\s*\([^;\n]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?:\{|=>)|=>\s*[{(]/m;
 
-import { analyzeTypeScript } from "./typescriptDiagnostics.js";
+import { analyzeTypeScript, bareGenericEnds, startsWithMarkup } from "./typescriptDiagnostics.js";
+import { served } from "./thinPolicy.js";
 
-export const INCOMPLETE_IMPLEMENTATION_PATTERNS: readonly RejectionPattern[] = [
-    {
-        reason: "code_placeholder",
-        pattern: /\b(?:your code here|implementation goes here|insert implementation here)\b/i,
-    },
-    {
-        reason: "code_placeholder",
-        pattern: /\b(?:implementation|code)\s+(?:is\s+)?(?:omitted|left out|not shown)\b/i,
-    },
-    {
-        reason: "code_placeholder",
-        pattern: /\b(?:rest|remainder)\s+of\s+(?:the\s+)?(?:implementation|code)\b/i,
-    },
-    {
-        reason: "code_placeholder",
-        pattern: /(?:#|\/\/|\/\*+|\*)\s*(?:TODO|FIXME)\s*:?\s*(?:implement|complete|finish|add)\b/i,
-    },
-    {
-        reason: "code_not_implemented",
-        pattern: /\braise\s+NotImplementedError\b/,
-    },
-    {
-        reason: "code_unfinished_reasoning",
-        pattern: /(?:^|\n)\s*(?:#|\/\/|\/\*+|\*)?\s*(?:actually,?\s+)?(?:let me think|i need to (?:think|finish|complete)|to be continued)\b/i,
-    },
-] as const;
+export const INCOMPLETE_IMPLEMENTATION_PATTERNS = (): readonly RejectionPattern[] => served<readonly RejectionPattern[]>("routing-feature", "coding_quality.incomplete_implementation_patterns");
 
-const REQUIRED_SYMBOL_PATTERNS: readonly RegExp[] = [
-    /\b(?:implement|write|create|generate|complete)\s+(?:an?\s+)?(?:class|function|method|interface|struct|enum)\s+[`'"]?([A-Za-z_$][\w$]*)/gi,
-    /\bimplement\s+[`'"]?([A-Za-z_$][\w$]*)\s*\(/gi,
-] as const;
+const REQUIRED_SYMBOL_PATTERNS = (): readonly RegExp[] => served<readonly RegExp[]>("routing-feature", "coding_quality.required_symbol_patterns");
 
 const PYTHON_CLASS_RE = /^(\s*)class\s+([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*:/;
 const PYTHON_FUNCTION_RE = /^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)/;
@@ -109,9 +80,14 @@ interface MissingReceiverAssignment {
 interface ExtractedCode {
     all: string;
     python?: string;
-    /** Only TypeScript blocks. The analyzer must never be pointed at prose or at
-     *  another language's code — an earlier repair edited a python block. */
-    typescript?: string;
+    /** Only TypeScript blocks, each with the language its fence names. The analyzer must never be pointed at prose or at
+     *  another language's code (a repair must never edit, say, a python block). A block fenced ts/typescript is checked as TS only,
+     *  one fenced tsx/jsx as TSX (where `<div>x` is an element and not a type assertion), and an unlabelled one as TS with a TSX
+     *  retry when it has JSX. Unlabelled code is TypeScript only with a TypeScript signal and when it does not start with markup
+     *  (unlabelled JSX with no TypeScript signal is not checked). Every block is checked
+     *  alone: a valid angle-bracket cast and valid JSX cannot share one file, and separate blocks must not complete or supply each
+     *  other. */
+    typescript: Array<{ code: string; lang?: "ts" | "tsx" }>;
     hasFences: boolean;
 }
 
@@ -145,12 +121,28 @@ function extractUnfencedPythonCode(output: string): string | undefined {
     return code || undefined;
 }
 
-function extractCode(output: string): ExtractedCode {
-    const blocks = [
-        ...output.matchAll(/```([A-Za-z0-9_+#.-]+)?\s*\n([\s\S]*?)```/g),
-    ].map((match) => ({
+/** The fenced blocks of an answer, with the offset where each one's content starts: extraction and the repair read the same blocks. */
+function fencedBlocks(output: string): Array<{ language?: string; raw: string; start: number }> {
+    return [...output.matchAll(/```([A-Za-z0-9_+#.-]+)?\s*\n([\s\S]*?)```/g)].map((match) => ({
         language: match[1]?.toLowerCase(),
-        code: match[2].trim(),
+        raw: match[2],
+        start: (match.index ?? 0) + match[0].length - 3 - match[2].length,
+    }));
+}
+
+/** How a block is checked as TypeScript: as "ts", as "tsx", "auto" for unlabelled code (TS, then TSX if it does not parse and has
+ *  JSX), or not at all. Unlabelled code counts only with a TypeScript signal and when it does not start with markup. */
+function typescriptKind(language: string | undefined, code: string): "ts" | "tsx" | "auto" | null {
+    if (language === "ts" || language === "typescript") return "ts";
+    if (language === "tsx" || language === "jsx") return "tsx";
+    if (language) return null;
+    return !startsWithMarkup(code) && (TS_SIGNAL_RE.test(code) || TS_BARE_GENERIC_RE.test(code)) ? "auto" : null;
+}
+
+function extractCode(output: string): ExtractedCode {
+    const blocks = fencedBlocks(output).map((block) => ({
+        language: block.language,
+        code: block.raw.trim(),
     })).filter((block) => block.code.length > 0);
 
     if (blocks.length === 0) {
@@ -159,7 +151,7 @@ function extractCode(output: string): ExtractedCode {
         return {
             all: bare,
             ...(python ? { python } : {}),
-            ...(!python && TS_SIGNAL_RE.test(bare) ? { typescript: bare } : {}),
+            typescript: !python && typescriptKind(undefined, bare) ? [{ code: bare }] : [],
             hasFences: false,
         };
     }
@@ -172,21 +164,19 @@ function extractCode(output: string): ExtractedCode {
         ))
         .map((block) => block.code);
 
-    const tsBlocks = blocks
-        .filter((block) => (
-            block.language === "typescript" ||
-            block.language === "ts" ||
-            block.language === "tsx" ||
-            (!block.language && TS_SIGNAL_RE.test(block.code))
-        ))
-        .map((block) => block.code);
+    // Every block on its own, with its own language: two halves of a broken statement in separate blocks do not make one valid
+    // snippet, and one block does not lend its symbols to another.
+    const typescript: ExtractedCode["typescript"] = blocks.flatMap((block) => {
+        const kind = typescriptKind(block.language, block.code);
+        return kind === null ? [] : [{ code: block.code, ...(kind === "auto" ? {} : { lang: kind }) }];
+    });
 
     return {
         all: blocks.map((block) => block.code).join("\n\n"),
         ...(pythonBlocks.length > 0
             ? { python: pythonBlocks.join("\n\n") }
             : {}),
-        ...(tsBlocks.length > 0 ? { typescript: tsBlocks.join("\n\n") } : {}),
+        typescript,
         hasFences: true,
     };
 }
@@ -290,7 +280,7 @@ function findConstructorMissingReceiverAssignments(
 
 function requiredSymbols(prompt: string): string[] {
     const symbols = new Set<string>();
-    for (const pattern of REQUIRED_SYMBOL_PATTERNS) {
+    for (const pattern of REQUIRED_SYMBOL_PATTERNS()) {
         pattern.lastIndex = 0;
         for (const match of prompt.matchAll(pattern)) {
             if (match[1]) symbols.add(match[1]);
@@ -443,16 +433,9 @@ function pythonStaticContractFailure(code: string): string | undefined {
 /**
  * A generic used with no type argument, e.g. `Map<string, Array>`.
  *
- * prism-coder:9b emits this repeatedly — observed in four separate generations
- * of the same EventEmitter task — and it is a hard compile error (TS2314), so
- * the file never builds. Detecting it needs no TypeScript dependency: the shape
- * is unambiguous when the bare name sits inside a type-argument list or
- * directly after a type annotation.
- *
- * Deliberately narrow. Prose mentioning "the Array, then the Map" must not
- * match, so a bare name is only a finding when it is syntactically in a type
- * position; a bare `Promise` as a lone return type with no delimiter after it
- * is missed, which is the conservative direction.
+ * Models can emit this, and it is a hard compile error (TS2314), so
+ * the file never builds. The compiler finds it (and the repair edits only what the compiler reports); this shape is only a
+ * signal that unlabelled code is TypeScript worth compiling.
  */
 const TS_GENERIC = "(?:Array|Map|Set|Promise|Record|Partial|Readonly|WeakMap|WeakSet)";
 const TS_BARE_GENERIC_RE = new RegExp(
@@ -460,74 +443,37 @@ const TS_BARE_GENERIC_RE = new RegExp(
     `|:\\s*${TS_GENERIC}\\b(?!\\s*<)\\s*[={;,)\\]]`,
 );
 
-/** Null when the code carries no TypeScript static-contract defect. */
-function tsStaticContractFailure(code: string): string | null {
-    return TS_BARE_GENERIC_RE.test(code) ? "ts_static_contract:bare_generic" : null;
-}
-
-/** Character ranges a repair must not touch on one line.
+/** `Map<string, Array>` -> `Map<string, Array<any>>`: `<any>` goes after each bare generic type reference the compiler reports
+ *  (TS2314), in each block checked as TypeScript and nowhere else. The compiler decides what is a type, so prose around the fences,
+ *  markup, element names, attributes, strings and comments are never touched.
  *
- *  Strings, because rewriting `"use Map<string, Array> carefully"` changes a
- *  RUNTIME VALUE rather than a type. And comments, because `// don't use a bare
- *  Map<string, Array>` is a warning against the very thing the repair would
- *  write, so editing it inverts the author's meaning. Both found in review. */
-function protectedSpans(line: string): Array<[number, number]> {
-    const spans: Array<[number, number]> = [];
-    const strings = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
-    for (const m of line.matchAll(strings)) spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
-    // A line comment runs to end of line. An apostrophe in prose ("don't")
-    // breaks the string scan, which is how comments slipped through before.
-    const comment = /\/\/|\/\*/.exec(line);
-    if (comment) spans.push([comment.index, line.length]);
-    return spans;
-}
-
-/** Fence languages whose contents are TypeScript. A bare generic inside a
- *  python or json block is not a type error to fix — the first version rewrote
- *  a comment inside a python block in a multi-language answer. */
-const TS_FENCE_LANG = /^\s*```\s*(ts|typescript|tsx)?\s*$/i;
-
-/** `Map<string, Array>` -> `Map<string, Array<any>>`, within code only.
- *
- *  `any` rather than `unknown` on purpose: `unknown` makes the file compile and
- *  then breaks every use of the value, which trades one compile error for
- *  several. This makes the code build; it does not make it well typed.
- *
- *  Scoped twice, both from adversarial review. Fenced output is repaired only
- *  INSIDE its fences, because rewriting the surrounding prose inverts sentences
- *  like "do not write Map<string, Array>". And no match inside a string literal
- *  is touched, because that is a value, not a type. */
+ *  `any` rather than `unknown` on purpose: `unknown` makes the file compile and then breaks every use of the value, which trades
+ *  one compile error for several. This makes the code build; it does not make it well typed. */
 function repairBareGenerics(code: string): { code: string; changed: boolean } {
-    let changed = false;
-    const spanRe = new RegExp(TS_BARE_GENERIC_RE.source, "g");
-
-    const repairLine = (line: string): string => {
-        const off_limits = protectedSpans(line);
-        return line.replace(spanRe, (span, offset: number) => {
-            if (off_limits.some(([a, b]) => offset >= a && offset < b)) return span;
-            const fixed = span.replace(
-                new RegExp(`\\b(${TS_GENERIC})\\b(?!\\s*<)`, "g"),
-                "$1<any>",
-            );
-            if (fixed !== span) changed = true;
-            return fixed;
-        });
+    const repairBlock = (text: string, kind: "ts" | "tsx" | "auto"): string => {
+        let out = text;
+        for (const end of bareGenericEnds(text, kind === "auto" ? undefined : kind)) out = out.slice(0, end) + "<any>" + out.slice(end);
+        return out;
     };
-
-    const lines = code.split("\n");
-    const hasFences = /^\s*```/m.test(code);
-    let inFence = false;
-    let fenceIsTs = false;
-    const out = lines.map((line) => {
-        if (/^\s*```/.test(line)) {
-            if (!inFence) fenceIsTs = TS_FENCE_LANG.test(line);
-            inFence = !inFence;
-            return line;
-        }
-        // No fences at all: the whole output is the code block.
-        return (!hasFences || (inFence && fenceIsTs)) ? repairLine(line) : line;
-    });
-    return { code: out.join("\n"), changed };
+    // A truncated answer can end inside a fence: it is read as if the fence closed there.
+    const unclosed = (code.match(/```/g) ?? []).length % 2 === 1;
+    const text = unclosed ? `${code}\n\`\`\`` : code;
+    const blocks = fencedBlocks(text);
+    if (blocks.length === 0) {
+        // No fences: the whole output is the code, when it reads as TypeScript.
+        const kind = typescriptKind(undefined, code);
+        const out = kind === null ? code : repairBlock(code, kind);
+        return { code: out, changed: out !== code };
+    }
+    let out = text;
+    for (const block of [...blocks].reverse()) {
+        const kind = typescriptKind(block.language, block.raw.trim());
+        if (kind === null) continue;
+        const fixed = repairBlock(block.raw, kind);
+        if (fixed !== block.raw) out = out.slice(0, block.start) + fixed + out.slice(block.start + block.raw.length);
+    }
+    if (unclosed) out = out.slice(0, -4);
+    return { code: out, changed: out !== code };
 }
 
 export function applyDeterministicCodingRepairs(
@@ -584,16 +530,16 @@ export function passesCodingQualityGate(
     output: string,
 ): CodingQualityResult {
     const implementationRequested =
-        IMPLEMENTATION_REQUEST_RE.test(prompt) || STRICT_SOURCE_REQUEST_RE.test(prompt);
+        IMPLEMENTATION_REQUEST_RE().test(prompt) || STRICT_SOURCE_REQUEST_RE().test(prompt);
     if (!implementationRequested) return { pass: true };
 
-    for (const { reason, pattern } of INCOMPLETE_IMPLEMENTATION_PATTERNS) {
+    for (const { reason, pattern } of INCOMPLETE_IMPLEMENTATION_PATTERNS()) {
         if (pattern.test(output)) return { pass: false, reason };
     }
 
     const extracted = extractCode(output);
     const code = extracted.all;
-    if (STRICT_SOURCE_REQUEST_RE.test(prompt) && !CODE_SHAPE_RE.test(code)) {
+    if (STRICT_SOURCE_REQUEST_RE().test(prompt) && !CODE_SHAPE_RE.test(code)) {
         return { pass: false, reason: "code_shape_missing" };
     }
 
@@ -618,64 +564,22 @@ export function passesCodingQualityGate(
         if (pythonFailure) return { pass: false, reason: pythonFailure };
     }
 
-    // The regex floor runs first: it is the one finding with a deterministic
-    // repair, and it works even if the compiler cannot be loaded.
-    const tsFailure = tsStaticContractFailure(code);
-    if (tsFailure) return { pass: false, reason: tsFailure };
-
-    // Then the compiler, over TypeScript blocks only.
-    if (extracted.typescript) {
-        const findings = analyzeTypeScript(extracted.typescript, extracted.hasFences);
-        if (findings.length > 0) {
-            return { pass: false, reason: `ts_static_contract:${findings.join(",")}` };
-        }
+    // The compiler, over TypeScript blocks only. It reports a bare generic (TS2314) too, the one finding with a deterministic repair.
+    const findings = [...new Set(extracted.typescript.flatMap((block) => analyzeTypeScript(block.code, extracted.hasFences, block.lang)))].sort();
+    if (findings.length > 0) {
+        return { pass: false, reason: `ts_static_contract:${findings.join(",")}` };
     }
 
     return { pass: true };
 }
 
-const CODING_REPAIR_SYSTEM_INSTRUCTION =
-    "Repair the supplied implementation. Return one complete replacement implementation with no prose, " +
-    "placeholders, TODOs, omitted sections, or unfinished reasoning. Preserve every requirement in the original task.";
+const CODING_REPAIR_SYSTEM_INSTRUCTION = (): string => served<string>("routing-feature", "coding_quality.repair_system_instruction");
 
-const CODING_REPAIR_GUIDANCE: Readonly<Record<string, string>> = {
-    code_placeholder:
-        "Replace every placeholder or omitted section with complete executable code.",
-    code_not_implemented:
-        "Replace NotImplemented stubs with the complete requested behavior.",
-    code_unfinished_reasoning:
-        "Remove unfinished reasoning and finish the implementation before returning it.",
-    code_shape_missing:
-        "Return actual source code with the requested definition, not a prose description.",
-    code_required_symbol_missing:
-        "Define the exact class, function, method, or interface name requested by the task.",
-    python_syntax_error:
-        "Make the entire Python module parse successfully; check every def signature, delimiter, and block.",
-    python_method_missing_receiver:
-        "Instance methods must take self first; class methods must take cls first unless decorated staticmethod.",
-    python_undefined_private_helper:
-        "Define every directly called private self helper or replace the call with the correct defined helper.",
-    constructor_attribute_missing_receiver:
-        "In __init__, persist instance state as self.<attribute>; do not assign it to a discarded local variable.",
-    syntax_error:
-        "The code does not parse. Balance every brace, bracket and parenthesis, and finish every statement.",
-    optional_chain_assignment:
-        "Optional chaining cannot appear on the left of an assignment. Guard with an if, or assert the value is present, before assigning to the property.",
-    type_not_assignable:
-        "Make the returned value match the declared return type, or widen the declaration to what the implementation actually produces.",
-    implicit_any_param:
-        "Annotate every parameter; under strict mode an inferred any is an error.",
-    deferred_mutation_returned_sync:
-        "A value mutated inside a then/catch/setTimeout callback is returned before that callback runs. Await the work, or return a Promise that resolves after it.",
-    bare_generic:
-        "Every generic needs its type argument: write Array<T>, Map<K, V>, Set<T>, Promise<T> — never a bare Array, Map, Set or Promise in a type position.",
-    dict_keys_unpack:
-        "When unpacking key and value, iterate dictionary .items(); .keys() yields one key per iteration.",
-} as const;
+const CODING_REPAIR_GUIDANCE = (): Readonly<Record<string, string>> => served<Readonly<Record<string, string>>>("routing-feature", "coding_quality.repair_guidance");
 
 function repairGuidance(reason: string): string[] {
     const guidance = new Set<string>();
-    for (const [code, instruction] of Object.entries(CODING_REPAIR_GUIDANCE)) {
+    for (const [code, instruction] of Object.entries(CODING_REPAIR_GUIDANCE())) {
         if (reason.includes(code)) guidance.add(instruction);
     }
     return [...guidance];
@@ -689,7 +593,7 @@ export function buildCodingRepairPrompt(
     const safeDraft = draft.replace(/<\|/g, "< |");
     const guidance = repairGuidance(reason);
     return {
-        system: CODING_REPAIR_SYSTEM_INSTRUCTION,
+        system: CODING_REPAIR_SYSTEM_INSTRUCTION(),
         prompt:
             `<original_task>\n${originalPrompt}\n</original_task>\n` +
             `<failed_gate>${reason}</failed_gate>\n` +

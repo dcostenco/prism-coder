@@ -1,10 +1,10 @@
 /**
  * The wizard is the first tool a brand-new user touches (the first-run
- * greeting routes here). Before 2026-08-05 it was doubly broken: the schema
- * required `action` (so the documented bare call was the first error a new
- * user ever saw), and the handler read `{step, responses}` — fields the
- * validator never passed — so `next`/`status`/`skip` all silently rendered
- * step 1. These tests pin the advertised action contract to real behavior.
+ * greeting routes here). The schema must not require `action` (the documented
+ * bare call must work), and the handler must read the advertised `action`
+ * contract rather than `{step, responses}` fields the validator never passes,
+ * or `next`/`status`/`skip` would all silently render step 1. These tests pin
+ * the advertised action contract to real behavior.
  */
 import { describe, expect, it } from "vitest";
 import { onboardingWizardHandler } from "../../src/tools/v12Handlers.js";

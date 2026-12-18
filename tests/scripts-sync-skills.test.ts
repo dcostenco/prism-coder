@@ -9,7 +9,6 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { privateIdentifierTerms } from "../scripts/private-identifier-terms.mjs";
 
 const scriptPath = resolve("scripts/sync-skills.sh");
 const tempHomes: string[] = [];
@@ -126,10 +125,9 @@ describe.skipIf(process.platform === "win32" || !sqliteAvailable)(
       // script must not know that name, so such a directory is never read.
       const { dbPath, home } = makeFixture();
       createLegacySchema(dbPath);
-      for (const term of privateIdentifierTerms().filter((t) => !t.includes("/"))) {
-        mkdirSync(join(home, term, "skills", "demo"), { recursive: true });
-        writeFileSync(join(home, term, "skills", "demo", "SKILL.md"), "private checkout content\n");
-      }
+      // A sibling checkout with skills in it (the name is synthetic: no private name is in this public repository).
+      mkdirSync(join(home, "sibling-private-checkout", "skills", "demo"), { recursive: true });
+      writeFileSync(join(home, "sibling-private-checkout", "skills", "demo", "SKILL.md"), "private checkout content\n");
 
       const result = runSync(home, "", ["--legacy-local"]);
 

@@ -1,17 +1,17 @@
 /**
- * Two defects found by adversarial review of this branch, 2026-09-16.
+ * Two contracts for the portal credential and base URL.
  *
- * 1. Startup hydration published the portal base URL straight from the settings
- *    store, bypassing the plaintext-upgrade control that the storage layer has
- *    always applied. A self-hosted portal stored as `http://host` was published
- *    unchanged, so the search client would POST the query and an
+ * 1. Startup hydration must not publish the portal base URL straight from the
+ *    settings store, bypassing the plaintext-upgrade control that the storage
+ *    layer applies. A self-hosted portal stored as `http://host` would be
+ *    published unchanged, so the search client would POST the query and an
  *    `Authorization: Bearer <JWT>` header over cleartext, and `prism connect`
  *    would then persist that URL into every host's MCP env block.
  *
- * 2. The CHANGELOG claimed search and entitlements "can no longer disagree
- *    about whether the portal is usable". They could: entitlements ignored the
- *    legacy SYNALUX_BASE_URL alias, accepted an unexpanded ${...} template and
- *    never checked the value was a URL. Four environments disagreed.
+ * 2. Search and entitlements must not disagree about whether the portal is
+ *    usable. They would if entitlements ignored the legacy SYNALUX_BASE_URL
+ *    alias, accepted an unexpanded ${...} template, or never checked the value
+ *    was a URL.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 

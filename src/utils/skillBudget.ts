@@ -2,15 +2,15 @@
  * Skill-delivery budgeting — makes the skill block honor the caller's
  * max_tokens budget instead of inlining every resolved skill.
  *
- * Why: paid-tier resolution returns 30+ skills (~114KB measured). Unbudgeted
+ * Why: a resolution can return dozens of skills. Unbudgeted
  * inlining exceeds host tool-result caps, and hosts divert the WHOLE response
  * to a file — the agent receives none of it. A budgeted block that fits is
  * strictly more context than an unbudgeted one that gets diverted.
  *
  * Policy (in fill order):
  *   1. protected skills — ALWAYS inlined in full, even over budget. This is
- *      the documented floor (2026-06-13 incident: silent truncation stripped
- *      the agent's core behavioral rules; "protected" exists to prevent that).
+ *      the documented floor: silent truncation must never strip the agent's
+ *      core behavioral rules; "protected" exists to prevent that.
  *   2. prompt-category skills — they matched THIS prompt's keywords; they are
  *      usually the reason the caller passed `prompt` at all.
  *   3. everything else (unprotected universal, project, role) by ascending
@@ -55,20 +55,15 @@ export type SkillBudgetLevel = "quick" | "standard" | "deep";
  * to leave room for briefing, handoff, and history.
  *
  * These are ADDITIVE on top of the protected floor, not a total. Protected
- * skills inline even when the budget is already blown (assembleSkillBlock), and
- * the repo-measured v26 floor is ~39k chars on its own — so the ceiling here is
- * roughly 87k - 39k - memory. `standard` matches the 8,400-char tranche the
- * existing v26 shape test already treats as the standard budget — the 60%
- * share of a 4k-token response at 3.5 chars/token, i.e. exactly
- * `resolveSkillBudgetChars(4_000)` below (~2,400 tokens, NOT 8,400: an
- * earlier version of this comment called it "60% of 14k tokens", which is
- * the same arithmetic in tokens instead of chars — 14k tokens would be a
- * 29,400-char tranche); `deep` doubles it and still leaves headroom for
- * deep history.
+ * skills inline even when the budget is already blown (assembleSkillBlock), so
+ * the ceiling here is the response cap minus the protected floor and the
+ * memory portion. `standard` is the 60% share of a 4k-token response at 3.5
+ * chars/token, i.e. exactly `resolveSkillBudgetChars(4_000)` below (8,400
+ * chars, ~2,400 tokens); `deep` doubles it and still leaves headroom for deep
+ * history.
  *
  * `quick` is deliberately near-nothing — it is the setting a caller picks to
- * minimize context, and before this it still inlined the full skill payload,
- * because `level` gated only the memory portion, which is the small part.
+ * minimize context, so it must not inline the full skill payload.
  *
  * Every value is finite and > 0 on purpose: assembleSkillBlock treats ≤ 0 and
  * non-finite as "unbudgeted", so a zero here would silently restore the very
@@ -83,12 +78,11 @@ export const DEFAULT_SKILL_BUDGET_CHARS: Record<SkillBudgetLevel, number> = {
 /**
  * Resolve the skill-block budget for one call.
  *
- * 2026-08-01: this previously evaluated to POSITIVE_INFINITY whenever
- * `max_tokens` was absent — which is the documented default and therefore the
- * common call shape. Routing v25 (76 -> 95 skills, 19 moved to auto-load) then
- * pushed the unbudgeted block to 91,578 chars, past the host cap, and the host
- * diverted the ENTIRE response to a file: the agent received no context at all.
- * The budget must be armed by default, not only when a caller opts in.
+ * An absent `max_tokens` — the documented default and therefore the common
+ * call shape — must NOT mean an unbounded budget: a large unbudgeted block
+ * goes past the host cap and the host diverts the ENTIRE response to a file,
+ * so the agent receives no context at all. The budget must be armed by
+ * default, not only when a caller opts in.
  */
 export function resolveSkillBudgetChars(
     maxTokens: number | undefined,
@@ -121,15 +115,10 @@ export function assembleSkillBlock(
     for (const e of ordered) {
         const piece = render(e);
         // Protected always inline and NEVER debit the budget: the tranche is
-        // documented as ADDITIVE on top of the floor. The previous check
-        // compared block.length — which the floor had already filled — so with
-        // a ~46KB floor against 2-16KB tranches, NO unprotected skill ever
-        // inlined at any normal budget. Rank was irrelevant; the budget was
-        // pre-spent. Found 2026-08-11 tracing why a prompt-matched
-        // verified-shipping still sat in overflow while an agent shipped
-        // unverified UI claims; the 2026-08-03 note ("no unprotected universal
-        // was ever inlined") had recorded this symptom and it was treated by
-        // protecting one skill instead of fixing the accounting.
+        // documented as ADDITIVE on top of the floor. Comparing against
+        // block.length would be wrong — the floor has already filled it, so no
+        // unprotected skill would ever inline at a normal budget and rank would
+        // be irrelevant.
         if (unbudgeted || e.protected) {
             block += piece;
             inlined.push(e.name);

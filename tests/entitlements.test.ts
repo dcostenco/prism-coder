@@ -25,7 +25,7 @@ import {
 const STANDARD_ENTITLEMENTS: PrismEntitlements = {
     plan: "standard",
     model_ceiling: "9b",
-    daily_infer_limit: 200,
+    daily_infer_limit: 150,
     max_tokens: 1024,
     max_seats: 1,
     features: {
@@ -42,9 +42,9 @@ const STANDARD_ENTITLEMENTS: PrismEntitlements = {
 const ADVANCED_ENTITLEMENTS: PrismEntitlements = {
     plan: "advanced",
     model_ceiling: "27b",
-    daily_infer_limit: 2000,
-    max_tokens: 2048,
-    max_seats: 5,
+    daily_infer_limit: 1500,
+    max_tokens: 3072,
+    max_seats: 3,
     features: {
         cloud_fallback: true,
         grounding_verifier: true,
@@ -93,13 +93,12 @@ describe("clampCeiling", () => {
         expect(clampCeiling("unknown", "4b")).toBe("4b");
     });
 
-    it("uses the fallback plan cap without raising an explicit lower request", () => {
-        expect(clampCeiling("9b", "unknown")).toBe("9b");
-        expect(clampCeiling("27b", "14b")).toBe(FREE_ENTITLEMENTS.model_ceiling);
+    it("an unrecognised plan ceiling takes the smallest ceiling", () => {
+        expect(clampCeiling("9b", "unknown")).toBe("2b");
+        expect(clampCeiling("27b", "14b")).toBe("2b");
     });
 
-    // Critical: free tier can never get above 4b
-    it("free tier ceiling blocks all models above 4b", () => {
+    it("a 4b plan ceiling blocks all models above 4b", () => {
         expect(clampCeiling("9b", "4b")).toBe("4b");
         expect(clampCeiling("9b", "4b")).toBe("4b");
         expect(clampCeiling("27b", "4b")).toBe("4b");
@@ -196,7 +195,7 @@ describe("tier enforcement matrix", () => {
     const tiers: Array<{ plan: string; ceiling: string; maxTokens: number; cloud: boolean; verifier: boolean }> = [
         { plan: "free", ceiling: "4b", maxTokens: 512, cloud: false, verifier: false },
         { plan: "standard", ceiling: "9b", maxTokens: 1024, cloud: true, verifier: true },
-        { plan: "advanced", ceiling: "27b", maxTokens: 2048, cloud: true, verifier: true },
+        { plan: "advanced", ceiling: "27b", maxTokens: 3072, cloud: true, verifier: true },
         { plan: "enterprise", ceiling: "27b", maxTokens: 4096, cloud: true, verifier: true },
     ];
 
@@ -227,15 +226,15 @@ describe("tier enforcement matrix", () => {
     }
 
     // Cross-tier escalation attempts
-    it("free user requesting 9b gets clamped to 4b", () => {
+    it("a 9b request on a 4b-ceiling plan is clamped to 4b", () => {
         expect(clampCeiling("9b", "4b")).toBe("4b");
     });
 
-    it("standard user requesting 27b gets clamped to 9b", () => {
+    it("a 27b request on a 9b-ceiling plan is clamped to 9b", () => {
         expect(clampCeiling("27b", "9b")).toBe("9b");
     });
 
-    it("advanced user requesting 27b gets 27b", () => {
+    it("a 27b request on a 27b-ceiling plan gets 27b", () => {
         expect(clampCeiling("27b", "27b")).toBe("27b");
     });
 });

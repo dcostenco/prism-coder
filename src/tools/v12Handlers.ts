@@ -30,12 +30,12 @@ export async function onboardingWizardHandler(args: Record<string, unknown>) {
         };
     }
 
-    // The schema advertises action-based navigation while this handler
-    // historically read `{step, responses}` — fields the validator never
-    // passed, so `next`/`status`/`skip` all silently rendered step 1 and a
-    // bare call was rejected outright (measured 2026-08-05). Map the
-    // advertised contract onto the stateless wizard: the client carries the
-    // step number between calls.
+    // The schema advertises action-based navigation, so this handler must
+    // read `action`, not legacy `{step, responses}` fields the validator never
+    // passes (otherwise `next`/`status`/`skip` would silently render step 1
+    // and a bare call would be rejected outright). Map the advertised contract
+    // onto the stateless wizard: the client carries the step number between
+    // calls.
     const action = (args.action as OnboardingWizardAction | undefined) ?? "start";
     const currentStep = typeof args.step === "number" ? args.step : 0;
     const step = action === "start" ? undefined

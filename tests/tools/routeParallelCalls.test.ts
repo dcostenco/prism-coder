@@ -46,7 +46,7 @@ const ALLOWED = new Set(["get_weather", "get_time"]);
 function makeDeps(text: string, overrides: Partial<InferDeps> = {}): InferDeps {
     return {
         freemem: () => 30 * GB,
-        listTags: async () => new Set(["prism-coder:27b", "prism-coder:9b", "prism-coder:4b", "prism-coder:2b"]),
+        listTags: async () => new Set(["fixture-coder:xl", "fixture-coder:lg", "fixture-coder:md", "fixture-coder:sm"]),
         listLoaded: async () => new Set<string>(),
         callLocal: async () => ({ ok: true as const, text }),
         callCloud: async () => ({ ok: false as const, reason: "cloud_not_expected" }),

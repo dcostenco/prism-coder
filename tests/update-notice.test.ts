@@ -1,12 +1,12 @@
 /**
- * Update-available notice — the missing trigger for self-update.
+ * Update-available notice — the trigger for self-update.
  *
- * 20.11.x shipped self-update *capability* (`prism connect` converges) with no
- * *trigger*: nothing on any machine runs connect by itself, so releases only
- * reached machines whose operator happened to re-run it. The notice closes
- * that: every session's first turn states when a newer release exists.
+ * `prism connect` converges a machine, but nothing on any machine runs connect
+ * by itself, so releases would only reach machines whose operator happened to
+ * re-run it. The notice closes that: every session's first turn states when a
+ * newer release exists.
  *
- * Contract pinned here (design review 2026-08-14):
+ * Contract pinned here:
  *  - the prompt-critical path NEVER touches the npm registry: the notice
  *    renders from a persisted cache; refresh happens asynchronously and is
  *    kicked from server startup, not from the bootstrap call

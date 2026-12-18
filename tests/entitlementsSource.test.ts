@@ -1,5 +1,5 @@
 /**
- * §5.5 — entitlements provenance (source field) + no-cache-on-fallback.
+ * Entitlements provenance (source field) + no-cache-on-fallback.
  *
  * The v1 review's "FREE-default hole": a paid user whose portal resolution
  * fails silently gets free-tier clamps. The source field makes that state
@@ -27,10 +27,21 @@ vi.mock("../src/utils/synaluxJwt.js", () => ({
     getSynaluxJwt: vi.fn(async () => mockJwt.value),
 }));
 
+const applied = vi.hoisted(() => ({ plans: [] as unknown[] }));
+vi.mock("../src/utils/inferencePolicy.js", async (importOriginal) => {
+    const orig = await importOriginal<typeof import("../src/utils/inferencePolicy.js")>();
+    return { ...orig, applyEntitlementsToPolicies: (ent: Parameters<typeof orig.applyEntitlementsToPolicies>[0]) => {
+        applied.plans.push((ent as { plan?: string } | null)?.plan); orig.applyEntitlementsToPolicies(ent); } };
+});
+
 import {
     getEntitlements,
+    invalidateEntitlements,
+    peekEntitlements,
     FREE_ENTITLEMENTS,
     _resetEntitlementsForTest,
+    _setCacheForTest,
+    type PrismEntitlements,
 } from "../src/utils/entitlements.js";
 
 const PORTAL_STANDARD = {
@@ -59,10 +70,11 @@ beforeEach(() => {
     _resetEntitlementsForTest();
     mockConfig.configured = true;
     mockJwt.value = "test-jwt";
+    applied.plans = [];
     vi.restoreAllMocks();
 });
 
-describe("entitlements source (§5.5)", () => {
+describe("entitlements source", () => {
     it("real portal data gets source='portal' — including a portal-confirmed FREE plan", async () => {
         portalRespondsWith({ ...FREE_ENTITLEMENTS, plan: "free" });
         const ent = await getEntitlements();
@@ -174,5 +186,41 @@ describe("entitlements source (§5.5)", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+});
+
+describe("authorization: an explicit denial ends the plan, an outage keeps it, an account change discards a pending answer", () => {
+    const paid = { ...PORTAL_STANDARD, multi_turn: { enabled: true }, source: "portal" } as unknown as PrismEntitlements;
+
+    it("an expired paid plan refreshed with HTTP 403: free from the portal, and the feature policies are dropped", async () => {
+        _setCacheForTest(paid, -1);
+        portalRespondsWith({ error: "denied" }, 403);
+        const ent = await getEntitlements();
+        expect(ent).toMatchObject({ plan: "free", source: "portal" });
+        expect(applied.plans).toEqual(["free"]);
+        expect(peekEntitlements()?.plan).toBe("free");
+    });
+
+    it("an expired paid plan refreshed with HTTP 503: the last known plan stays and nothing is dropped", async () => {
+        _setCacheForTest(paid, -1);
+        portalRespondsWith({ error: "unavailable" }, 503);
+        const ent = await getEntitlements();
+        expect(ent.plan).toBe("standard");
+        expect(applied.plans).toEqual([]);
+    });
+
+    it("an account switch while the old account's fetch is pending: its answer never lands in the new account", async () => {
+        let answer!: (r: Response) => void;
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => new Promise<Response>(r => { answer = r; }) as never);
+        const pending = getEntitlements();
+        await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+        invalidateEntitlements();                                                // the account changes
+        answer(new Response(JSON.stringify(paid), { status: 200 }));
+        await pending;
+        expect(peekEntitlements()).toBeNull();
+        expect(applied.plans).toEqual([]);
+        fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ...FREE_ENTITLEMENTS, plan: "free" }), { status: 200 }) as never);
+        expect((await getEntitlements()).plan).toBe("free");                     // the new account asks again
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
 });

@@ -2,12 +2,9 @@
  * Protected-floor digest — the context-augmented half of skill delivery.
  *
  * The native bootstrap NAMES the protected floor and never carries its rules
- * (bodies live on disk under the skills root). Measured 2026-09-01 across
- * Codex rollout logs: the model re-reads SKILL.md files to recover them —
- * median 8 reads / 36KB per session, 823 reads / 5.1MB across 498
- * compactions in the worst — each a tool round trip on a host whose
- * per-result cap is 10K tokens. On Gemini and Cursor there is no prompt hook
- * at all, so the bootstrap is the only prism channel they ever get.
+ * (bodies live on disk under the skills root), so without a digest the model
+ * re-reads SKILL.md files to recover them, each a tool round trip. On hosts
+ * with no prompt hook the bootstrap is the only Prism channel they get.
  *
  * A digest is not the rule. It is enough of the rule that the model knows
  * what is in force and where the full text lives, in ~350 chars instead of
@@ -27,9 +24,8 @@
 export const SKILL_DIGEST_MAX_CHARS = 360;
 /** Below this a digest is a name with punctuation; render names only. */
 export const SKILL_DIGEST_MIN_CHARS = 80;
-/** Ceiling on the raw source a digest is derived from. Real floor bodies are
- *  1.3–5.2K chars and the digest only ever uses the head; unbounded input is
- *  regex food (a 128KB body measured 27s of bootstrap CPU before this cap). */
+/** Ceiling on the raw source a digest is derived from. The digest only ever
+ *  uses the head, and unbounded input makes the regexes slow at bootstrap. */
 export const SKILL_DIGEST_SOURCE_MAX_CHARS = 64_000;
 
 export interface SkillDigestEntry {
@@ -109,13 +105,12 @@ function truncate(text: string, maxChars: number): string {
  * One inert display line. Markdown emphasis is dropped (it renders as noise
  * inside a list item), wiki-links keep their target name, and EVERY angle
  * bracket becomes a guillemet — a host's markdown/HTML renderer eats `<x>`
- * as an unknown tag (observed: a placeholder rendered as
- * knowledge_search("")), and this text is model context: a body could
+ * as an unknown tag, and this text is model context: a body could
  * otherwise carry a forged `<prism_session … />` line, which the server
  * instructions tell the model to reuse. Brackets are replaced one by one,
- * not as matched spans: a span rule let a tag split across two paragraphs,
- * list items, or headings re-form when the assembler joined them (a
- * verifier's repro), and CommonMark lets an inline tag span one line ending,
+ * not as matched spans: a span rule lets a tag split across two paragraphs,
+ * list items, or headings re-form when the assembler joins them, and
+ * CommonMark lets an inline tag span one line ending,
  * so even two adjacent block lines could re-form one. With no `<` or `>` in
  * any unit there is nothing to re-form; "› 60 min" still reads. The
  * wiki-link class excludes `[` so a run of unclosed brackets cannot go
@@ -144,14 +139,12 @@ const BLOCKQUOTE_MARKER = /^(?:>\s*)+/;
  * first unit is always present, truncated if it alone exceeds the cap. List
  * items are units of their own because a floor skill's rules are usually a
  * numbered list: folded into one paragraph they never fit and the digest
- * degenerated to the one-line intro (pre-push-audit: 160 of 360 chars).
+ * degenerates to the one-line intro.
  *
  * A unit that opens a new section carries its heading (`Do NOT delegate:
  * Tasks requiring …`). Without it the join reads as one continuous
- * instruction, and a heading is where a skill's polarity flips: measured
- * on this machine, local-inference-first digested to "…your first action is
- * prism_infer. … Tasks requiring current conversation context" — the first
- * bullet of its "Do NOT delegate" section, presented as a thing to route.
+ * instruction, and a heading is where a skill's polarity flips: without it
+ * the first bullet of a "Do NOT" section reads as a thing to do.
  */
 export function deriveSkillDigest(body: string, maxChars = SKILL_DIGEST_MAX_CHARS): string | null {
   return assembleSkillDigest(parseSkillDigestBody(body), maxChars);

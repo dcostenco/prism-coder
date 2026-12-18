@@ -51,7 +51,7 @@ function fmt(n: number): string {
 
 /** Compact token counts: 1_240_000 → "1.2M". Headline numbers only.
  *  Promotes across the unit boundary when rounding lands on it — 999_999 must
- *  render "1.0M", not "1000K" (adversarial review finding O1). */
+ *  render "1.0M", not "1000K". */
 export function abbreviate(n: number): string {
     if (!Number.isFinite(n) || n < 0) return "0";
     if (n < 1_000) return String(Math.round(n));
@@ -117,9 +117,9 @@ export function caveatsFor(s: LocalSavings): string[] {
 
 /**
  * The basis statement under the headline. Two independent cautions apply to the
- * same number, on different axes, and an adversarial review (C3) showed that
- * stating them unreconciled reads as a contradiction ("upper bound" three lines
- * above "the real total is higher"). So the axes are named explicitly:
+ * same number, on different axes, and stating them unreconciled reads as a
+ * contradiction ("upper bound" three lines above "the real total is higher").
+ * So the axes are named explicitly:
  *
  *   - token axis — measured views are a floor (undercounts listed when
  *     present); the session view includes estimates and is not a floor.
@@ -247,7 +247,7 @@ export function renderSavings(s: LocalSavings, period: SavingsPeriod, customDays
  * the ledger sums the measured 0. The same call can therefore read far higher
  * here than in month/all — which is why localCallsEstimatedPrompt flows into
  * local_calls_with_estimated_prompt and the renderer marks the headline
- * "(est.)" and discloses the divergence (adversarial review finding C1).
+ * "(est.)" and discloses the divergence.
  *
  * cached_prompt/refusals stay 0: refusals and safety-gate calls are excluded
  * at record time, and the cache-hit rows are the estimated ones here, not
@@ -288,7 +288,7 @@ export async function savingsHandler(args?: { period?: string; days?: number; sc
 }> {
     if ((args?.scope ?? "").toLowerCase() === "team") {
         // Team roll-up is a portal aggregate over members who opted in to
-        // savings sync (paid). Imported lazily: the free/local path must not
+        // savings sync. Imported lazily: the local path must not
         // load entitlement/JWT machinery it will never use.
         const { fetchTeamSavings, renderTeamSavings } = await import("../sync/savingsSync.js");
         const teamDays = args?.days !== undefined && Number.isFinite(args.days) && args.days > 0
@@ -296,7 +296,7 @@ export async function savingsHandler(args?: { period?: string; days?: number; sc
         const result = await fetchTeamSavings(args?.workspace_id, teamDays);
         if (!result.ok) {
             const msg = result.reason === "not_entitled"
-                ? "Team savings needs a paid plan with team features, and workspace membership. " +
+                ? "Team savings needs a plan that includes team features, and workspace membership. " +
                   "The portal refused this request" + (result.status ? ` (HTTP ${result.status})` : "") + "."
                 : result.reason === "no_jwt" || result.reason === "no_base_url"
                 ? "Team savings needs a signed-in Synalux account (no portal credentials available)."

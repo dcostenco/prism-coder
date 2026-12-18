@@ -48,7 +48,7 @@ describe("dashboard settings write policy", () => {
     ["default_context_depth", "quick"],
     ["default_context_depth", "standard"],
     ["default_context_depth", "deep"],
-    ["agent_name", "Dmitri"],
+    ["agent_name", "Avery"],
     ["default_role", "dev"],
     ["autoload_projects", "prism-mcp,synalux-pos"],
     ["max_tokens", "100000"],

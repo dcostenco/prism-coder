@@ -48,7 +48,7 @@ const PORTAL_RESP = {
   loaded: ['prime-directive', 'bcba_ai_assistant'],
   skipped: ['military-code-review'],
   routing_version: 16,
-  tier: 'paid',
+  tier: 'paid', prompt_skills: true,
 };
 
 describe('skill routing — portal call', () => {
@@ -75,12 +75,8 @@ describe('skill routing — portal call', () => {
   });
 
   it('passes role to portal but NEVER the prompt', async () => {
-    // Inverted 2026-08-02. This test previously pinned `body.prompt` as a
-    // REQUIREMENT — it was the contract that the user's verbatim first message
-    // is transmitted. Prompt matching moved on-device, so the same assertion
-    // now runs the other way: the prompt must be absent from every request
-    // body, on every endpoint. Rewritten rather than deleted so the flip is
-    // explicit in history instead of looking like dropped coverage.
+    // Prompt matching is on-device: the prompt must be absent from every
+    // request body, on every endpoint.
     mockPortalResponse(PORTAL_RESP);
     const secret = 'user Sam Doe cannot access their ledger, sam.doe@example.invalid';
     await resolveSkills('prism-coder', secret, 'dev');
@@ -105,8 +101,7 @@ describe('skill routing — native floor lists', () => {
     // entitledProtectedFloorNames) renders every provisioned protected skill
     // with no free-tier exclusion: prism-startup is free chrome, not a rule,
     // and stays out by not being protected at all. A `!free.has(name)` filter
-    // used to restate this in code no input could reach (round-11 review);
-    // this pins the invariant instead, so promoting a free skill to the floor
+    // would restate this in code no input could reach; this pins the invariant instead, so promoting a free skill to the floor
     // is a deliberate decision that has to update the digest too.
     const free = new Set<string>(FREE_NATIVE_SKILL_NAMES);
     expect(REQUIRED_PROTECTED_SKILL_NAMES.filter((name) => free.has(name))).toEqual([]);
@@ -167,15 +162,14 @@ describe('skill routing — backward compat', () => {
     const protectedNames = OFFLINE_FALLBACK.universal
       .filter((entry) => typeof entry !== 'string' && entry.protected)
       .map((entry) => typeof entry === 'string' ? entry : entry.name);
-    // 12 -> 14 on 2026-08-02: data-before-code and critical-thinking-debug
-    // joined the floor. Both are universal diagnostic-discipline rules that
-    // overflowed to name-only on small budgets, which is why GATE 2 and the
-    // four-query pre-flight were both skipped during a live incident.
+    // The floor includes data-before-code and critical-thinking-debug:
+    // universal diagnostic-discipline rules that would otherwise overflow to
+    // name-only on small budgets.
     // Offline inclusion is safe: session_load_context only inlines a fallback
     // entry when its content is actually cached locally.
-    // 14 -> 16 on 2026-08-03: ask-first and feature-preservation joined after
-    // the demo-wipe audit — the floor exceeded every budget tranche, so an
-    // unprotected destruction gate was never delivered to any agent.
+    // It also includes ask-first and feature-preservation: if the floor
+    // exceeded every budget tranche, an unprotected destruction gate would
+    // never be delivered to any agent.
     expect(protectedNames).toHaveLength(16);
     expect(OFFLINE_FALLBACK.universal).toHaveLength(16);
     expect(protectedNames).toContain('ask-first');
@@ -230,7 +224,7 @@ function mockEndpoints(opts: { resolve?: unknown; resolveOk?: boolean; table?: u
 }
 
 const PAID_RESP = {
-  loaded: ['prime-directive'], skipped: [], routing_version: 26, tier: 'paid',
+  loaded: ['prime-directive'], skipped: [], routing_version: 26, tier: 'paid', prompt_skills: true,
   skills: [{ name: 'prime-directive', priority: 0, protected: true, category: 'universal' }],
 };
 
@@ -252,20 +246,19 @@ describe('skill routing — on-device prompt matching', () => {
   });
 
   it('re-categorises a floor skill in place, KEEPING protected:true', async () => {
-    // A cross-harness probe (2026-08-02) observed data-before-code returning as
-    // category:'prompt' with protected:true retained. That is the portal's
-    // `existing.category = 'prompt'` mutation: it re-labels in place and never
-    // touches `protected` or `priority`. A reimplementation that pushed a fresh
-    // entry instead would look correct — the skill still "loads" — while
-    // silently dropping out of the always-inline floor and overflowing to
-    // name-only on a small budget. That is precisely the 2026-08-01 incident.
+    // A skill returning as category:'prompt' must retain protected:true. That
+    // is the portal's `existing.category = 'prompt'` mutation: it re-labels in
+    // place and never touches `protected` or `priority`. A reimplementation
+    // that pushed a fresh entry instead would look correct — the skill still
+    // "loads" — while silently dropping out of the always-inline floor and
+    // overflowing to name-only on a small budget.
     //
-    // Nothing here asserted it: the new-skill path is covered above (pushed
-    // entries must be protected:false), and parity covers it only implicitly.
-    // It took a live harness probe to see. This is the cheap version.
+    // The new-skill path is covered above (pushed entries must be
+    // protected:false), and parity covers this only implicitly. This is the
+    // cheap direct check.
     mockEndpoints({
       resolve: {
-        loaded: ['data-before-code'], skipped: [], routing_version: 26, tier: 'paid',
+        loaded: ['data-before-code'], skipped: [], routing_version: 26, tier: 'paid', prompt_skills: true,
         skills: [{ name: 'data-before-code', priority: 5, protected: true, category: 'universal' }],
       },
       table: TEST_TABLE,
@@ -314,8 +307,8 @@ describe('skill routing — on-device prompt matching', () => {
   });
 
   it('still routes on keywords when the portal is unreachable', async () => {
-    // The incident case: the portal being down is exactly when a symptom-
-    // triggered diagnostic skill matters most. Old behaviour returned nothing.
+    // The portal being down is exactly when a symptom-triggered diagnostic
+    // skill matters most; the resolver must not return nothing.
     const store: Record<string, string> = {
       'skill_cache:synalux': JSON.stringify(PAID_RESP),
       routing_keywords: JSON.stringify(TEST_TABLE),
@@ -378,13 +371,12 @@ describe('skill routing — native path (bootstrap)', () => {
   });
 
   it('carries the hint in the display SUFFIX so the cap cannot truncate it', () => {
-    // Adversarial review of the first fix: capNativeStartupText truncates from
-    // the END (text.slice(0, keepChars)), and the hint was the LAST append
-    // before the return — so on a tight budget it was the first thing dropped,
-    // silently. Bootstrap divides the budget across projects, so tight is
-    // normal. That is the 2026-08-01 failure mode: the diagnostic skill absent
-    // exactly when context is scarce. The cap reserves suffix length, so
-    // carrying it there makes it unconditional.
+    // capNativeStartupText truncates from the END (text.slice(0, keepChars)),
+    // so a hint appended last would be the first thing dropped on a tight
+    // budget, silently. Bootstrap divides the budget across projects, so tight
+    // is normal, and the diagnostic skill would be absent exactly when context
+    // is scarce. The cap reserves suffix length, so carrying it there makes it
+    // unconditional.
     const src = readFileSync(
       path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/tools/ledgerHandlers.ts'),
       'utf8',
@@ -416,13 +408,12 @@ describe('skill routing — native path (bootstrap)', () => {
   });
 
   it('sizes the inlined rule against the ACTUAL budget, not the level constant', () => {
-    // Adversarial review of the inline: the suffix is truncation-exempt (that
-    // was the fix for the earlier silent-drop bug), so sizing it from
-    // NATIVE_STARTUP_MAX_CHARS[level] let it exceed the whole allowance.
-    // Bootstrap divides the budget across rendered projects, so a per-project
-    // slice of 512 against an 1,800-char suffix produced a 1,919-char display
-    // — 275% over — with the session context entirely gone. Measured, then
-    // fixed: 512 in, 512 out, context retained.
+    // The suffix is truncation-exempt, so sizing it from
+    // NATIVE_STARTUP_MAX_CHARS[level] could let it exceed the whole allowance.
+    // Bootstrap divides the budget across rendered projects, so a small
+    // per-project slice against a large suffix would leave a display far over
+    // budget with the session context entirely gone. Pin that the output stays
+    // within the slice and the context is retained.
     const src = readFileSync(
       path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/tools/ledgerHandlers.ts'),
       'utf8',
@@ -814,12 +805,11 @@ describe('emitted startup text carries no strippable placeholders', () => {
 });
 
 describe("keyword table — persisted-first (the route-prompt CLI is a fresh process per prompt)", () => {
-  // Found in review round 4: the in-memory table cache is per-process, so the
-  // hook CLI fetched the PUBLIC routing table over the network on EVERY user
-  // prompt — measured 5.5s per prompt on a black-holed network, and zero
-  // routing offline because no storage was wired. A persisted table whose
-  // version equals the manifest-synced expectation must satisfy the resolver
-  // with no network at all.
+  // The in-memory table cache is per-process, so the hook CLI would fetch the
+  // PUBLIC routing table over the network on EVERY user prompt — slow on a
+  // black-holed network, and no routing offline because no storage was wired.
+  // A persisted table whose version equals the manifest-synced expectation
+  // must satisfy the resolver with no network at all.
   it("routes offline from the persisted table when versions match", async () => {
     const { _setStorage, resolvePromptSkillNames } = await import("../src/tools/skillRouting.js");
     const table = JSON.stringify({ version: 99, prompt_keywords: { "\\bnot sticky\\b": ["visual-screenshot-verification"] } });

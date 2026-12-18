@@ -210,8 +210,7 @@ export const SESSION_LOAD_CONTEXT_TOOL: Tool = {
  * Mid-session counterpart to session_bootstrap.
  *
  * session_bootstrap routes the FIRST prompt. This routes every prompt after
- * it, which is where long sessions actually do their work — the 2026-08-12
- * incident asked for a UI/UX review at turn ~530 and no skill could reach it.
+ * it, which is where long sessions actually do their work.
  */
 export const SESSION_ROUTE_PROMPT_TOOL: Tool = {
   name: "session_route_prompt",
@@ -574,7 +573,7 @@ export const SESSION_BACKFILL_EMBEDDINGS_TOOL: Tool = {
     "This can happen if the Gemini API was temporarily unavailable when the entry was saved.\n\n" +
     "How it works:\n" +
     "1. Scans for active ledger entries where embedding IS NULL\n" +
-    "2. Generates embeddings via Gemini text-embedding-004\n" +
+    "2. Generates embeddings with the configured embedding provider\n" +
     "3. Patches each row with the generated embedding\n\n" +
     "Run this periodically or after known API outages to ensure full semantic search coverage.",
   inputSchema: {
@@ -1699,7 +1698,7 @@ export const SESSION_TASK_ROUTE_TOOL: Tool = {
   name: "session_task_route",
   description:
     "Analyze a coding task and recommend whether it should be handled by the host " +
-    "cloud model or delegated to Prism's local memory-aware worker (Qwen3). " +
+    "cloud model or delegated to Prism's local memory-aware worker. " +
     "The `claw` target value is retained for API compatibility.\n\n" +
     "**How to use:**\n" +
     "1. Call this tool before delegating a bounded subtask\n" +
@@ -1825,9 +1824,9 @@ export function isOnboardingWizardArgs(
   if (typeof args !== "object" || args === null) return false;
   const a = args as Record<string, unknown>;
   // A bare call is the front door for brand-new users (the startup greeting
-  // routes here) — it must work, defaulting to `start`. Measured 2026-08-05:
-  // requiring `action` made the tool the first thing a new user touches AND
-  // the first error they see.
+  // routes here) — it must work, defaulting to `start`. Requiring `action`
+  // would make the tool the first thing a new user touches AND the first error
+  // they see.
   if (a.action !== undefined &&
       (typeof a.action !== "string" || !["start", "next", "status", "skip"].includes(a.action))) {
     return false;
@@ -2057,9 +2056,9 @@ export const QUERY_MEMORY_NATURAL_TOOL: Tool = {
   name: "query_memory_natural",
   description:
     "Query memories using natural language instead of structured tool syntax. " +
-    "Searches Prism memory first. When memory has no useful result, paid tiers " +
-    "automatically run one quick Synalux web search, preserve the raw sources, " +
-    "and synthesize a grounded answer through prism_infer. Reserved or uncertain " +
+    "Searches Prism memory first. When memory has no useful result, and the account's plan includes web search, " +
+    "one quick Synalux web search runs automatically, the raw sources are preserved, " +
+    "and a grounded answer is synthesized through prism_infer. Reserved or uncertain " +
     "content is cloud-or-refuse and never sent through the local web-grounded path.\n\n" +
     "With PRISM_HOST_TASKS=required, synthesis or web work first returns a host-review packet. " +
     "Retrieved evidence requires its own frozen drafting approval; query approval does not authorize drafting.\n\n" +
@@ -2090,7 +2089,7 @@ export const QUERY_MEMORY_NATURAL_TOOL: Tool = {
       },
       web_fallback: {
         type: "boolean",
-        description: "If true, use one paid Synalux web search when Prism memory has no useful evidence. Default: true.",
+        description: "If true, use one Synalux web search (if the account's plan includes it) when Prism memory has no useful evidence. Default: true.",
         default: true,
       },
       cloud_fallback: {
@@ -2343,7 +2342,7 @@ export const SYNC_PULL_HANDOFF_TOOL: Tool = {
     "Pulls this account's synced handoff for a project from the E2E relay and " +
     "opens it with THIS machine's device key. The relay stores ciphertext only; " +
     "a handoff is readable here only if it was sealed to this device. Requires " +
-    "handoff sync enabled (prism handoff enable), a paid plan, and a signed-in " +
+    "handoff sync enabled (prism handoff enable), a plan that includes it, and a signed-in " +
     "account. Push happens automatically on session_save_handoff.",
   inputSchema: {
     type: "object",
@@ -2382,7 +2381,7 @@ export const SAVINGS_TOOL: Tool = {
       scope: {
         type: "string",
         enum: ["machine", "team"],
-        description: "'machine' (default) reads this machine's ledger. 'team' fetches the portal roll-up of workspace members who opted in to savings sync (paid plans).",
+        description: "'machine' (default) reads this machine's ledger. 'team' fetches the portal roll-up of workspace members who opted in to savings sync (if the account's plan includes team features).",
       },
       workspace_id: {
         type: "string",

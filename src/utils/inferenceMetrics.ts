@@ -4,9 +4,9 @@
  * Tracks what THIS prism process did THIS session. Portal forwarding
  * (ddLog) is a separate best-effort stream — display never depends on it.
  *
- * T1 fix: content-aware chars/token estimator (was flat /4, biased for
- *   emoji-dense/code/CJK payloads by 15–40%).
- * T2 fix: dual-column prompt tokens — `evaluated` (Ollama actual) vs
+ * Token estimator: content-aware chars/token rather than a flat /4, which is
+ *   biased for emoji-dense, code and CJK payloads.
+ * Dual-column prompt tokens — `evaluated` (Ollama actual) vs
  *   `submittedEst` (estimated submitted, including KV-cached prefixes).
  *   Ollama returns prompt_eval_count=0 for cached prompts, so "evaluated"
  *   undercounts on repeated system-prompt calls; submittedEst shows actual load.
@@ -51,16 +51,15 @@ export interface InferenceSnapshot {
     /** Local calls where Ollama reported prompt_eval_count=0 (KV-cache hit) and
      *  the prompt tokens in localPromptTokensEst are therefore ESTIMATED from
      *  prompt text, not measured. The savings meter must disclose this: the
-     *  ledger views count those calls' prompt tokens as 0 (measured floor),
-     *  so the same call can read >10x higher here than there. */
+     *  ledger views count those calls' prompt tokens as 0 (observed floor),
+     *  so the same call can read far higher here than there. */
     localCallsEstimatedPrompt: number;
     /** Local calls that recorded no token information at all — they contribute
      *  0 to every token figure. */
     localCallsUntokened: number;
     /** Wall-clock span of local serves this session, for the savings header.
      *  Null until the first local serve — without these the session render
-     *  said "no local calls yet" above a populated call count (round-2
-     *  adversarial review). */
+     *  would say "no local calls yet" above a populated call count. */
     localFirstTs: number | null;
     localLastTs: number | null;
     thinkOnlyRetries: number;
@@ -77,9 +76,9 @@ export interface InferenceSnapshot {
     byModelLocal: Record<string, ModelStats>;
 }
 
-// T1 fix: content-aware token estimator. Replaces flat text.length / 4 which
-// underestimates emoji (~2 UTF-16 units but 1.5-2.5 BPE tokens) and CJK
-// (~1 char ≈ 1 token) by 15-40%, and overestimates dense code (~3.3 chars/token).
+// Content-aware token estimator. Replaces flat text.length / 4, which
+// underestimates emoji (~2 UTF-16 units but more BPE tokens) and CJK
+// (~1 char ≈ 1 token), and overestimates dense code.
 export function estimateTokens(text: string): number {
     if (!text) return 0;
     const cjkCount = (text.match(/[　-鿿豈-﫿]/g) ?? []).length;
@@ -92,30 +91,21 @@ export function estimateTokens(text: string): number {
 
     // Whitespace density, because the punctuation test above cannot see the
     // content that breaks this estimate hardest. A base64 blob has almost no
-    // code punctuation, so it took the PROSE divisor of 4.0 while really
-    // tokenising at 1.31 chars/token — a 3x undercount. Measured against live
-    // prism-coder:4b, chars per token:
-    //
-    //   TypeScript   25.8% whitespace   3.68
-    //   prose        11.9%              ~4.0
-    //   minified js   3.2%              2.44
-    //   dense JSON     0%               1.58
-    //   base64         0%               1.31
-    //
-    // Whitespace separates them with no overlap where punctuation does not.
+    // code punctuation, so it would take the PROSE divisor while really
+    // tokenising far denser — a severe undercount. Whitespace separates the
+    // content classes (code, prose, minified js, dense JSON, base64) with no
+    // overlap where punctuation does not.
     // This estimate feeds the §5.4 ctx gate, so undercounting is the dangerous
-    // direction: an 84,953-char JSON payload estimated 25,744 tokens, cleared
-    // the 32,768 gate, and was served by a model that silently discarded ~70%
-    // of it and answered confidently from what was left. Overcounting only
-    // costs an unnecessary escalation.
+    // direction: an undercounted payload clears the gate and is served by a
+    // model that silently discards part of it and answers confidently from
+    // what was left. Overcounting only costs an unnecessary escalation.
     //
-    // These divisors do NOT guarantee an overcount, and an earlier version of
-    // this comment claimed they did. Measured against 22 real repo files, real
-    // TypeScript spans 1.57-3.82 chars/token and the estimate lands BELOW the
-    // truth for 12 of them (worst 0.51x). The divisors reduce how often and how
-    // far the estimate undercounts; the truncation detector in
-    // prismInferHandler is what makes a missed estimate safe, and it is floored
-    // on prompt LENGTH so it does not inherit these blind spots.
+    // These divisors do NOT guarantee an overcount: real source spans a range
+    // of chars/token, and the estimate can land BELOW the truth for some files.
+    // The divisors reduce how often and how far the estimate undercounts; the
+    // truncation detector in prismInferHandler is what makes a missed estimate
+    // safe, and it is floored on prompt LENGTH so it does not inherit these
+    // blind spots.
     const wsCount = (text.match(/\s/g) ?? []).length;
     const wsRatio = text.length > 0 ? wsCount / text.length : 1;
     const divisor =
@@ -123,29 +113,27 @@ export function estimateTokens(text: string): number {
         : wsRatio < 0.05 ? 2.2    // minified/packed source — measured 2.44
         : isCode ? 2.5            // see the range below — 3.3 was optimistic
         : 4.0;
-    // The code divisor was 3.3, which is the ratio of comfortable prose-like
-    // source. Measured across five code samples on prism-coder:4b it is a range,
-    // not a constant: repo TypeScript 3.65 and 3.35, dense short statements 2.92,
-    // shell 2.23, indented JSON-ish config 1.95.
+    // The code divisor is a range, not a constant: comfortable prose-like
+    // source tokenises far less densely than dense statements, shell, or
+    // indented JSON-ish config.
     //
     // 2.5 covers real and dense source. It does NOT cover indented dense data —
-    // that would need ~1.9, which would refuse ordinary code files at roughly
-    // half the size they actually fit at, and a gate that refuses normal work
-    // gets routed around.
+    // that would need a much lower divisor, which would refuse ordinary code
+    // files at a fraction of the size they actually fit at, and a gate that
+    // refuses normal work gets routed around.
     //
     // That is a deliberate limit, not an oversight. No character-based estimate
     // is safe across a 2x density spread, so the estimate is a ROUTING heuristic
     // and the truncation detector in prismInferHandler is what makes a miss safe.
     //
-    // Precisely what the detector covers, since an earlier version of this
-    // comment overstated it: it fires on prompts of at least num_ctx/2
-    // CHARACTERS whose evaluated count lands on the collapse value. Flooring it
-    // on length rather than on this estimate is what decouples the two — while
-    // it was floored on the estimate its reach was capped at a 2x undercount,
-    // and a tab-separated table (4x undercount) was served a wrong answer from a
-    // truncated context with nothing recorded in attempts. It still cannot see
-    // a prompt shorter than num_ctx/2 characters, which no tokenizer can turn
-    // into num_ctx/2 tokens.
+    // Precisely what the detector covers: it fires on prompts of at least
+    // num_ctx/2 CHARACTERS whose evaluated count lands on the collapse value.
+    // Flooring it on length rather than on this estimate is what decouples the
+    // two — if it were floored on the estimate its reach would be capped at a
+    // 2x undercount, and a badly undercounted table could be served a wrong
+    // answer from a truncated context with nothing recorded in attempts. It
+    // still cannot see a prompt shorter than num_ctx/2 characters, which no
+    // tokenizer can turn into num_ctx/2 tokens.
     const latinTokens = latinLen / divisor;
     const cjkTokens = cjkCount;          // ~1 token per CJK char
     const emojiTokens = emojiCount * 1.5; // ~1.5 BPE tokens per emoji
@@ -199,10 +187,18 @@ export function recordInference(result: {
     gate_outcome?: { status: "success" | "degraded" | "refused"; reason?: string; served_anyway: boolean };
     /** Prior turns sent with the call, and which screen layer decided it.
      *  Ledgered so "how often is history passed" and "which layer refused"
-     *  are queries, not transcript archaeology (2026-09-16). */
+     *  are queries, not transcript archaeology. */
     history_turns?: number;
     refusal_layer?: string;
     layer1_second_read?: string;
+    /** The primary a fallback model replaced, when one served. */
+    fallback_from?: { model: string; reason: string };
+    /** The oMLX models the request served and what became of each after it. */
+    unload_outcomes?: Array<{ model: string; unloaded: boolean; reason?: string }>;
+    /** Identifies the request's row, so the unloads that finish after it can be recorded on it. */
+    request_id?: string;
+    /** false when the oMLX safety model was chosen by hand and is not qualified as a classifier in data. */
+    classifier_qualified?: false;
 }): void {
     if (result.backend === "safety_gate") return;
 
@@ -231,6 +227,10 @@ export function recordInference(result: {
         history_turns: result.history_turns,
         refusal_layer: result.refusal_layer,
         layer1_second_read: result.layer1_second_read,
+        fallback_from: result.fallback_from ? JSON.stringify({ model: result.fallback_from.model, reason: result.fallback_from.reason }) : undefined,
+        source_event_id: result.request_id,
+        classifier_qualified: result.classifier_qualified === false ? 0 : undefined,
+        unload_outcomes: result.unload_outcomes?.length ? JSON.stringify(result.unload_outcomes) : undefined,
     });
 
     // §5.2: refused results (escalation:"report") get a ledger row above but
@@ -271,7 +271,7 @@ export function recordInference(result: {
         cloudTokensSavedEst += submittedEst + ct;
         localPromptTokensEst += submittedEst;
         localCompletionTokens += ct;
-        // Honesty counters for the savings meter (adversarial review C1): a
+        // Honesty counters for the savings meter: a
         // KV-cache hit means submittedEst is an ESTIMATE, and a call with no
         // token data at all contributes 0 — both change how the headline must
         // be read, so both are tracked rather than left implicit.

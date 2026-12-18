@@ -1,6 +1,6 @@
 import type * as http from "node:http";
 import { invalidateEntitlements } from "../utils/entitlements.js";
-import { clearInferencePolicies } from "../utils/inferencePolicy.js";
+import { clearInferencePolicies, startSafetyPolicyLoads } from "../utils/inferencePolicy.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
 import { resolvePortalBaseUrl, usablePortalKey } from "../utils/synaluxSearch.js";
 import { isSynaluxSignedOut, setSynaluxSignedOut } from "../utils/synaluxCredentialState.js";
@@ -39,8 +39,7 @@ export interface DashboardAccount {
   role_key: string | null;
   plan: "free" | "standard" | "advanced" | "enterprise";
   subscription_plan?: "standard" | "advanced" | "enterprise" | null;
-  /** Prism's own Pro/Team. `plan` then carries the tier it includes
-   *  (Pro: standard, Team: advanced), which older dashboards display. */
+  /** Prism's own plan name, when the portal names one for this account. */
   prism_plan?: "pro" | "team" | null;
   plan_source?: "stripe" | "managed";
   billing_status?: "free" | "trialing" | "active" | "past_due" | "unpaid" | "canceled" | "incomplete" | "incomplete_expired" | "paused" | "managed" | "unknown" | "sync_pending";
@@ -286,6 +285,8 @@ export async function connectDashboardAccount(code: unknown, overrides: Partial<
   deps.invalidateJwt();
   deps.invalidateEntitlements();
   deps.clearInferencePolicies();
+  // The new account may be served the safety policies: ask now, in the background.
+  startSafetyPolicyLoads();
   await deps.closeStorage();
   return accountWithJwt(deps, origin);
   });

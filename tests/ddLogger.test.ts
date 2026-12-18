@@ -104,7 +104,7 @@ describe("ddLogger flush — write headers + context allowlist", () => {
     const dd = await import("../src/utils/ddLogger.js");
     await logAndFlush(dd, "info", "prism_infer.usage", {
       backend: "ollama-9b",
-      model: "prism-coder:9b",
+      model: "fixture-coder:lg",
       prompt_tokens: 100,
       completion_tokens: 50,
       latency_ms: 800,
@@ -119,7 +119,7 @@ describe("ddLogger flush — write headers + context allowlist", () => {
     const ctx = body[0].context;
 
     expect(ctx.backend).toBe("ollama-9b");
-    expect(ctx.model).toBe("prism-coder:9b");
+    expect(ctx.model).toBe("fixture-coder:lg");
     expect(ctx.prompt_tokens).toBe(100);
     expect(ctx.completion_tokens).toBe(50);
     expect(ctx.latency_ms).toBe(800);

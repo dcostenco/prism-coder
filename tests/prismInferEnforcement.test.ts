@@ -85,10 +85,10 @@ function mockDeps(overrides: Partial<InferDeps> = {}): InferDeps {
     return {
         freemem: () => 16 * 1024 ** 3, // 16 GB free
         listTags: async () => new Set([
-            "prism-coder:2b",
-            "prism-coder:4b",
-            "prism-coder:9b",
-            "prism-coder:27b",
+            "fixture-coder:sm",
+            "fixture-coder:md",
+            "fixture-coder:lg",
+            "fixture-coder:xl",
         ]),
         listLoaded: async () => new Set<string>(),
         callLocal: vi.fn(async (
@@ -130,7 +130,7 @@ describe("model ceiling enforcement", () => {
 
         const calls = (deps.callLocal as ReturnType<typeof vi.fn>).mock.calls;
         expect(calls.length).toBeGreaterThan(0);
-        expect(calls[0][1]).toMatch(/9b|27b/);
+        expect(calls[0][1]).toMatch(/:lg|:xl/);
     });
 
     it("a user with no account requesting 9b gets the 9b", async () => {
@@ -138,7 +138,7 @@ describe("model ceiling enforcement", () => {
         await runInfer({ ...baseArgs, model_ceiling: "9b" }, deps);
 
         const calls = (deps.callLocal as ReturnType<typeof vi.fn>).mock.calls;
-        expect(calls[0][1]).toMatch(/9b/);
+        expect(calls[0][1]).toMatch(/:lg/);
     });
 
     it("standard user requesting 27b selects the entitled 9b model", async () => {
@@ -147,8 +147,8 @@ describe("model ceiling enforcement", () => {
 
         const calls = (deps.callLocal as ReturnType<typeof vi.fn>).mock.calls;
         const modelUsed = calls[0][1];
-        expect(modelUsed).toMatch(/9b/);
-        expect(modelUsed).not.toMatch(/27b/);
+        expect(modelUsed).toMatch(/:lg/);
+        expect(modelUsed).not.toMatch(/:xl/);
     });
 
     it("advanced user requesting 27b gets 27b (with sufficient RAM)", async () => {
@@ -160,7 +160,7 @@ describe("model ceiling enforcement", () => {
 
         const calls = (deps.callLocal as ReturnType<typeof vi.fn>).mock.calls;
         const modelUsed = calls[0][1];
-        expect(modelUsed).toMatch(/27b/);
+        expect(modelUsed).toMatch(/:xl/);
     });
 
     it("a user with no account and no ceiling specified is not held to the 4b", async () => {
@@ -168,17 +168,17 @@ describe("model ceiling enforcement", () => {
         await runInfer({ ...baseArgs }, deps);
 
         const calls = (deps.callLocal as ReturnType<typeof vi.fn>).mock.calls;
-        expect(calls[0][1]).not.toMatch(/2b|4b/);
+        expect(calls[0][1]).not.toMatch(/:sm|:md/);
     });
 });
 
 // ── 2. Max Tokens Enforcement ────────────────────────────────────
 
 describe("max tokens enforcement", () => {
-    // CONTRACT CHANGE (2026-08-15): the plan cap is a CLOUD budget and no longer
-    // clamps local num_predict. The free tier is local-only, so the old rule
-    // throttled the user's own hardware for no saving, and 512 is below the
-    // ~600 tokens a 9b turn spends on <think> — it manufactured hard_truncation.
+    // CONTRACT: the plan cap is a CLOUD budget and does not clamp local
+    // num_predict. The free tier is local-only, so clamping would throttle the
+    // user's own hardware for no saving, and a small cap is below what a
+    // thinking turn spends on <think> — it would manufacture hard_truncation.
     // Runaway generation stays bounded by timeout_ms and the quality gate.
     it("free user's LOCAL tokens are not clamped to the plan's 512", async () => {
         const deps = mockDeps({ entitlements: FREE });
@@ -382,7 +382,7 @@ describe("combined gate scenarios", () => {
 
         // Model: not held to the 4b (no model-size cap without an account)
         const localCalls = (deps.callLocal as ReturnType<typeof vi.fn>).mock.calls;
-        expect(localCalls[0][1]).toMatch(/9b|27b/);
+        expect(localCalls[0][1]).toMatch(/:lg|:xl/);
 
         // Tokens: the 512 plan cap binds CLOUD spend, not the user's own GPU.
         // Cloud clamping has its own test in prismInferBudgetScope.test.ts.
@@ -416,7 +416,7 @@ describe("combined gate scenarios", () => {
 
         // Model: 27b available
         const localCalls = (deps.callLocal as ReturnType<typeof vi.fn>).mock.calls;
-        expect(localCalls[0][1]).toMatch(/27b/);
+        expect(localCalls[0][1]).toMatch(/:xl/);
 
         // Tokens: full 4096
         expect(localCalls[0][4]).toBe(4096);

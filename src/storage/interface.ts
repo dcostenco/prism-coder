@@ -524,9 +524,8 @@ export interface StorageBackend {
     /**
      * Raw query text. Optional; when a backend can use it, it enables hybrid
      * lexical+semantic retrieval (portal fuses knowledge_search_ranked with
-     * the vector search via weighted RRF — measured 59% hit@1 vs 45% for
-     * semantic alone on blind probes, 2026-07-28). Backends without a
-     * lexical arm simply ignore it.
+     * the vector search via weighted RRF). Backends without a lexical arm
+     * simply ignore it.
      */
     queryText?: string;
     project?: string | null;
@@ -576,7 +575,7 @@ export interface StorageBackend {
   /**
    * OPTIONAL: full ordered ledger for one project, for session_export_memory.
    * Backends with a portal-mediated export (SynaluxStorage → action
-   * export_memory) implement this so paid thin-client installs export via
+   * export_memory) implement this so portal-backed installs export via
    * the portal instead of falling through to an unconfigured direct-Supabase
    * getLedgerEntries. Backends without it keep the local assembly path —
    * deliberately NOT a getLedgerEntries override, because export_memory
@@ -601,7 +600,7 @@ export interface StorageBackend {
    * OPTIONAL with a fallback in the caller: session_backfill_embeddings
    * previously queried via getLedgerEntries with PostgREST params, which
    * SynaluxStorage inherits from SupabaseStorage — a direct-Supabase read
-   * that paid-tier installs cannot make (no SUPABASE_URL → NXDOMAIN). A
+   * that portal-backed installs cannot make (no SUPABASE_URL → NXDOMAIN). A
    * dedicated method lets each backend answer in its own dialect.
    */
   getEntriesMissingEmbeddings?(params: {
@@ -735,20 +734,19 @@ export interface StorageBackend {
 
   // ─── v5.1: Deep Storage Mode ("The Purge") ────────────────────
   //
-  // CONTEXT: v5.0 introduced TurboQuant, which stores a compressed 400-byte
-  // representation (embedding_compressed) alongside the original 3KB float32
+  // CONTEXT: v5.0 introduced TurboQuant, which stores a compressed
+  // representation (embedding_compressed) alongside the original float32
   // embedding. Once entries have compressed blobs AND are old enough, the
-  // float32 column is pure redundancy — Tier-2 search uses compressed blobs
-  // and achieves 95%+ accuracy.
+  // float32 column is pure redundancy — Tier-2 search uses the compressed
+  // blobs.
   //
   // This method NULLs out the float32 embedding column for entries that:
   //   1. Already have embedding_compressed (never destroys the last copy)
   //   2. Are older than olderThanDays (safety: keeps recent data at full precision)
   //   3. Are not soft-deleted (no point purging tombstoned entries)
   //
-  // PAYOFF: Reclaims ~90% of vector memory storage. A 10K-entry project
-  // with 3KB/embedding uses ~30MB; after purge, only ~4MB of compressed
-  // blobs remain.
+  // PAYOFF: Reclaims most of the vector memory storage, since only the much
+  // smaller compressed blobs remain.
   //
   // @param params.project      - Optional: limit purge to a single project
   // @param params.olderThanDays - Minimum age in days (≥7 enforced for safety)
@@ -792,7 +790,7 @@ export interface StorageBackend {
   // ─── v6.0: Memory Links (Associative Graph) ──────────────────
   //
   // Typed, weighted edges that turn the flat session_ledger into an
-  // associative graph. See: memory_links_rfc.md (approved 2026-03-30)
+  // associative graph.
   //
   // SECURITY: All read methods JOIN against session_ledger to enforce:
   //   1. Tenant isolation (user_id match)

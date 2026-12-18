@@ -6,8 +6,8 @@
  * prism-config.db `repo_path:*` settings instead of the synalux portal
  * `prism_projects` table.
  *
- * Includes the regression case for the 2026-04-30 prism-aac Azure-leak
- * memory-loss bug: declared project="prism-mcp", files under prism-aac.
+ * Includes the regression case for a wrong-project memory-loss bug:
+ * declared project="prism-mcp", files under another project.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -102,9 +102,9 @@ describe("resolveProject", () => {
       "/Users/example/prism-aac/services/aiProvider.ts",
     ]);
 
-    // 2026-08-13: this used to hard-reject — and live registries turned out to
-    // contain auto-created junk, so the reject was dropping legitimate saves.
-    // The wrong-project signal survives as an advisory warning.
+    // The resolver does not hard-reject: a registry can contain auto-created
+    // junk, so a reject would drop legitimate saves. The wrong-project signal
+    // survives as an advisory warning.
     expect(result.ok).toBe(true);
     expect(result.project).toBe("prism-mcp");
     expect(result.warning).toContain('"prism-aac"');

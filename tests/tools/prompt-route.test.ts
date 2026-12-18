@@ -66,10 +66,9 @@ describe("the cheap path — this is called often, so silence must be nearly fre
 });
 
 describe("machine-written turns are not routed as if a person typed them", () => {
-  // Measured 2026-09-23 over 30 days of Claude Code sessions: most hook skill
-  // loads came from turns the host delivers but no person wrote — task
-  // notifications, agent hand-backs. A reviewer's report that mentions UI/UX
-  // is not a request for the UI/UX skills.
+  // Most hook skill loads would otherwise come from turns the host delivers
+  // but no person wrote — task notifications, agent hand-backs. A reviewer's
+  // report that mentions UI/UX is not a request for the UI/UX skills.
   const recording = () => {
     const asked: string[] = [];
     const d = deps({
@@ -268,10 +267,9 @@ describe("injection", () => {
 });
 
 describe("host inline budget — hosts hard-cap hook context (Claude Code 10k chars, Codex ~2.5k tokens)", () => {
-  // Three live instances on 2026-08-13: 13.2KB/18KB/18.9KB injections were
-  // offloaded by Claude Code to a file the model never read past a 2KB
-  // preview. The full payload must therefore be OUR offload, with an
-  // imperative pointer that survives any preview window.
+  // Claude Code offloads oversized hook injections to a file the model never
+  // reads past a short preview. The full payload must therefore be OUR
+  // offload, with an imperative pointer that survives any preview window.
   const SIX_K = "R".repeat(6_000);
   const threeBigSkills = () => deps({
     resolvePromptSkillNames: async () => ["alpha", "beta", "gamma"],
@@ -330,9 +328,9 @@ describe("host inline budget — hosts hard-cap hook context (Claude Code 10k ch
   });
 
   it("a 400-skill match cannot blow the budget through the overflow header, and the pointer stays in the first 2KB", async () => {
-    // Adversarial review measured the unbounded overflow list at 12,950 header
-    // chars for 400 matched skills — over the host cap before any body, with
-    // the pointer pushed past every preview window. The cap must hold by
+    // An unbounded overflow list would put a huge header in front of every
+    // body for a large match — over the host cap before any body, with the
+    // pointer pushed past every preview window. The cap must hold by
     // construction, not because the catalog happens to be small.
     const many = Array.from({ length: 400 }, (_, i) => `team-scoped-skill-with-a-long-name-${String(i).padStart(3, "0")}`);
     const r = await routePrompt("ui/ux", [], deps({
@@ -347,15 +345,15 @@ describe("host inline budget — hosts hard-cap hook context (Claude Code 10k ch
   });
 
   it("writer failure with long skill names cannot overrun the budget — the footer reserve is computed, not guessed", async () => {
-    // Measured pre-fix: fixed reserve of 300 emitted 9,899 > 9,800 with two
-    // ~148-char skipped names.
+    // A fixed footer reserve would overrun the budget with two long skipped
+    // names.
     const longNames = ["a".repeat(148), "b".repeat(148), "c".repeat(148)];
     const r = await routePrompt("ui/ux", [], deps({
       resolvePromptSkillNames: async () => longNames,
       entitledNames: async () => new Set(longNames),
-      // Sized so the first body lands just under the old fixed reserve's fill
+      // Sized so the first body lands just under a fixed reserve's fill
       // line (budget−300) while the real footer for the two skipped 148-char
-      // names is ~417 chars — the geometry the review measured overrunning.
+      // names is ~417 chars — the geometry that overruns a fixed reserve.
       getBody: async () => `# body\n${"x".repeat(8_700)}`,
     }));
     const shaped = reshapeForInlineBudget(r, HOOK_INLINE_SAFE_CHARS, () => undefined);
@@ -367,7 +365,7 @@ describe("host inline budget — hosts hard-cap hook context (Claude Code 10k ch
   });
 
   it("giant delivered names cannot destroy the pointer — it leads the text, so even the clamp preserves it", async () => {
-    // Round-2 review: with the pointer AFTER the header, 4,000-char names put
+    // with the pointer AFTER the header, 4,000-char names put
     // the header at 12,127 chars and the clamp sliced the pointer off
     // entirely — an offload file on disk that nothing tells the model to
     // read. Skill names have no enforced bound anywhere (portal manifest).
@@ -384,9 +382,9 @@ describe("host inline budget — hosts hard-cap hook context (Claude Code 10k ch
   });
 
   it("moderately long names cannot push the pointer past the 2KB preview window", async () => {
-    // The more reachable round-2 regime: 200-char names (within NAME_MAX),
-    // header 2,372 chars, clamp never fires — yet the trailing pointer sat at
-    // offset ~2,374, past every preview window.
+    // The more reachable regime: 200-char names (within NAME_MAX), a long
+    // header, the clamp never fires — yet a trailing pointer would sit past
+    // every preview window.
     const mediums = Array.from({ length: 11 }, (_, i) => `${"m".repeat(196)}${String(i).padStart(3, "0")}`);
     const r = await routePrompt("ui/ux", [], deps({
       resolvePromptSkillNames: async () => mediums,
@@ -398,7 +396,7 @@ describe("host inline budget — hosts hard-cap hook context (Claude Code 10k ch
   });
 
   it("the exact-fixpoint reserve does not skip a body that fits — no over-reservation regression", async () => {
-    // Round-2 finding 3: reserving for ALL delivered names (instead of the
+    // reserving for ALL delivered names (instead of the
     // actually-skipped set) skipped a body that previously inlined. Geometry:
     // three long-named skills, third body huge (skipped either way). The
     // fixpoint reserves only for the ONE skipped name (~263 chars), so the

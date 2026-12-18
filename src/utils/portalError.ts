@@ -21,11 +21,11 @@ export class PortalHttpError extends Error {
 
 /**
  * True when the portal refused because of the account's plan: the
- * `auth.plan === 'free'` gate on the prism search routes answers 403 with
- * `{ error: "... requires Standard plan or higher.", upgrade_url: "/pricing" }`.
+ * plan gate on the prism search routes answers 403 with
+ * `{ error: "... requires a plan that includes this feature.", upgrade_url: "/pricing" }`.
  * Either signal — the word "plan" in the body, or a structured
  * `upgrade_url` — is accepted, so a reworded message does not silently take
- * a free user's own key away again. A 403 with neither is not a plan
+ * a user's own key away again. A 403 with neither is not a plan
  * refusal, whatever else it may be.
  */
 export function isPortalPlanRefusal(err: unknown): err is PortalHttpError {

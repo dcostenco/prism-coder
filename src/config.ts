@@ -1,3 +1,4 @@
+import { ollamaCatalogueTag } from "./utils/ollamaCatalogue.js";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,10 +105,10 @@ if (process.env.PRISM_DEBUG_LOGGING === "true") {
 export const VOYAGE_API_KEY = process.env.VOYAGE_API_KEY; // embedding_provider=voyage
 // ─── v2.0 / v12.1 / v13: Storage Backend Selection ──────────
 // Three backends are implemented:
-//   "local"    — SQLite, fully offline. Free-tier default.
-//   "supabase" — direct Supabase REST. Legacy direct-write path. Deprecated for paid tiers.
-//   "synalux"  — thin HTTP client of synalux portal. Paid-tier default. Mediates project
-//                validation, tier gating, and audit. See SynaluxStorage.
+//   "local"    — SQLite, fully offline. Default without an account.
+//   "supabase" — direct Supabase REST. Legacy direct-write path. Deprecated.
+//   "synalux"  — thin HTTP client of synalux portal. Default for a signed-in account. Mediates project
+//                validation, plan gating, and audit. See SynaluxStorage.
 //
 // Auto-resolution (PRISM_STORAGE=auto, the default) picks in this order:
 //   1. PRISM_FORCE_LOCAL=true → "local" (override everything)
@@ -121,7 +122,7 @@ export const PRISM_STORAGE: "local" | "supabase" | "synalux" | "auto" =
 
 /**
  * Hard override — when true, forces local SQLite regardless of any cloud
- * credentials. Used by free-tier installs and HIPAA deployments that must
+ * credentials. Used by installs without an account and HIPAA deployments that must
  * never touch the network for memory operations.
  */
 export const PRISM_FORCE_LOCAL = process.env.PRISM_FORCE_LOCAL === "true";
@@ -158,8 +159,8 @@ export const SUPABASE_CONFIGURED =
 
 // ─── Synalux Cloud Backend (thin-client mode) ───────────────
 // When PRISM_SYNALUX_BASE_URL + PRISM_SYNALUX_API_KEY are set, the MCP
-// becomes a thin HTTP client of the synalux portal. This is the paid-tier
-// default. Synalux portal owns project validation, tier gating, audit logs,
+// becomes a thin HTTP client of the synalux portal. This is the default
+// for a signed-in account. Synalux portal owns project validation, tier gating, audit logs,
 // and hivemind agent coordination.
 // PRISM_SYNALUX_BASE_URL is canonical. SYNALUX_BASE_URL remains a legacy
 // compatibility alias so every portal client resolves the same origin.
@@ -410,18 +411,21 @@ export const PRISM_ACTR_ACCESS_LOG_RETENTION_DAYS = parseInt(
 /** Master switch for the task router tool. */
 export const PRISM_TASK_ROUTER_ENABLED_ENV = process.env.PRISM_TASK_ROUTER_ENABLED !== "false";
 
-/** Confidence threshold below which routing defaults to the host model. (Default: 0.6) */
-export const PRISM_TASK_ROUTER_CONFIDENCE_THRESHOLD = parseFloat(
-  process.env.PRISM_TASK_ROUTER_CONFIDENCE_THRESHOLD || "0.6"
+/** Confidence threshold below which routing defaults to the host model: the operator's environment value, else the served default
+ *  (routing-feature task_router.defaults.confidence_threshold), read when a route is decided. */
+const TASK_ROUTER_CONFIDENCE_OVERRIDE = process.env.PRISM_TASK_ROUTER_CONFIDENCE_THRESHOLD;
+export const PRISM_TASK_ROUTER_CONFIDENCE_THRESHOLD = (): number => parseFloat(
+  TASK_ROUTER_CONFIDENCE_OVERRIDE || served<string>("routing-feature", "task_router.defaults.confidence_threshold")
 );
 
 /**
- * Operator ceiling for bounded local work (1-10). The router independently
- * rejects architecture, security, tool-heavy, and other host-only work.
- * Default 10 lets prism_infer select every entitled/RAM-safe local tier.
+ * Operator ceiling for bounded local work (1-10): the environment value, else the served default (routing-safety
+ * task_router.defaults.max_local_complexity). The router independently rejects architecture, security, tool-heavy,
+ * and other host-only work.
  */
-export const PRISM_TASK_ROUTER_MAX_CLAW_COMPLEXITY = parseInt(
-  process.env.PRISM_TASK_ROUTER_MAX_CLAW_COMPLEXITY || "10", 10
+const TASK_ROUTER_MAX_LOCAL_OVERRIDE = process.env.PRISM_TASK_ROUTER_MAX_CLAW_COMPLEXITY;
+export const PRISM_TASK_ROUTER_MAX_CLAW_COMPLEXITY = (): number => parseInt(
+  TASK_ROUTER_MAX_LOCAL_OVERRIDE || served<string>("routing-safety", "task_router.defaults.max_local_complexity"), 10
 );
 
 // ─── v7.2: Verification Harness ──────────────────────────────
@@ -480,7 +484,7 @@ export const PRISM_TURBOQUANT_TIEBREAKER_EPSILON =
 // Enables background tasks (compaction, task-router fallback, pipeline ops)
 // to use a local Ollama model instead of the cloud LLM provider.
 //
-// Default model is prism-coder:9b — fine-tuned on Prism tool schemas.
+// Default model is the 9b tier — fine-tuned on Prism tool schemas.
 // Disabled by default so existing deployments are unaffected.
 //
 // Set PRISM_LOCAL_LLM_ENABLED=true to activate.
@@ -493,9 +497,10 @@ export const PRISM_TURBOQUANT_TIEBREAKER_EPSILON =
 export const PRISM_LOCAL_LLM_ENABLED =
   process.env.PRISM_LOCAL_LLM_ENABLED === "true"; // Opt-in, default false
 
-/** Ollama model tag to use for local LLM calls. */
-export const PRISM_LOCAL_LLM_MODEL =
-  (process.env.PRISM_LOCAL_LLM_MODEL || "prism-coder:9b").trim();
+const LOCAL_LLM_MODEL_OVERRIDE = (process.env.PRISM_LOCAL_LLM_MODEL || "").trim();
+/** Ollama model tag for local LLM calls: the environment override, else the served catalogue's default tag ("" when none is served).
+ *  Read at use time: the catalogue is served and loads after this module is imported. */
+export const PRISM_LOCAL_LLM_MODEL = (): string => LOCAL_LLM_MODEL_OVERRIDE || (ollamaCatalogueTag("default") ?? "").trim();
 
 /** Numeric loopback avoids queuing local health probes behind getaddrinfo work.
  * Explicit overrides still support custom hostnames and IPv6-only listeners. */
@@ -537,7 +542,7 @@ function redactUrl(rawUrl: string): string {
 
 if (PRISM_LOCAL_LLM_ENABLED) {
   console.error(
-    `[Prism] Local LLM enabled: model=${PRISM_LOCAL_LLM_MODEL}, ` +
+    `[Prism] Local LLM enabled: model=${PRISM_LOCAL_LLM_MODEL() || "(from the served catalogue)"}, ` +
     `url=${redactUrl(PRISM_LOCAL_LLM_URL)}, timeout=${PRISM_LOCAL_LLM_TIMEOUT_MS}ms` +
     (PRISM_STRICT_LOCAL_MODE ? ", STRICT LOCAL MODE (no cloud fallback)" : "")
   );
@@ -548,6 +553,7 @@ if (PRISM_LOCAL_LLM_ENABLED) {
 // Higher dimensions = higher fact capacity but slower unbinding.
 
 import { totalmem } from "node:os";
+import { served } from "./utils/thinPolicy.js";
 
 export const PRISM_HRR_DIMENSION = (() => {
   // 1. Manual override via env var

@@ -1,5 +1,5 @@
 /**
- * Savings sync — the paid layer that makes `prism savings` answer for a TEAM,
+ * Savings sync — the plan-gated layer that makes `prism savings` answer for a TEAM,
  * not just this machine.
  *
  * What leaves the machine, exactly: per-UTC-day COUNTERS — call counts and
@@ -13,7 +13,7 @@
  * Consent model, in order:
  *   1. OPT-IN — savings_sync_enabled must be set (config or env). Default off:
  *      local-first means nothing leaves silently, not even counters.
- *   2. PAID — client-side entitlement gate (plan !== free) to avoid pointless
+ *   2. PLAN — client-side entitlement gate to avoid pointless
  *      uploads; the portal enforces the real gate server-side.
  *   3. FAIL-SOFT — sync failures never break the session; they debugLog and
  *      return. The local ledger remains the source of truth; upload is
@@ -24,7 +24,7 @@
  */
 
 import { debugLog } from "../utils/logger.js";
-import { getEntitlements } from "../utils/entitlements.js";
+import { getEntitlements, permitted } from "../utils/entitlements.js";
 import { getSynaluxJwt } from "../utils/synaluxJwt.js";
 import { getSetting } from "../storage/configStorage.js";
 import { queryDailyLocalSavings, type DailySavingsRow } from "../storage/inferMetricsLedger.js";
@@ -43,7 +43,7 @@ export interface SavingsPushResult {
     reason:
         | "ok"
         | "disabled"
-        | "free_plan"
+        | "not_entitled"
         | "no_jwt"
         | "no_base_url"
         | "ledger_unavailable"
@@ -78,7 +78,7 @@ export async function pushSavings(fetchImpl: typeof fetch = fetch): Promise<Savi
         if (!(await syncEnabled())) return { pushed: false, reason: "disabled" };
 
         const ent = await getEntitlements();
-        if (ent.plan === "free") return { pushed: false, reason: "free_plan" };
+        if (!permitted(ent, "savings_sync")) return { pushed: false, reason: "not_entitled" };
 
         const url = baseUrl();
         if (!url) return { pushed: false, reason: "no_base_url" };
@@ -156,7 +156,7 @@ export type TeamSavingsResult =
 /**
  * Fetch the team roll-up. The portal owns membership and plan checks; this
  * client treats 401/403 as "not entitled" and everything else as unavailable.
- * Read-only: safe to call from free plans (the portal will refuse).
+ * Read-only: safe to call for any account (the portal will refuse if the plan lacks it).
  */
 export async function fetchTeamSavings(
     workspaceId: string | undefined,

@@ -52,11 +52,10 @@ function getClient() {
     // Multi-session machines share this one SQLite file across every host
     // window's server process. libsql's default busy timeout is ZERO, so a
     // writer meeting another writer fails instantly with SQLITE_BUSY instead
-    // of waiting its turn. Measured 2026-08-11: applying a new skill-manifest
-    // snapshot lost that race 10 consecutive times against ~7 live sessions'
-    // routine setting writes, leaving the sync permanently "partial" on a busy
-    // machine. Five seconds is far beyond any real transaction here and turns
-    // contention back into queueing. Fire-and-forget: a failure to set the
+    // of waiting its turn; on a busy machine that would leave a skill-manifest
+    // sync permanently "partial". Five seconds is far beyond any real
+    // transaction here and turns contention back into queueing.
+    // Fire-and-forget: a failure to set the
     // pragma must never block storage init, and the first real query would
     // surface a genuinely broken database anyway.
     void configClient.execute("PRAGMA busy_timeout = 5000").catch(() => {});

@@ -2,18 +2,15 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { privateIdentifierTerms } from "../scripts/private-identifier-terms.mjs";
 
 /**
  * scripts/local-ci.sh exists so a change can be checked without a remote
- * round-trip. It is only worth running if it runs what CI runs.
+ * round-trip. It is only worth running if it runs what CI runs: it must not
+ * skip a step of the first CI job (including the guard that keeps training
+ * data out of this public repository), and its copy of the private-identifier
+ * list must match the workflow's. A local pass must mean what it looks like.
  *
- * On 2026-09-17 it did not. It skipped both steps of the first CI job,
- * including the guard that exists because training data reached this public
- * repository twice, and its copy of the private-identifier list had four
- * entries where the workflow had five. A local pass meant less than it looked.
- *
- * These tests fail when the two drift again.
+ * These tests fail when the two drift.
  */
 const root = resolve(__dirname, "..");
 const workflow = readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8");
@@ -30,11 +27,9 @@ const COVERAGE: Record<string, string | null> = {
     "Setup Python for Prism Browser contract": null, // ditto for python
     "Install Prism Browser Python runtime": null,    // installs into the runner
     "Install Prism Browser's Chromium": null,        // downloads into the runner; locally `python3 -m playwright install chromium` once
-    "Check for private content": "Check for private content",
     "Check lock file drift": "Check lock file drift",
     "Install Dependencies": "npm ci parity (linux)", // via Docker, see the script
     "Audit Dependencies": "Audit Dependencies",
-    "Private repo leak guard": "Private repo leak guard",
     "Build TypeScript": "Build TypeScript",
     "Standalone Prism agent configuration tests": "Standalone Prism agent configuration tests",
     "Raw-inference chokepoint guard": "Raw-inference chokepoint",
@@ -144,58 +139,4 @@ describe("local-ci.sh runs what CI runs", () => {
     });
 });
 
-describe("the private-identifier list has one source", () => {
-    it("lists terms, and enough of them", () => {
-        const terms = privateIdentifierTerms();
-        expect(terms.length).toBeGreaterThanOrEqual(5);
-        expect(terms.every((t) => t.length > 4)).toBe(true);
-    });
 
-    /**
-     * RUN IT, the way CI does. Importing the module proves the array is there;
-     * it says nothing about whether the script PRINTS when executed. Those came
-     * apart: `import.meta.url === `file://${process.argv[1]}`` is true on macOS
-     * and false on Windows, where argv[1] is a backslash path. The script
-     * printed nothing, both Windows legs loaded an empty list, and only the
-     * callers' empty-list check stopped the guard from passing every file.
-     * Mutation-checked, and the result is only half of what it looks like.
-     * Making the script print nothing turns this red HERE. Putting the
-     * Windows-fragile form back leaves it GREEN here, because on macOS that
-     * form is correct. So this test would not have caught the defect on my
-     * machine; it catches it on the Windows legs, which is where the defect
-     * lives. Do not read a local pass as coverage of the platform it is for.
-     */
-    it("prints its terms when executed, not only when imported", () => {
-        const r = spawnSync(process.execPath,
-            [resolve(root, "scripts/private-identifier-terms.mjs")],
-            { encoding: "utf8", timeout: 30_000 });
-        expect(r.status, r.stderr).toBe(0);
-        const printed = (r.stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-        expect(printed, "executed output must not be empty").not.toEqual([]);
-        expect(printed).toEqual(privateIdentifierTerms());
-    });
-
-    it("both the workflow and local-ci.sh read it rather than copying it", () => {
-        for (const [what, text] of [["ci.yml", workflow], ["local-ci.sh", localCi]] as const) {
-            expect(text, `${what} should invoke the shared list`)
-                .toContain("private-identifier-terms.mjs");
-        }
-    });
-
-    it("neither file hardcodes a term the other could miss", () => {
-        // The halves are joined at runtime, so a file holding a whole term is a
-        // file holding a copy of the list. This is how they drifted before.
-        for (const [what, text] of [["ci.yml", workflow], ["local-ci.sh", localCi]] as const) {
-            const copied = privateIdentifierTerms().filter((t) => text.includes(t));
-            expect(copied, `${what} still hardcodes a term`).toEqual([]);
-        }
-    });
-
-    it("the source file does not contain the terms it prints", () => {
-        // Otherwise the guard matches its own list and the fix is an exclusion,
-        // which is a hole in a leak guard.
-        const src = readFileSync(resolve(root, "scripts/private-identifier-terms.mjs"), "utf8");
-        const selfMatching = privateIdentifierTerms().filter((t) => src.includes(t));
-        expect(selfMatching, "the list would match itself").toEqual([]);
-    });
-});

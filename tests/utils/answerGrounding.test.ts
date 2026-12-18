@@ -6,7 +6,7 @@
  * tests prove what the client does with any policy, not what the real one
  * says. Routing around the check is tests/tools/answerCheck.test.ts.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "fs";
 import { createHash } from "crypto";
 import { groundAnswer, probeLoadedContext } from "../../src/tools/prismInferHandler.js";
@@ -16,6 +16,7 @@ import {
     ANSWER_GROUNDING_FOLLOW_UP_TOKENS, ARITHMETIC_CORRECTION_MAX_BYTES, type AnswerCheckPolicy,
 } from "../../src/utils/answerGrounding.js";
 import { parseAnswerCheckPolicy } from "../../src/utils/inferencePolicy.js";
+import { loadRoutingFeature, answerCheckReasoning } from "../fixtures/thinPolicySynthetic.js";
 
 const BYTES = JSON.stringify(JSON.parse(readFileSync(new URL("../fixtures/answer-check-policy.synthetic.json", import.meta.url), "utf8")));
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -44,6 +45,9 @@ it("the synthetic policy parses", () => {
     expect(POLICY).not.toBeNull();
 });
 
+// These tests cover the reasoning answer check; the synthetic default does not reason, so each loads the variant that does.
+beforeEach(async () => { expect(await loadRoutingFeature(answerCheckReasoning(true))).toBe(true); });
+
 describe("the verdict parser is strict", () => {
     it("accepts the two words alone, in any case, with trailing punctuation, emphasis or split letters", () => {
         for (const s of ["PASS", "pass", " Pass.\n", "**PASS**", "`PASS`", "P ASS"]) expect(parseGroundingVerdict(s), s).toBe("GROUNDED");
@@ -67,19 +71,30 @@ describe("the request", () => {
             candidate_answer: "It is {answer} $&5.",
         });
     });
+    it("without reasoning in the served settings it is one call with think off", async () => {
+        expect(await loadRoutingFeature(answerCheckReasoning(false))).toBe(true);
+        const seen: Array<{ init: RequestInit & { body: string } }> = [];
+        const fetchImpl = (async (_url: unknown, init: RequestInit & { body: string }) => {
+            seen.push({ init });
+            return new Response(JSON.stringify({ message: { content: "FAIL" }, done: true, done_reason: "stop", prompt_eval_count: 400 }), { status: 200 });
+        }) as unknown as typeof fetch;
+        await groundAnswer({ ...base, model: "fixture-coder:lg", prompt: SYRUP_PROMPT, answer: WRONG, fetchImpl });
+        expect(seen).toHaveLength(1);
+        expect(JSON.parse(seen[0].init.body)).toMatchObject({ think: false });
+    });
     it("is one chat call to the answering model: the policy's rules as system, the data as user, reasoning with its own budget, no redirects", async () => {
         const seen: Array<{ url: string; init: RequestInit & { body: string } }> = [];
         const fetchImpl = (async (url: unknown, init: RequestInit & { body: string }) => {
             seen.push({ url: String(url), init });
             return new Response(JSON.stringify({ message: { content: "FAIL" }, done: true, done_reason: "stop", prompt_eval_count: 400 }), { status: 200 });
         }) as unknown as typeof fetch;
-        const out = await groundAnswer({ ...base, model: "prism-coder:9b", prompt: SYRUP_PROMPT, answer: WRONG, fetchImpl, images: ["aW1n"] });
+        const out = await groundAnswer({ ...base, model: "fixture-coder:lg", prompt: SYRUP_PROMPT, answer: WRONG, fetchImpl, images: ["aW1n"] });
         expect(out.verdict).toBe("UNGROUNDED");
         expect(seen).toHaveLength(1);
         expect(seen[0].url).toBe("http://o/api/chat");
         expect(seen[0].init.redirect).toBe("error");
         const body = JSON.parse(seen[0].init.body);
-        expect(body).toMatchObject({ model: "prism-coder:9b", stream: false, think: true, options: { num_predict: ANSWER_GROUNDING_THINK_TOKENS, temperature: 0 } });
+        expect(body).toMatchObject({ model: "fixture-coder:lg", stream: false, think: true, options: { num_predict: ANSWER_GROUNDING_THINK_TOKENS(), temperature: 0 } });
         expect(body.messages).toHaveLength(2);
         expect(body.messages[0]).toEqual({ role: "system", content: POLICY.systemPrompt });
         expect(body.messages[1]).toMatchObject({ role: "user", images: ["aW1n"] });
@@ -89,7 +104,7 @@ describe("the request", () => {
         // without reasoning, the one-word budget
         seen.length = 0;
         await groundAnswer({ ...base, fetchImpl, think: false });
-        expect(JSON.parse(seen[0].init.body)).toMatchObject({ think: false, options: { num_predict: ANSWER_GROUNDING_OUTPUT_TOKENS } });
+        expect(JSON.parse(seen[0].init.body)).toMatchObject({ think: false, options: { num_predict: ANSWER_GROUNDING_OUTPUT_TOKENS() } });
     });
     it("the rules are the policy's: another policy's texts are what the model reads", async () => {
         const other = variant(a => { a.answer_check.system_prompt = "OTHER RULES."; a.answer_check.reminder = "OTHER REMINDER."; });
@@ -111,7 +126,7 @@ describe("the request", () => {
             }) as unknown as typeof fetch;
             const out = await groundAnswer({ ...base, fetchImpl });
             expect(out.verdict, second).toBe(want);
-            expect(bodies.map(b => [b.think, (b.options as { num_predict: number }).num_predict]), second).toEqual([[true, ANSWER_GROUNDING_THINK_TOKENS], [false, ANSWER_GROUNDING_OUTPUT_TOKENS]]);
+            expect(bodies.map(b => [b.think, (b.options as { num_predict: number }).num_predict]), second).toEqual([[true, ANSWER_GROUNDING_THINK_TOKENS()], [false, ANSWER_GROUNDING_OUTPUT_TOKENS()]]);
             expect((bodies[1].messages as unknown[]).at(-1), second).toEqual({ role: "user", content: POLICY.reminder });
         }
         // a reply that is not a verdict ("yes" to a yes/no conversation) gets the
@@ -152,7 +167,7 @@ describe("the request", () => {
         expect((await groundAnswer({ ...base, numCtx: 4_096, fetchImpl: reply({ message: { content: "PASS" }, done: true, done_reason: "stop", prompt_eval_count: 700 }) })).verdict).toBe("GROUNDED");
         expect(await groundAnswer({ ...base, fetchImpl: hang, timeoutMs: 50 })).toMatchObject({ verdict: "ERROR", reply: "timeout" });
     });
-    it("the first call's time limit is at most 10 s (the slowest benchmark check took 10.2 s)", () => {
+    it("the first call's time limit is at most 10 s", () => {
         expect(ANSWER_GROUNDING_TIMEOUT_MS).toBeLessThanOrEqual(10_000);
     });
     it("the size bound is the request's bytes, the policy's rules included, never fewer than its text tokens", () => {
@@ -166,38 +181,38 @@ describe("the request", () => {
 describe("arithmetic the checker wrote in its reasoning is recomputed", () => {
     const flagged = (t: string, p: AnswerCheckPolicy = POLICY) => arithmeticSlips(p, t).map(s => [s.expression, s.stated, s.correct]);
     it("finds a wrong sum, difference, product, quotient or percentage, with the right figure", () => {
-        expect(flagged("so 6.5 + 7 = 12.5 hours")).toEqual([["6.5 + 7", "12.5", "13.5"]]);
-        expect(flagged("240 − 65 − 40 = 155")).toEqual([["240 − 65 − 40", "155", "135"]]);
-        expect(flagged("3 × 8 = 25")).toEqual([["3 × 8", "25", "24"]]);
-        expect(flagged("90 / 4 = 24")).toEqual([["90 / 4", "24", "22.5"]]);   // 23 would be 22.5 rounded: not a slip
-        expect(flagged("9/12 = 72%")).toEqual([["9 / 12", "72%", "75%"]]);
-        expect(flagged("8 × 12 = 96, 96 − 12 = 74")).toEqual([["96 − 12", "74", "84"]]);
-        expect(flagged("−5 + 10 = 15")).toEqual([["−5 + 10", "15", "5"]]);
-        expect(flagged("Still owed = $1,240 - $385 = $955")).toEqual([["$1,240 - $385", "$955", "855"]]);
+        expect(flagged("so 5.5 + 9 = 13.5 hours")).toEqual([["5.5 + 9", "13.5", "14.5"]]);
+        expect(flagged("310 − 75 − 50 = 195")).toEqual([["310 − 75 − 50", "195", "185"]]);
+        expect(flagged("6 × 7 = 43")).toEqual([["6 × 7", "43", "42"]]);
+        expect(flagged("70 / 4 = 19")).toEqual([["70 / 4", "19", "17.5"]]);   // 18 would be 17.5 rounded: not a slip
+        expect(flagged("3/8 = 36%")).toEqual([["3 / 8", "36%", "37.5%"]]);
+        expect(flagged("7 × 11 = 77, 77 − 15 = 52")).toEqual([["77 − 15", "52", "62"]]);
+        expect(flagged("−4 + 11 = 15")).toEqual([["−4 + 11", "15", "7"]]);
+        expect(flagged("Still owed = €870 - €315 = €455")).toEqual([["€870 - €315", "€455", "555"]]);
     });
     it("a fragment's alternation stays inside it: the policy's second way of writing a minus still reads as one chain", () => {
-        // the synthetic minus_or_plus is "\s*[+−]\s*|\s+-\s+": spliced unwrapped, its "|" would split the whole expression
-        expect(flagged("240 - 65 - 40 = 155")).toEqual([["240 - 65 - 40", "155", "135"]]);
-        expect(flagged("240 - 65 - 40 = 135")).toEqual([]);
+        // the synthetic minus_or_plus has two alternatives: spliced unwrapped, its "|" would split the whole expression
+        expect(flagged("310 - 75 - 50 = 195")).toEqual([["310 - 75 - 50", "195", "185"]]);
+        expect(flagged("310 - 75 - 50 = 185")).toEqual([]);
     });
     it("right arithmetic is right: stated precision, thousands separators, currency", () => {
-        for (const t of ["6.5 + 7 = 13.5", "2/3 = 0.67", "11/20 = 55%", "1,200 + 300 = 1,500", "$120 - $45 - $18 = $57", "$1,240 - $385 = $855"])
+        for (const t of ["5.5 + 9 = 14.5", "1/6 = 0.17", "13/20 = 65%", "2,300 + 400 = 2,700", "€130 - €55 - €19 = €56", "€1,460 - €295 = €1,165"])
             expect(flagged(t), t).toEqual([]);
     });
     it("abstains where the text is not one plain calculation: part of a longer expression, a chain that goes on, division by zero, a percentage of a sum", () => {
-        for (const t of ["3 + 4 × 2 = 11", "10 - 2 × 3 = 4", "3 × 4 + 1 = 13", "12 / 4 / 3 = 1", "6.5 + 7 = 13.5 + 2 = 15.5", "7 / 0 = 0", "6 + 5 = 55% of the 20 trials"])
+        for (const t of ["5 + 2 × 3 = 11", "9 - 3 × 2 = 3", "2 × 5 + 3 = 13", "18 / 3 / 2 = 3", "3.5 + 6 = 9.5 + 2 = 11.5", "9 / 0 = 0", "8 + 5 = 65% of the 20 trials"])
             expect(flagged(t), t).toEqual([]);
     });
     it("quoted arithmetic is the policy's to recognize, and equations the conversation or answer contains are not the checker's slip", () => {
-        expect(flagged('The candidate says "6.5 + 7 = 12.5", which is wrong.')).toEqual([]);
+        expect(flagged('The draft claims "5.5 + 7 = 11.5", which is wrong.')).toEqual([]);
         // curly quotes are not in the synthetic policy's pattern: a policy that adds them decides
-        const curly = "The candidate’s “3 × 8 = 25” is wrong.";
+        const curly = "The candidate’s “6 × 7 = 43” is wrong.";
         expect(flagged(curly)).toHaveLength(1);
         expect(flagged(curly, variant(a => { a.answer_check.arithmetic.quoted = "\"[^\"\\n]*\"|“[^”\\n]*”"; }))).toEqual([]);
-        const sources = ["I think 6.5+7 = 12.5, can you check?", "It is 13.5 hours."];
-        expect(arithmeticSlips(POLICY, "The user wrote 6.5 + 7 = 12.5, but the answer says 13.5.", sources)).toEqual([]);
+        const sources = ["I believe 5.5+7 = 11.5, could you verify?", "It is 12.5 hours."];
+        expect(arithmeticSlips(POLICY, "The user typed 5.5 + 7 = 11.5, while the answer says 12.5.", sources)).toEqual([]);
         // the checker's own slip, not in any source, is still one
-        expect(arithmeticSlips(POLICY, "Total: 6.5 + 7 = 11.5 hours", sources)).toHaveLength(1);
+        expect(arithmeticSlips(POLICY, "Total: 5.5 + 7 = 10.5 hours", sources)).toHaveLength(1);
     });
     it("a result off by one of the policy's powers of ten is a conversion, not a slip; past 15 significant digits is not judged", () => {
         for (const t of ["19 / 37 = 51", "0.25 × 4 = 100", "6.5 + 7 = 1.35"]) expect(flagged(t), t).toEqual([]);
@@ -205,7 +220,7 @@ describe("arithmetic the checker wrote in its reasoning is recomputed", () => {
         expect(flagged("1000 / 2 = 0.5")).toEqual([["1000 / 2", "0.5", "500"]]);
         expect(flagged("1000 / 2 = 0.5", variant(a => { a.answer_check.arithmetic.scale_powers.push(-3); }))).toEqual([]);
         expect(flagged("1 / 3000000 = 0.1")).toEqual([["1 / 3000000", "0.1", "3.33333333333e-7"]]);
-        expect(flagged("1234567890123456 + 1 = 2")).toEqual([]);
+        expect(flagged("9876543210987654 + 1 = 3")).toEqual([]);
     });
     it("a result marked '...' may be cut rather than rounded, but only cut from the true value, and a result the text goes on from is not judged", () => {
         for (const t of ["19 / 37 = 0.513...", "19 / 37 = 0.513…", "19/37 = 51.3...%", "19 / 37 = 0.514"]) expect(flagged(t), t).toEqual([]);
@@ -213,27 +228,27 @@ describe("arithmetic the checker wrote in its reasoning is recomputed", () => {
         expect(flagged("19 / 37 = 0.512...")).toEqual([["19 / 37", "0.512", "0.513513513514"]]);
         expect(flagged("19 / 37 = 0.52...")).toEqual([["19 / 37", "0.52", "0.513513513514"]]);   // above the value: not a cut
         expect(flagged("6.5 + 7 = 12.5...")).toEqual([["6.5 + 7", "12.5", "13.5"]]);
-        for (const t of ["19/37 = 0.513... = 51.3%", "19 / 37 = 0.513… = 51%"]) expect(flagged(t), t).toEqual([]);
+        for (const t of ["23/41 = 0.560... = 56.1%", "19 / 37 = 0.513… = 51%"]) expect(flagged(t), t).toEqual([]);
     });
     it("the same slip written twice is corrected once", () => {
-        expect(flagged("Total: 6.5 + 7 = 12.5\nWait, let me recalculate: 6.5 + 7 = 12.5")).toEqual([["6.5 + 7", "12.5", "13.5"]]);
-        expect(flagged("6.5 + 7 = 12.5 and 6.5 + 7 = 11.5")).toHaveLength(2);
+        expect(flagged("Total: 4.5 + 8 = 11.5\nWait, let me recalculate: 4.5 + 8 = 11.5")).toEqual([["4.5 + 8", "11.5", "12.5"]]);
+        expect(flagged("4.5 + 8 = 11.5 and 4.5 + 8 = 10.5")).toHaveLength(2);
     });
     it("the correction is the policy's template: each slip on its line, the values literal (\"$&\", \"$'\", \"$`\" and \"$$\" are not replacement patterns)", () => {
-        expect(arithmeticCorrection(POLICY, [{ expression: "6.5 + 7", stated: "12.5", correct: "13.5" }, { expression: "$1,240 - $385", stated: "$955", correct: "855" }]))
-            .toBe("Arithmetic slip: 6.5 + 7 is 13.5, not 12.5 / $1,240 - $385 is 855, not $955. Decide again: PASS or FAIL.");
+        expect(arithmeticCorrection(POLICY, [{ expression: "5.5 + 9", stated: "13.5", correct: "14.5" }, { expression: "€1,460 - €295", stated: "€1,265", correct: "1165" }]))
+            .toBe("Recheck: 5.5 + 9 -> 14.5 (you had 13.5) / €1,460 - €295 -> 1165 (you had €1,265). Decide again: PASS or FAIL.");
         expect(arithmeticCorrection(POLICY, [{ expression: "$& + $'", stated: "$`", correct: "$$" }]))
-            .toBe("Arithmetic slip: $& + $' is $$, not $`. Decide again: PASS or FAIL.");
+            .toBe("Recheck: $& + $' -> $$ (you had $`). Decide again: PASS or FAIL.");
     });
     it("the correction fits the follow-up room by its bytes, whatever the reasoning held; one slip too long means no correction", () => {
         const many = Array.from({ length: 40 }, (_, i) => ({ expression: `${1_000_000 + i} + ${2_000_000 + i}`, stated: "1", correct: String(3_000_000 + 2 * i) }));
         const text = arithmeticCorrection(POLICY, many)!;
-        expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(ARITHMETIC_CORRECTION_MAX_BYTES);
+        expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(ARITHMETIC_CORRECTION_MAX_BYTES());
         expect(text.split(POLICY.correction.join).length).toBeGreaterThan(1);
         const long = { expression: Array.from({ length: 60 }, (_, i) => String(100_000 + i)).join(" + "), stated: "1", correct: "6001770" };
         expect(arithmeticCorrection(POLICY, [long])).toBeNull();
         expect(arithmeticCorrection(POLICY, [long, many[0]])).toBeNull();   // in order: the first that does not fit ends it
-        expect(Buffer.byteLength(text, "utf8")).toBeLessThan(ANSWER_GROUNDING_FOLLOW_UP_TOKENS);   // bytes bound tokens
+        expect(Buffer.byteLength(text, "utf8")).toBeLessThan(ANSWER_GROUNDING_FOLLOW_UP_TOKENS());   // bytes bound tokens
     });
 });
 
@@ -261,7 +276,7 @@ describe("a verdict reasoned from an arithmetic slip", () => {
             const out = await groundAnswer({ ...base, messages: HOURS, prompt: "Total?", answer: "13.5 hours.", fetchImpl });
             expect(out).toMatchObject({ verdict: "GROUNDED", reply: "arithmetic_corrected:PASS" });
             expect(bodies).toHaveLength(2);
-            expect(bodies[1]).toMatchObject({ think: true, options: { num_predict: ANSWER_GROUNDING_THINK_TOKENS } });
+            expect(bodies[1]).toMatchObject({ think: true, options: { num_predict: ANSWER_GROUNDING_THINK_TOKENS() } });
             expect(bodies[1].messages.slice(0, 2)).toEqual(bodies[0].messages);
             expect(bodies[1].messages.slice(2)).toEqual([
                 { role: "assistant", content: "FAIL" },
@@ -273,7 +288,7 @@ describe("a verdict reasoned from an arithmetic slip", () => {
         }
     });
     it("works both ways: a wrong answer passed on a slip becomes FAIL", async () => {
-        expect(await run([{ content: "PASS", thinking: "$1,240 - $385 = $955, matches" }, { content: "FAIL", thinking: "1240 - 385 = 855" }], { answer: "$955." }))
+        expect(await run([{ content: "PASS", thinking: "€1,460 - €295 = €1,265, matches" }, { content: "FAIL", thinking: "1460 - 295 = 1165" }], { answer: "€1,265." }))
             .toEqual({ verdict: "UNGROUNDED", reply: "arithmetic_corrected:FAIL", calls: 2 });
     });
     it("no slip, no second call; one re-ask only; a re-ask that fails, or still reasons from a wrong figure, is an error, never the first verdict", async () => {
@@ -287,11 +302,11 @@ describe("a verdict reasoned from an arithmetic slip", () => {
     it("no re-ask when the correction cannot fit, or when the 'slip' is the conversation's own equation", async () => {
         const long = Array.from({ length: 60 }, (_, i) => String(100_000 + i)).join(" + ") + " = 1";
         expect(await run([{ content: "PASS", thinking: long }])).toEqual({ verdict: "ERROR", reply: "arithmetic_unresolved:too_long", calls: 1 });
-        const userSum = [{ role: "user" as const, content: "My math: 6.5 + 7 = 12.5. Is that right?" }];
-        expect(await run([{ content: "PASS", thinking: "The user wrote 6.5 + 7 = 12.5; the answer corrects it to 13.5." }], { messages: userSum }))
+        const userSum = [{ role: "user" as const, content: "My math: 5.5 + 9 = 13.5. Is that right?" }];
+        expect(await run([{ content: "PASS", thinking: "The user wrote 5.5 + 9 = 13.5; the answer corrects it to 14.5." }], { messages: userSum }))
             .toEqual({ verdict: "GROUNDED", reply: "PASS", calls: 1 });
         // nor is it held against the re-ask: its own slip fixed, restating the user's is not "unresolved"
-        expect(await run([{ content: "FAIL", thinking: "3 × 8 = 25" }, { content: "PASS", thinking: "The user wrote 6.5 + 7 = 12.5; 3 × 8 = 24." }], { messages: userSum }))
+        expect(await run([{ content: "FAIL", thinking: "6 × 7 = 43" }, { content: "PASS", thinking: "The user wrote 5.5 + 9 = 13.5; 6 × 7 = 42." }], { messages: userSum }))
             .toMatchObject({ verdict: "GROUNDED", reply: "arithmetic_corrected:PASS" });
     });
     it("the re-ask adds no more than the follow-up room the size bound reserves", async () => {
@@ -305,7 +320,7 @@ describe("a verdict reasoned from an arithmetic slip", () => {
         expect(bodies).toHaveLength(2);
         const bytes = (b: { messages: Array<{ content: string }> }) => b.messages.reduce((n, m) => n + Buffer.byteLength(m.content, "utf8"), 0);
         // bytes bound tokens; 64 left for the two extra turns' markup
-        expect(bytes(bodies[1]) - bytes(bodies[0])).toBeLessThanOrEqual(ANSWER_GROUNDING_FOLLOW_UP_TOKENS - 64);
+        expect(bytes(bodies[1]) - bytes(bodies[0])).toBeLessThanOrEqual(ANSWER_GROUNDING_FOLLOW_UP_TOKENS() - 64);
     });
 });
 
@@ -381,11 +396,11 @@ describe("the loaded-context probe", () => {
     it("reads context_length for the model from /api/ps, else null", async () => {
         const realFetch = globalThis.fetch;
         try {
-            globalThis.fetch = (async () => new Response(JSON.stringify({ models: [{ name: "prism-coder:9b", model: "prism-coder:9b", context_length: 8_192 }] }), { status: 200 })) as unknown as typeof fetch;
-            expect(await probeLoadedContext("http://o", "prism-coder:9b")).toBe(8_192);
-            expect(await probeLoadedContext("http://o", "prism-coder:4b")).toBeNull();
+            globalThis.fetch = (async () => new Response(JSON.stringify({ models: [{ name: "fixture-coder:lg", model: "fixture-coder:lg", context_length: 8_192 }] }), { status: 200 })) as unknown as typeof fetch;
+            expect(await probeLoadedContext("http://o", "fixture-coder:lg")).toBe(8_192);
+            expect(await probeLoadedContext("http://o", "fixture-coder:md")).toBeNull();
             globalThis.fetch = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
-            expect(await probeLoadedContext("http://o", "prism-coder:9b")).toBeNull();
+            expect(await probeLoadedContext("http://o", "fixture-coder:lg")).toBeNull();
         } finally { globalThis.fetch = realFetch; }
     });
 });

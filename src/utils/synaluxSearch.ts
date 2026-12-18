@@ -49,15 +49,14 @@ function isHttpUrl(value: string): boolean {
 
 /** Whether the portal can serve a search, resolved at CALL time.
  *
- *  This used to be a module-load constant taken from SYNALUX_CONFIGURED, and
- *  that was wrong for the most common installation. `prism connect` copies the
- *  subscription key into the host's MCP env block only when the key already
- *  happened to be in the environment; otherwise it lives in Prism's settings
- *  store and reaches process.env during startup. A constant read before that
- *  froze "unconfigured" for the life of the process, so a paying subscriber's
- *  every search skipped the portal and demanded a Brave key they had no reason
- *  to own — while entitlements, resolved later from the same hydrated key,
- *  correctly reported their paid plan. Measured 2026-09-16.
+ *  This must not be a module-load constant taken from SYNALUX_CONFIGURED.
+ *  `prism connect` copies the subscription key into the host's MCP env block
+ *  only when the key already happened to be in the environment; otherwise it
+ *  lives in Prism's settings store and reaches process.env during startup. A
+ *  constant read before that would freeze "unconfigured" for the life of the
+ *  process, so a paying subscriber's every search would skip the portal and
+ *  demand a Brave key they had no reason to own — while entitlements, resolved
+ *  later from the same hydrated key, correctly reported their plan.
  *
  *  The resolution order below is deliberately the same one fetchEntitlements()
  *  uses (live env first, module-load constant as the fallback). Search and

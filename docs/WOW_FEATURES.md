@@ -104,30 +104,26 @@ score(P) = 0.7 * user_text_signal + 0.3 * graph_signal
 **Where:** [`src/tools/routerExperience.ts`](../src/tools/routerExperience.ts)
 **Stable since:** v14.0.0
 
-When you have a corpus of past outcomes and want to bias the current decision toward what's worked before, the formula is:
-
-```typescript
-const bias = (winRate - 0.5) * (MAX_BIAS_CAP * 2);
-```
+When you have a corpus of past outcomes and want to bias the current decision toward what's worked before, the bias is the win rate's distance from a midpoint, scaled and clamped to `±MAX_BIAS_CAP`. Since 20.23.0 the midpoint, the scale, the cap and `MIN_SAMPLES` are served with Prism's routing policy from Synalux rather than shipped in the client.
 
 ### Constants
 
-| Constant | Value | Source line | Semantics |
-|---|---|---|---|
-| `MAX_BIAS_CAP` | 0.15 | routerExperience.ts:6 | Maximum ± adjustment from prior outcomes. Even 100% wins can only shift confidence by 15%. |
-| `MIN_SAMPLES` | 5 | routerExperience.ts:8 | **Cold-start gate.** Below 5 similar prior samples, return `bias=0` regardless of win rate. |
+| Constant | Source | Semantics |
+|---|---|---|
+| `MAX_BIAS_CAP` | served routing policy | Maximum ± adjustment from prior outcomes: even a run of wins only shifts confidence at the margin. |
+| `MIN_SAMPLES` | served routing policy | **Cold-start gate.** Below this many similar prior samples, `bias=0` regardless of win rate. |
 
-### Why ±0.15 cap
+### Why a cap
 
-15% is "noticeable but not overriding." The system's primary signal is still the current request's content; experience bias modulates confidence at the margins. Without a cap, a streak of identical successes would lock in a behavior that the user can't easily override.
+The bias should be "noticeable but not overriding." The system's primary signal is still the current request's content; experience bias modulates confidence at the margins. Without a cap, a streak of identical successes would lock in a behavior that the user can't easily override.
 
-### Why 5 samples
+### Why a minimum sample count
 
-Below 5, win rate is either 0 or 1 with high probability — the bias signal is too noisy to trust. ACT-R's analogue is "no activation without access history."
+With very few samples the win rate is 0 or 1 with high probability — the bias signal is too noisy to trust. ACT-R's analogue is "no activation without access history."
 
 ### Reuse pattern
 
-Any system that wants to learn from past success/failure on a per-fingerprint basis: port the formula verbatim. The audit hooks framework uses it to scale tier-escalation thresholds — fingerprints that historically succeed intervene earlier; ones that fail get more rope.
+Any system that wants to learn from past success/failure on a per-fingerprint basis can use the same shape with its own midpoint, scale and cap. The audit hooks framework uses it to scale tier-escalation thresholds — fingerprints that historically succeed intervene earlier; ones that fail get more rope.
 
 ---
 
@@ -230,7 +226,7 @@ const MAX_INJECT_CHARS = 25_000;  // compactionHandler.ts:81 — same prompt-bud
 **Where:** Synalux portal engine (HRR core + Rust WASM bindings)
 **Stable since:** v16.0.0
 
-Holographic Reduced Representations encode key-value pairs into a single fixed-size vector via circular convolution. Retrieval is a mathematical unbind — no index, no database, no network. ~0.2ms per probe.
+Holographic Reduced Representations encode key-value pairs into a single fixed-size vector via circular convolution. Retrieval is a mathematical unbind — no index, no database, no network.
 
 ### Equations
 
@@ -258,23 +254,23 @@ Based on Tony Plate's HRR (1995). The WASM implementation uses `rustfft` for O(n
 HRR is Tier 0 in a 3-tier cascade:
 
 ```
-Query → HRR probe (~0.2ms)
+Query → HRR probe
          ├─ confidence > 0.15 → return (skip tiers 1-2)
          └─ confidence < 0.15 → fall through
-       → FTS5 keyword search (~50ms)
-       → Supabase vector search (~200ms)
+       → FTS5 keyword search
+       → Supabase vector search
 ```
 
 ### Embedding strategies
 
 The adaptive strategy picker (adaptive.ts) selects the best embedding for HRR encoding:
 
-| Strategy | When | Accuracy | Latency | Source |
-|---|---|---|---|---|
-| GloVe (50K words, 50-dim) | Offline, model loaded | 87% Top-1 | ~0.2ms | embeddings.ts:loadGlove |
-| API (Gemini/Voyage pre-computed) | Online, embedding available | 90%+ | 0ms | embeddings.ts:apiEmbeddingToHrr |
-| NeurIPS 2021 projection | Always (additive, stacks on top) | +20% boost | +0.05ms | embeddings.ts:neuripsProjection |
-| Hash fallback | No GloVe, no API | ~30% | ~0.1ms | embeddings.ts:hashEmbed |
+| Strategy | When | Source |
+|---|---|---|
+| GloVe (50K words, 50-dim) | Offline, model loaded | embeddings.ts:loadGlove |
+| API (Gemini/Voyage pre-computed) | Online, embedding available | embeddings.ts:apiEmbeddingToHrr |
+| NeurIPS 2021 projection | Always (additive, stacks on top) | embeddings.ts:neuripsProjection |
+| Hash fallback | No GloVe, no API | embeddings.ts:hashEmbed |
 
 ### AAC n-gram encoding
 
@@ -290,24 +286,7 @@ Phrase: "I want water"
 
 Probe returns the concept KEY; use `get_summary(key)` to retrieve the actual next word.
 
-### Benchmark (10 scenarios, 69 tests)
-
-| Scenario | Baseline Top-1 | +HRR Top-1 | MRR Lift |
-|---|---|---|---|
-| Core AAC phrases (1×) | 36.7% | 46.7% | +6.0% |
-| Personal vocabulary (3×) | 70.4% | 81.5% | +9.2% |
-| Mixed (all phrases) | 47.2% | 56.9% | +5.7% |
-
-Top-1 = correct word is the first tile. MRR = Mean Reciprocal Rank. Zero Top-5 regressions across all scenarios. HRR inserts max 1 suggestion at tile slot 1 (never displaces slot 0 / emergency vocabulary).
-
-### Cascade latency benchmark (15 queries, 8 tests)
-
-| Metric | Without HRR | With HRR | Impact |
-|---|---|---|---|
-| Precision | 68.2% | 68.6% | +0.6% |
-| Avg Latency | 46.7ms | 29.2ms | **-37.5%** |
-| False Positive Rate | — | 0.0% | Zero false positives |
-| HRR Hit Rate | — | 35.0% | 35% of results from Tier 0 |
+HRR inserts at most one suggestion at tile slot 1 and never displaces slot 0 / emergency vocabulary.
 
 ### Safety hardening (28 fixes across 4 sweeps)
 
@@ -331,7 +310,7 @@ Top-1 = correct word is the first tile. MRR = Mean Reciprocal Rank. Zero Top-5 r
 import { hrrEncode } from '@/lib/hrr';
 hrrEncode('patient prefers mornings', 'scheduling preference noted during intake');
 
-// Probe (synchronous, ~0.2ms)
+// Probe (synchronous)
 import { hrrProbe, hrrGetSummary } from '@/lib/hrr';
 const results = hrrProbe('when does the patient prefer', 5);
 results.forEach(r => console.log(hrrGetSummary(r.concept), r.similarity));
@@ -378,7 +357,7 @@ Model name is included (OpenAI) to prevent cross-model collisions when users swi
 
 ### Impact
 
-Saves 50-2000ms per cache hit on embedding generation (Gemini API latency varies by load).
+Saves an embedding-generation call on each cache hit.
 
 ---
 
@@ -386,9 +365,9 @@ Saves 50-2000ms per cache hit on embedding generation (Gemini API latency varies
 
 The audit hooks framework at `~/.agent/skills/hooks/` is the canonical example. Its design (now with HRR as Tier 0):
 
-1. **HRR pre-filter** (#7) probes the hologram in ~0.2ms. If confidence > 0.15, short-circuits FTS5/vector search entirely.
+1. **HRR pre-filter** (#7) probes the hologram. If confidence > 0.15, short-circuits FTS5/vector search entirely.
 2. **Postflight** harvests outcomes from session transcripts → stores `Experience(level, gotchas, fingerprint)` rows.
-3. **Pre-execution gate** queries the corpus by fingerprint, applies `MIN_SAMPLES=5` cold-start gate (#3), then `synthesis_failure_warning > 0.20` ratio (#4), then ACT-R decay on each gotcha (#1, lesson rate `d=0.25`), then `PRISM_GRAPH_PRUNE_MIN_STRENGTH=0.15` cutoff (#5).
+3. **Pre-execution gate** queries the corpus by fingerprint, applies the `MIN_SAMPLES` cold-start gate (#3), then `synthesis_failure_warning > 0.20` ratio (#4), then ACT-R decay on each gotcha (#1, lesson rate `d=0.25`), then `PRISM_GRAPH_PRUNE_MIN_STRENGTH=0.15` cutoff (#5).
 4. **Score blend** uses the spreading-activation hybridScore coefficients (#2): 0.7 × user_text_signal + 0.3 × graph_signal.
 5. **Output budget** caps clarification context at 25KB (#6).
 6. **Tier escalation** maps the cited ratios (#4) onto turn-counts.

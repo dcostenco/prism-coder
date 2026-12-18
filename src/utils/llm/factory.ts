@@ -113,6 +113,21 @@ function resolveProviderSetting(envKey: string, settingKey: string, defaultValue
   return getSettingSync(settingKey, defaultValue);
 }
 
+/** The configured provider as one object: text and image generation need the verified safety policy, as prism_infer does (the S3 route
+ *  contract); embeddings generate nothing and stay available. */
+function underSafetyPolicy(text: LLMProvider, embed: LLMProvider): LLMProvider {
+  const requireSafety = async () => (await import("../inferencePolicy.js")).requireMandatoryPolicies();
+  const composed: LLMProvider = {
+    generateText: async (...args: Parameters<LLMProvider["generateText"]>) => { await requireSafety(); return text.generateText(...args); },
+    generateEmbedding: embed.generateEmbedding.bind(embed),
+  };
+  if (text.generateImageDescription) {
+    const describe = text.generateImageDescription.bind(text);
+    composed.generateImageDescription = async (...args: Parameters<typeof describe>) => { await requireSafety(); return describe(...args); };
+  }
+  return composed;
+}
+
 /**
  * Returns the singleton LLM provider, initializing it on first call.
  *
@@ -184,17 +199,8 @@ export function getLLMProvider(): LLMProvider {
     // Compose into a single LLMProvider-compatible object.
     // Methods are bound to their respective adapter instances so `this`
     // resolves correctly inside the adapter methods.
-    const composed: LLMProvider = {
-      generateText:      textAdapter.generateText.bind(textAdapter),
-      generateEmbedding: embedAdapter.generateEmbedding.bind(embedAdapter),
-    };
+    const composed = underSafetyPolicy(textAdapter, embedAdapter);
 
-    // Pass VLM support through from the text adapter if it exists.
-    // generateImageDescription is a text-generation concern (it calls the
-    // text/vision model, not the embedding model). The text adapter owns it.
-    if (textAdapter.generateImageDescription) {
-      composed.generateImageDescription = textAdapter.generateImageDescription.bind(textAdapter);
-    }
 
     // ── v4.6.0: Wrap with OTel tracing decorator ─────────────────────────
     // TracingLLMProvider is a zero-overhead no-op when otel_enabled=false.
@@ -209,19 +215,15 @@ export function getLLMProvider(): LLMProvider {
   } catch (err) {
     // Init failure (e.g. missing API key) → fall back to full Gemini provider.
     // A crash here would silently kill the MCP server.
+    // Only the text provider falls back: embeddings keep the independently resolved provider (a saved local or BYO choice, or the
+    // managed one), so a text adapter that failed never moves memory into another vector space.
     console.error(
       `[LLMFactory] Failed to initialise providers (text=${sanitizeForLog(textType)}, embed=${sanitizeForLog(embedType)}): ${sanitizeForLog(err instanceof Error ? err.message : String(err))}. ` +
-      `Falling back to GeminiAdapter for both.`
+      `Falling back to GeminiAdapter for text; embeddings keep their own provider.`
     );
     const fallback = new GeminiAdapter();
-    const fallbackComposed: LLMProvider = {
-      generateText:      fallback.generateText.bind(fallback),
-      generateEmbedding: fallback.generateEmbedding.bind(fallback),
-    };
-    if (fallback.generateImageDescription) {
-      fallbackComposed.generateImageDescription = fallback.generateImageDescription.bind(fallback);
-    }
-    providerInstance = new TracingLLMProvider(fallbackComposed, "gemini");
+    const embeddings = { generateEmbedding: (...args: Parameters<LLMProvider["generateEmbedding"]>) => getEmbeddingProvider().generateEmbedding(...args) } as LLMProvider;
+    providerInstance = new TracingLLMProvider(underSafetyPolicy(fallback, embeddings), "gemini");
   }
 
   return providerInstance;

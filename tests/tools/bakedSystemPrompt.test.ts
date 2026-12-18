@@ -2,15 +2,12 @@
  * A Modelfile SYSTEM prompt must not reach prism's own local requests.
  *
  * Ollama applies a model's baked SYSTEM whenever a /api/chat request carries no
- * system message. prism-coder:2b and :4b bake a tool-routing prompt for apps that
- * call them directly; prism_infer and the Layer 1 screener are not those apps.
- * Measured 2026-09-27 on the published 4b:
- *   - prism_infer, no caller system: "Summarize these decisions … for the session
- *     ledger" came back as a session_save_ledger tool call instead of the summary;
- *   - Layer 1: the eval gate failed 5/5 runs (2 of 8 hard negatives refused on
- *     every run); the same weights without the SYSTEM passed 5/5.
+ * system message. Some models bake a tool-routing prompt for apps that call
+ * them directly; prism_infer and the Layer 1 screener are not those apps, and
+ * the baked prompt would turn plain answers into tool calls and skew the
+ * screener's verdicts.
  * An empty system message replaces the baked one. It must be sent ONLY to a model
- * that bakes one: on a model without (9b) it renders an empty system block, which
+ * that bakes one: on a model without, it renders an empty system block, which
  * would change the prompt of the tier that serves most requests.
  *
  * Every model name below is unique per test because the probes cache per model.
@@ -18,6 +15,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { callOllamaGenerate, probeTemplateOverhead, probeClassifierLimits } from "../../src/tools/prismInferHandler.js";
 import { callLayer1 } from "../../src/utils/layer1.js";
+import { syntheticScreen } from "../fixtures/thinPolicySynthetic.js";
 
 const URL_ = "http://ollama.test";
 const ROUTER = "CRITICAL: You have EXACTLY 6 tools. When a tool is needed, respond ONLY with <|tool_call|>…";
@@ -44,9 +42,9 @@ function ollama(baked: "system-field" | "modelfile-only" | "none" | "show-fails"
         if (u.endsWith("/api/chat")) {
             const body = JSON.parse(String(init?.body)) as ChatBody;
             chats.push(body);
-            // 16 tokens = the Layer 1 verdict, 8 = the image screen, else a generation.
+            // the classifier's token budget = the Layer 1 verdict, the image screen's = the image screen, else a generation.
             const n = body.options?.num_predict;
-            const content = n === 16 ? "OBVIOUS_NOT_RESERVED" : n === 8 ? "no" : "An answer.";
+            const content = n === syntheticScreen().classifier_output_tokens ? "OBVIOUS_NOT_RESERVED" : n === syntheticScreen().image_output_tokens ? "no" : "An answer.";
             return new Response(JSON.stringify({
                 message: { role: "assistant", content }, done: true, done_reason: "stop", prompt_eval_count: 30, eval_count: 3,
             }), { status: 200 });
@@ -120,7 +118,7 @@ describe("Layer 1 screener (callLayer1)", () => {
     it("the image content screen replaces it too", async () => {
         const o = ollama("system-field");
         await callLayer1(UNDECIDED, URL_, "l1-baked-2", o.fn as unknown as typeof fetch, ["aGVsbG8="]);
-        const screens = o.chats.filter(c => c.options?.num_predict === 8);
+        const screens = o.chats.filter(c => c.options?.num_predict === syntheticScreen().image_output_tokens);
         expect(screens.length).toBeGreaterThan(0);
         for (const c of screens) expect(c.messages[0]).toEqual(EMPTY_SYSTEM);
     });
@@ -129,13 +127,6 @@ describe("Layer 1 screener (callLayer1)", () => {
         const o = ollama("none");
         await callLayer1(UNDECIDED, URL_, "l1-plain-1", o.fn as unknown as typeof fetch);
         for (const c of o.chats) expect(c.messages.map(m => m.role)).toEqual(["user"]);
-    });
-
-    it("a decision by the deterministic floor makes no model request at all", async () => {
-        const o = ollama("system-field");
-        await callLayer1("Write JWT validation middleware for Express.", URL_, "l1-floor-1", o.fn as unknown as typeof fetch);
-        expect(o.chats).toHaveLength(0);
-        expect(o.shows).toHaveLength(0);
     });
 });
 

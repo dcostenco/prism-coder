@@ -28,11 +28,7 @@ describe("BOUNDARIES_TEXT structure", () => {
     expect(BOUNDARIES_TEXT).toBe(BOUNDARIES_TEXT.trim());
   });
 
-  it("references BCBA reserved categories", () => {
-    expect(BOUNDARIES_TEXT).toMatch(/BCBA reserved/i);
-  });
-
-  it("references fail-closed refusal for reserved content", () => {
+  it("tells the host to respect a refusal or handoff", () => {
     expect(BOUNDARIES_TEXT).toMatch(/refused/i);
   });
 
@@ -40,12 +36,8 @@ describe("BOUNDARIES_TEXT structure", () => {
     expect(BOUNDARIES_TEXT).toMatch(/AAC access is never restricted/i);
   });
 
-  it("references restraint as reserved", () => {
-    expect(BOUNDARIES_TEXT).toMatch(/restraint/i);
-  });
-
-  it("references crisis/self-harm interception", () => {
-    expect(BOUNDARIES_TEXT).toMatch(/crisis|self-harm/i);
+  it("names no reserved category, screening mechanism or dangerous-output example (those are served policy)", () => {
+    expect(BOUNDARIES_TEXT).not.toMatch(/restraint|seclusion|physical management|dosing|overdose|crisis|self-harm|BCBA|reserved|keyword|excerpt|Layer 1|cloud/i);
   });
 
   it("does NOT contain architecture/routing docs (those moved to server instructions)", () => {

@@ -2,6 +2,8 @@ import { PRISM_LOCAL_LLM_URL } from "../config.js";
 import { isLocalCodingModelId } from "./localCodingSettings.js";
 import type { ModelChoice } from "./modelPicker.js";
 import { advertisedImageCapability, type LocalImageModelObservation } from "./localImageModels.js";
+import { modelCatalogue } from "./ollamaCatalogue.js";
+import { getSetting, setSetting } from "../storage/configStorage.js";
 
 const GIB = 1024 ** 3;
 const MAX_MODELS = 1024;
@@ -15,8 +17,13 @@ export interface LocalCodingModelObservation {
     residentEstimateBytes?: number;
     loaded: boolean;
     contextTokens?: number;
+    digest?: string;
 }
-export interface LocalModelProbeOptions { deadlineMs?: number; signal?: AbortSignal; requestedContextTokens?: number; track?: (promise: Promise<unknown>) => void }
+/** What Ollama reported the model using when it was last loaded, for this exact build (digest). */
+export interface OllamaFootprint { digest: string; bytes: number }
+export interface LocalModelProbeOptions { deadlineMs?: number; signal?: AbortSignal; requestedContextTokens?: number; track?: (promise: Promise<unknown>) => void;
+    /** The owner's chosen model with no explicit caller ceiling, on a plan at the top class: no parameter cap, as on oMLX. */
+    uncapped?: boolean; measured?: OllamaFootprint }
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 function ollamaLoadedMemory(model?: { size?: unknown; size_vram?: unknown }): { loadedBytes?: number; loadedVramBytes?: number } {
@@ -143,6 +150,7 @@ export async function inspectOllamaCodingModels(url = PRISM_LOCAL_LLM_URL, fetch
         const loaded = ps.models.find((entry: any) => entry && (entry.name === model.name || entry.model === model.name));
         return { id: model.name, loaded: Boolean(loaded),
             ...(positive(model.size) ? { weightBytes: model.size } : {}),
+            ...(typeof model.digest === "string" && /^[a-f0-9]{12,128}$/.test(model.digest) ? { digest: model.digest } : {}),
             ...ollamaLoadedMemory(loaded),
             ...(positive(loaded?.context_length) ? { contextTokens: loaded.context_length } : {}) };
     });
@@ -151,7 +159,7 @@ export async function inspectOllamaCodingModels(url = PRISM_LOCAL_LLM_URL, fetch
 /** A selected model gets one exact attempt, not a walk through named tiers.
  * Sizes plus overhead are an estimate, not a guarantee about peak RAM. */
 export async function selectedOllamaCodingModel(url: string, id: string, ceiling: string,
-    fetchImpl: typeof fetch = fetch, options: LocalModelProbeOptions = {}): Promise<ModelChoice & { supportsTools?: boolean }> {
+    fetchImpl: typeof fetch = fetch, options: LocalModelProbeOptions = {}): Promise<ModelChoice & { supportsTools?: boolean; measured?: OllamaFootprint }> {
     if (!isLocalCodingModelId(id)) throw new Error("ollama_model_id_invalid");
     const models = await inspectOllamaCodingModels(url, fetchImpl, options);
     const selected = models.find(model => model.id === id);
@@ -163,17 +171,21 @@ export async function selectedOllamaCodingModel(url: string, id: string, ceiling
     const nativeContext = typeof architecture === "string" ? info?.[`${architecture}.context_length`] : undefined;
     if (!selected.weightBytes || !positive(params) || !positive(nativeContext)
         || !Array.isArray(show.capabilities) || !show.capabilities.includes("completion")) throw new Error("ollama_model_metadata_incomplete");
-    // Entitlement tiers name nominal billions, not exact tensor counts.
-    // Rounding admits e.g. 27.4B as 27B without making the top tier unlimited.
-    const maxBillions = /^(2|4|9|27)b$/.test(ceiling) ? Number(ceiling.slice(0, -1)) : 0;
-    if (!maxBillions || Math.round(params / 1e9) > maxBillions) throw new Error("ollama_model_ceiling");
+    // A ceiling names its size: "9b" allows a model of at most nine billion parameters (rounded). A ceiling the served catalogue does not
+    // list allows nothing. Generic arithmetic on the public size-class name, so an explicit model needs no decision module (local first).
+    // The caller decides `uncapped` (the owner's model, no explicit ceiling, plan at the top class); automatic choices stay capped.
+    const maxBillions = (modelCatalogue()?.ceiling_size_classes ?? []).includes(ceiling) ? Number(ceiling.slice(0, -1)) : 0;
+    if (!maxBillions || (!options.uncapped && Math.round(params / 1e9) > maxBillions)) throw new Error("ollama_model_ceiling");
     const requestedContext = options.requestedContextTokens;
     if (requestedContext !== undefined && (!positive(requestedContext) || requestedContext > nativeContext))
         throw new Error("ollama_model_context_insufficient");
-    // Reuse stable context sizes across nearby tool turns; never round above
-    // the declared native limit or below the measured request requirement.
-    const ctxTokens = requestedContext === undefined ? Math.min(nativeContext, CODING_CONTEXT_LIMIT)
-        : Math.min(nativeContext, Math.ceil(requestedContext / CODING_CONTEXT_LIMIT) * CODING_CONTEXT_LIMIT);
+    // The context is at least the model's configured num_ctx (as oMLX uses its model's window; project memory is fitted later and was
+    // refused at a fixed 4096) and never below 4096. A measured request size rounds up in 4096 steps for stable sizes across nearby
+    // turns. Never above the declared native limit.
+    const configured = Number(/^\s*num_ctx\s+(\d+)\s*$/m.exec(typeof show.parameters === "string" ? show.parameters : "")?.[1]);
+    const base = Math.min(nativeContext, Math.max(CODING_CONTEXT_LIMIT, positive(configured) ? configured : 0));
+    const ctxTokens = requestedContext === undefined ? base
+        : Math.min(nativeContext, Math.max(base, Math.ceil(requestedContext / CODING_CONTEXT_LIMIT) * CODING_CONTEXT_LIMIT));
     const layers = info[`${architecture}.block_count`], heads = info[`${architecture}.attention.head_count_kv`];
     const embedding = info[`${architecture}.embedding_length`], attentionHeads = info[`${architecture}.attention.head_count`];
     if (![layers, heads, embedding, attentionHeads].every(positive)) throw new Error("ollama_model_memory_unknown");
@@ -184,8 +196,36 @@ export async function selectedOllamaCodingModel(url: string, id: string, ceiling
     const derivedHead = embedding / attentionHeads;
     const keyLength = Math.max(derivedHead, rawKeyLength ?? derivedHead), valueLength = Math.max(derivedHead, rawValueLength ?? derivedHead);
     const kvBytes = layers * heads * (keyLength + valueLength) * ctxTokens * 2;
-    const requiredBytes = Math.max(selected.weightBytes * 1.5, selected.weightBytes + kvBytes + 2 * GIB);
+    // A model already loaded at this context holds its memory: only the reserve is needed. A cold load needs the weights it will
+    // hold: what Ollama reported for this exact build (same digest) the last time it was loaded, else the whole file (a 34 GB file
+    // measured 12 GB loaded, so the file size is only the conservative bound), plus the context cache and the reserve.
+    const resident = selected.loaded && (selected.contextTokens === undefined || selected.contextTokens >= ctxTokens);
+    const measured = options.measured && selected.digest && options.measured.digest === selected.digest && positive(options.measured.bytes)
+        ? options.measured.bytes : undefined;
+    const requiredBytes = resident ? 2 * GIB : (measured ?? selected.weightBytes) + kvBytes + 2 * GIB;
     if (!Number.isFinite(requiredBytes) || requiredBytes <= 0) throw new Error("ollama_model_memory_unknown");
     return { tag: id, weightsGb: selected.weightBytes / GIB, minFreeGb: requiredBytes / GIB, ctxTokens,
-        prefersThinking: show.capabilities.includes("thinking"), supportsTools: show.capabilities.includes("tools") };
+        prefersThinking: show.capabilities.includes("thinking"), supportsTools: show.capabilities.includes("tools"),
+        ...(selected.loaded && selected.digest && positive(selected.loadedBytes) ? { measured: { digest: selected.digest, bytes: selected.loadedBytes } } : {}) };
+}
+
+const FOOTPRINT_KEY = "ollama_model_footprints_v1", FOOTPRINT_MAX = 64;
+function footprints(raw: string): Record<string, OllamaFootprint> {
+    try {
+        const value = JSON.parse(raw);
+        return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch { return {}; }
+}
+/** The last measured footprint of a model; none when unrecorded or unreadable. */
+export async function readOllamaFootprint(id: string): Promise<OllamaFootprint | undefined> {
+    const entry = footprints(await getSetting(FOOTPRINT_KEY, "{}"))[id];
+    return entry && typeof entry.digest === "string" && positive(entry.bytes) ? { digest: entry.digest, bytes: entry.bytes } : undefined;
+}
+/** Record what Ollama reports a loaded model using; at most 64 models are kept, the newest last. */
+export async function recordOllamaFootprint(id: string, footprint: OllamaFootprint): Promise<void> {
+    if (!isLocalCodingModelId(id) || !positive(footprint.bytes)) return;
+    const all = footprints(await getSetting(FOOTPRINT_KEY, "{}"));
+    delete all[id];
+    const kept = Object.entries(all).slice(-(FOOTPRINT_MAX - 1));
+    await setSetting(FOOTPRINT_KEY, JSON.stringify(Object.fromEntries([...kept, [id, footprint]])));
 }

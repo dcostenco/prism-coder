@@ -90,12 +90,11 @@ describe("Prism startup tool contract", () => {
     const bootstrapDescription = tools.find((tool) => tool.name === "session_bootstrap")?.description || "";
     const loadDescription = tools.find((tool) => tool.name === "session_load_context")?.description || "";
     expect(bootstrapDescription).toMatch(/first user turn of every conversation/i);
-    // Was /empty object/ — this assertion is why the zero-argument contract
-    // survived the 2026-08-02 switch to prompt-passing. The tool DESCRIPTION is
-    // what a host reads to decide how to call the tool, so it outranks the
-    // server instructions in practice: while it said "with an empty object",
-    // hosts passed {} and turn-one keyword routing never fired, defeating the
-    // change. Pinned to the new contract, and to its negation.
+    // The tool DESCRIPTION is what a host reads to decide how to call the
+    // tool, so it outranks the server instructions in practice: if it said
+    // "with an empty object", hosts would pass {} and turn-one keyword routing
+    // would never fire. Pinned to the prompt-passing contract, and to its
+    // negation.
     expect(bootstrapDescription).toMatch(/verbatim first message as \{prompt: "<first user message>"\}/i);
     expect(bootstrapDescription).toMatch(/ON-DEVICE/);
     expect(bootstrapDescription).toMatch(/never leaves the machine/i);
@@ -105,10 +104,9 @@ describe("Prism startup tool contract", () => {
     expect(loadDescription).toMatch(/explicit project reload/i);
     expect(loadDescription).toMatch(/fallback only when session_bootstrap is unavailable/i);
     expect(loadDescription).not.toMatch(/at the start of every conversation/i);
-    // Was `exactly once with {}` until 2026-08-02. The zero-argument contract
-    // meant prompt-keyword routing could never fire on turn one — the turn an
-    // incident report arrives on. The prompt is now passed and matched
-    // on-device, so both halves are pinned here.
+    // The bootstrap call carries the user's prompt (matched on-device), so
+    // prompt-keyword routing can fire on turn one. Both halves are pinned
+    // here.
     expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/call session_bootstrap exactly once/i);
     expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/verbatim first message as \{prompt: "<first user message>"\}/i);
     expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/ON-DEVICE/);

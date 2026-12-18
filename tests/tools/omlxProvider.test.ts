@@ -7,7 +7,7 @@ import { unloadOllamaModel, waitForOllamaUnloadDrain } from "../../src/tools/pri
 import { createOmlxTarget, createOmlxRuntime, detectOmlx, guardedOmlxGenerate,
     withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxRequest } from "../../src/utils/omlxProvider.js";
 
-const MODEL = "Qwen3.8-Flash-Next-oQ8e-mtp";
+const MODEL = "fixture-omlx-coder";
 const FAKE_KEY = "synthetic-test-key-do-not-relay";
 const TARGET: OmlxTarget = createOmlxTarget("http://127.0.0.1:8000/v1", MODEL, 65536, FAKE_KEY);
 const REQUEST: OmlxRequest = { messages: [{ role: "user", content: "Draft a helper" }], maxTokens: 256, temperature: 0, timeoutMs: 100, think: false };
@@ -135,6 +135,17 @@ describe("oMLX transport and resource protection", () => {
         const failure = vi.fn(async () => new Response(FAKE_KEY, { status: 500 })) as unknown as typeof fetch;
         await expect(unloadOllamaModel("http://127.0.0.1:11434", "any-model", failure)).rejects.toThrow("omlx_ollama_unload_failed");
     });
+    it("says why an unload failed, without relaying what the server sent: a status, a timeout, an unconfirmed acknowledgement or the network", async () => {
+        const why = async (fetchImpl: typeof fetch) => (await unloadOllamaModel("http://127.0.0.1:11434", "any-model", fetchImpl).catch(error => error)) as Error & { detail?: string };
+        expect((await why(vi.fn(async () => new Response(FAKE_KEY, { status: 500 })) as unknown as typeof fetch)).detail).toBe("http_500");
+        expect((await why(vi.fn(async () => new Response(FAKE_KEY, { status: 404 })) as unknown as typeof fetch)).detail).toBe("http_404");
+        expect((await why(vi.fn(async () => new Response(JSON.stringify({ done: false }))) as unknown as typeof fetch)).detail).toBe("unconfirmed");
+        expect((await why(vi.fn(async () => { throw Object.assign(new Error("slow"), { name: "TimeoutError" }); }) as unknown as typeof fetch)).detail).toBe("timeout");
+        expect((await why(vi.fn(async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch)).detail).toBe("network");
+        const error = await why(vi.fn(async () => new Response(FAKE_KEY, { status: 500 })) as unknown as typeof fetch);
+        expect(error.message).toBe("omlx_ollama_unload_failed");
+        expect(JSON.stringify(error.detail)).not.toContain(FAKE_KEY);
+    });
     it.each([{}, { done: false }, { done: true, done_reason: "stop" }, { done: true, error: FAKE_KEY }, "malformed"])("rejects an invalid unload acknowledgment without relaying its body", async payload => {
         const fetchImpl = vi.fn(async () => new Response(typeof payload === "string" ? payload : JSON.stringify(payload))) as unknown as typeof fetch;
         const error = await unloadOllamaModel("http://127.0.0.1:11434", "any-model", fetchImpl).catch(error => error);
@@ -171,32 +182,46 @@ describe("oMLX transport and resource protection", () => {
             expect(result.ok).toBe(false); expect(generate).not.toHaveBeenCalled();
         }
         const generate = vi.fn(runtime().generate);
-        expect(await guardedOmlxGenerate(runtime({ generate }), TARGET, REQUEST, () => 1)).toEqual({ ok: false, reason: "omlx_memory_pressure" });
+        expect(await guardedOmlxGenerate(runtime({ generate }), TARGET, REQUEST, () => 1)).toEqual({ ok: false, reason: "omlx_memory_pressure", generationStarted: false });
         expect(generate).not.toHaveBeenCalled();
     });
     it("rejects contention during inference and aborts the pending generation", async () => {
         let probes = 0; let signal!: AbortSignal;
         const r = runtime({ listLoaded: async () => new Set(++probes > 1 ? ["contender"] : []),
             generate: async (_target, _request, s) => { signal = s; return new Promise(resolve => s.addEventListener("abort", () => resolve({ ok: false, reason: "aborted" }), { once: true })); } });
-        expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => 8 * 1024 ** 3, 2)).toEqual({ ok: false, reason: "omlx_memory_contention" });
+        expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => 8 * 1024 ** 3, 2)).toEqual({ ok: false, reason: "omlx_memory_contention", generationStarted: true });
         expect(signal.aborted).toBe(true);
     });
     it("rejects a result if memory pressure appeared during inference", async () => {
         let free = 8 * 1024 ** 3;
         const r = runtime({ generate: async () => { free = 1; return { ok: true, text: "draft" }; } });
-        expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => free)).toEqual({ ok: false, reason: "omlx_memory_pressure" });
+        expect(await guardedOmlxGenerate(r, TARGET, REQUEST, () => free)).toEqual({ ok: false, reason: "omlx_memory_pressure", generationStarted: true });
     });
     it("enforces a hard timeout even if a generation dependency never resolves", async () => {
-        let signal!: AbortSignal;
-        const r = runtime({ generate: async (_target, _request, s) => { signal = s; return new Promise(() => {}); } });
-        expect(await guardedOmlxGenerate(r, TARGET, { ...REQUEST, timeoutMs: 10 }, () => 8 * 1024 ** 3)).toEqual({ ok: false, reason: "timeout" });
-        expect(signal.aborted).toBe(true);
+        vi.useFakeTimers();
+        try {
+            const timeoutMs = 10;
+            const generate = vi.fn<OmlxRuntime["generate"]>(() => new Promise(() => {}));
+            const result = guardedOmlxGenerate(runtime({ generate }), TARGET, { ...REQUEST, timeoutMs }, () => 8 * 1024 ** 3);
+
+            // Let the resource probes finish without spending any of the deadline.
+            await vi.advanceTimersByTimeAsync(0);
+            expect(generate).toHaveBeenCalledTimes(1);
+            const signal = generate.mock.calls[0]![2];
+            expect(signal.aborted).toBe(false);
+
+            await vi.advanceTimersByTimeAsync(timeoutMs);
+            expect(await result).toEqual({ ok: false, reason: "timeout", generationStarted: true });
+            expect(signal.aborted).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
     it("bounds resource probes too and never generates after a timed-out probe finishes late", async () => {
         let finish!: (loaded: Set<string>) => void;
         const generate = vi.fn(runtime().generate);
         const r = runtime({ generate, listLoaded: () => new Promise(resolve => { finish = resolve; }) });
-        expect(await guardedOmlxGenerate(r, TARGET, { ...REQUEST, timeoutMs: 10 }, () => 8 * 1024 ** 3)).toEqual({ ok: false, reason: "timeout" });
+        expect(await guardedOmlxGenerate(r, TARGET, { ...REQUEST, timeoutMs: 10 }, () => 8 * 1024 ** 3)).toEqual({ ok: false, reason: "timeout", generationStarted: false });
         finish(new Set()); await new Promise(resolve => setTimeout(resolve, 1));
         expect(generate).not.toHaveBeenCalled();
     });
@@ -237,7 +262,8 @@ describe("cross-process device exclusion", () => {
             });
             await expect(acquireOmlxLease(port, { stateDirectory })).rejects.toThrow("omlx_resource_busy");
             const ordinary = vi.fn(async () => "ordinary inference");
-            await expect(withOllamaResourceLease(ordinary, port, stateDirectory)).rejects.toThrow("omlx_resource_busy");
+            // An ordinary call waits for the device, bounded, instead of failing at once; with the wait spent it gives up.
+            await expect(withOllamaResourceLease(ordinary, port, stateDirectory, 150)).rejects.toThrow("omlx_resource_busy");
             expect(ordinary).not.toHaveBeenCalled();
             await expect(acquireOmlxLease(port, { stateDirectory, deadlineMs: Date.now() + 150 }))
                 .rejects.toThrow("omlx_task_deadline_exceeded");

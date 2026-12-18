@@ -20,8 +20,8 @@
  *   All consumers call getLLMProvider() instead of touching the SDK directly.
  *
  * MODELS:
- *   Text:      gemini-2.5-flash       — fast, stable successor to deprecated 2.0-flash
- *   Embedding: gemini-embedding-001   — replaced text-embedding-004 (deprecated 2026-01)
+ *   Text:      config/local-defaults.json text.gemini (PRISM_TEXT_MODEL overrides)
+ *   Embedding: config/local-defaults.json embedding.gemini
  *              Uses Matryoshka Representation Learning (MRL) at 768 dims.
  *              Requires v1beta API endpoint (NOT v1).
  *
@@ -40,13 +40,15 @@ import {
 import { GOOGLE_API_KEY } from "../../../config.js";
 import { debugLog } from "../../logger.js";
 import type { LLMProvider, TextGenerationOptions } from "../provider.js";
+import { localDefaults } from "../../localDefaults.js";
 
 // ─── Model Constants ──────────────────────────────────────────────────────────
 // Defined as constants (not hardcoded strings) so external reviewers can see
 // all model choices at a glance, and future changes only need one edit.
 
-const TEXT_MODEL = process.env.PRISM_TEXT_MODEL || "gemini-2.5-flash";        // chat/instruction-following model
-const EMBEDDING_MODEL = "gemini-embedding-001"; // vector embedding model (MRL-enabled)
+/** The packaged defaults (config/local-defaults.json); PRISM_TEXT_MODEL overrides the text model. */
+const TEXT_MODEL = (): string => process.env.PRISM_TEXT_MODEL || localDefaults().text.gemini;
+const EMBEDDING_MODEL = (): string => localDefaults().embedding.gemini;
 const EMBEDDING_DIMS = 768;                     // fixed output dims — must match DB schema
 
 // ─── Embedding Truncation Constants ──────────────────────────────────────────
@@ -81,7 +83,7 @@ export class GeminiAdapter implements LLMProvider {
     // getGenerativeModel() is lightweight — it just binds model name + options.
     // The HTTP call happens inside generateContent() below.
     const model = this.ai.getGenerativeModel({
-      model: options?.model || TEXT_MODEL,
+      model: options?.model || TEXT_MODEL(),
       // Only spread systemInstruction if provided — avoids sending an empty field
       // which could confuse some model versions.
       ...(systemInstruction ? { systemInstruction } : {}),
@@ -190,7 +192,7 @@ export class GeminiAdapter implements LLMProvider {
     // Using the default v1 endpoint returns a 404/model-not-found error.
     // This was a known breaking change when migrating from text-embedding-004.
     const model = this.ai.getGenerativeModel(
-      { model: EMBEDDING_MODEL },
+      { model: EMBEDDING_MODEL() },
       { apiVersion: "v1beta" }
     );
 
@@ -234,7 +236,7 @@ export class GeminiAdapter implements LLMProvider {
 
   /**
    * Describe an image using Gemini's native multimodal capability.
-   * gemini-2.5-flash handles images alongside text — the same model used for
+   * The text model handles images alongside text — the same model used for
    * text generation, so no extra SDK initialization is needed.
    */
   async generateImageDescription(
@@ -242,7 +244,7 @@ export class GeminiAdapter implements LLMProvider {
     mimeType: string,
     context?: string,
   ): Promise<string> {
-    const model = this.ai.getGenerativeModel({ model: TEXT_MODEL });
+    const model = this.ai.getGenerativeModel({ model: TEXT_MODEL() });
     const prompt = context
       ? `Describe this image in rich detail for a developer knowledge base. User context: "${context}"`
       : "Describe this image in rich detail for a developer knowledge base. Include: UI elements, visible text, architectural components, and key observations.";
@@ -271,7 +273,7 @@ export class GeminiAdapter implements LLMProvider {
     imageBase64: string,
     mimeType: string,
   ): Promise<string> {
-    const model = this.ai.getGenerativeModel({ model: TEXT_MODEL });
+    const model = this.ai.getGenerativeModel({ model: TEXT_MODEL() });
 
     const prompt =
       "Extract every readable line of text from this image, verbatim, " +

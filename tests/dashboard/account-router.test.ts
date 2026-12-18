@@ -8,6 +8,11 @@ import {
 } from "../../src/dashboard/accountRouter.js";
 import { _resetSynaluxCredentialStateForTest, setSynaluxSignedOut } from "../../src/utils/synaluxCredentialState.js";
 
+const safetyLoads = vi.hoisted(() => ({ start: vi.fn() }));
+vi.mock("../../src/utils/inferencePolicy.js", async original => ({
+  ...await original<typeof import("../../src/utils/inferencePolicy.js")>(), startSafetyPolicyLoads: safetyLoads.start,
+}));
+
 const ORIGINAL_KEY = process.env.PRISM_SYNALUX_API_KEY;
 const ORIGIN = "https://synalux.ai";
 const TOKEN = ["synalux", "sk", "account-router-fixture"].join("_");
@@ -52,6 +57,7 @@ function harness(initial: Record<string, string> = {}) {
 
 describe("dashboard account service", () => {
   beforeEach(() => {
+    safetyLoads.start.mockClear();
     _resetSynaluxCredentialStateForTest();
     delete process.env.PRISM_SYNALUX_API_KEY;
   });
@@ -181,6 +187,9 @@ describe("dashboard account service", () => {
     expect(h.invalidateEntitlements).toHaveBeenCalled();
     // a new account starts without the previous one's cached inference policies
     expect(h.clearInferencePolicies).toHaveBeenCalled();
+    // and the safety policies are asked for in the background, after the old account's backoff was forgotten
+    expect(safetyLoads.start).toHaveBeenCalledOnce();
+    expect(safetyLoads.start.mock.invocationCallOrder[0]).toBeGreaterThan(h.clearInferencePolicies.mock.invocationCallOrder[0]);
     expect(h.closeStorage).toHaveBeenCalledOnce();
     expect(JSON.stringify(result)).not.toContain(TOKEN);
   });

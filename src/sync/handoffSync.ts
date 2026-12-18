@@ -9,7 +9,7 @@
  *
  * Consent model (mirrors savingsSync, deliberately):
  *   1. OPT-IN — PRISM_HANDOFF_SYNC (env or stored setting), default OFF.
- *   2. PAID — client-side plan gate; the portal enforces the real one.
+ *   2. PLAN — client-side plan gate; the portal enforces the real one.
  *   3. FAIL-SOFT — sync never breaks a save; failures debugLog and return.
  *
  * Trust boundary, handled rather than hand-waved: the DEVICE LIST comes from
@@ -27,7 +27,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { debugLog } from "../utils/logger.js";
-import { getEntitlements } from "../utils/entitlements.js";
+import { getEntitlements, permitted } from "../utils/entitlements.js";
 import { getSynaluxJwt } from "../utils/synaluxJwt.js";
 import { getSetting } from "../storage/configStorage.js";
 import { loadOrCreateDeviceIdentity } from "../crypto/deviceKeys.js";
@@ -184,7 +184,7 @@ async function fetchActiveDevices(jwt: string, fetchImpl: typeof fetch): Promise
 export interface HandoffPushResult {
     pushed: boolean;
     reason:
-        | "ok" | "disabled" | "free_plan" | "no_jwt" | "no_base_url"
+        | "ok" | "disabled" | "not_entitled" | "no_jwt" | "no_base_url"
         | "bad_project" | "registration_failed" | "device_list_unavailable"
         | "portal_rejected" | "error";
     sealed_to?: number;
@@ -202,7 +202,7 @@ export async function pushHandoff(
         if (!PROJECT_RE.test(project)) return { pushed: false, reason: "bad_project" };
 
         const ent = await getEntitlements();
-        if (ent.plan === "free") return { pushed: false, reason: "free_plan" };
+        if (!permitted(ent, "handoff_sync")) return { pushed: false, reason: "not_entitled" };
         if (!baseUrl()) return { pushed: false, reason: "no_base_url" };
         const jwt = await getSynaluxJwt();
         if (!jwt) return { pushed: false, reason: "no_jwt" };
@@ -352,7 +352,7 @@ export function renderPulledHandoff(r: HandoffPullResult): string {
             disabled: "Handoff sync is off on this machine. Enable: prism handoff enable",
             no_blob: "No synced handoff exists for this project yet.",
             not_recipient: "A handoff exists but was sealed before this device joined — it will include this machine after the next save elsewhere.",
-            not_entitled: "Cross-machine sync needs a paid plan and a signed-in account.",
+            not_entitled: "Cross-machine sync needs a signed-in account whose plan includes it.",
             no_jwt: "No portal credentials on this machine — sign in first.",
             bad_envelope: "The stored blob failed authentication — refusing to use it.",
         };

@@ -4,23 +4,23 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * WHY THIS SHAPE
  *
- * Delegating a single generation to a local model from inside an agent turn is
- * net-negative: the turn that carries the tool call re-reads the whole cached
- * context (~472k tokens measured), which costs far more than the few hundred
- * output tokens it saves. So the win is NOT "same work, cheaper model".
+ * Delegating a single generation to a local model from inside an agent turn
+ * rarely pays: the turn that carries the tool call re-reads the whole cached
+ * context, which costs more than the output tokens it saves. So the win is NOT
+ * "same work, cheaper model".
  *
  * The win is keeping high-token inputs OUT of the cloud context entirely.
- * An image costs ~1,226 tokens to put in front of the cloud model (w*h/750,
- * capped ~4784) and then gets re-read as cache on EVERY subsequent turn. A
- * local model reads it for zero cloud tokens and returns a ~15-token verdict.
+ * An image costs on the order of a thousand tokens to put in front of a cloud
+ * model and then gets re-read as cache on EVERY subsequent turn. A local model
+ * reads it for zero cloud tokens and returns a short verdict.
  * One shell invocation triages N images, so the turn tax is paid once, not N
  * times — the batching threshold that makes local delegation profitable.
  *
  * ACCURACY IS PROVEN, NOT ASSERTED
  *
  * Each image also gets a DETERMINISTIC blank-canvas score (distinct colours in
- * a downsample — the same signal the companion repo's screenshot validator uses
- * to refuse writing a blank PNG). The local verdict is scored against it. That
+ * a downsample — a common signal for refusing to write a blank PNG). The local
+ * verdict is scored against it. That
  * is a real agreement rate computed from a signal that involves no model at
  * all, so "no quality loss" is a measurement rather than a claim.
  *
@@ -28,7 +28,7 @@
  * needs no MCP approval, no host-specific wiring, and no tool annotations.
  *
  * Usage:
- *   node scripts/local-screenshot-triage.mjs '<glob>' [--model prism-coder:4b]
+ *   node scripts/local-screenshot-triage.mjs '<glob>' --model <an installed tag>
  *   node scripts/local-screenshot-triage.mjs 'docs/demo/*.png' --json out.json
  */
 
@@ -40,7 +40,8 @@ const OLLAMA = process.env.OLLAMA_URL ?? "http://localhost:11434";
 const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
 const pattern = argv.find((a) => !a.startsWith("--") && argv[argv.indexOf(a) - 1]?.startsWith("--") !== true) ?? "docs/demo/*.png";
-const MODEL = argOf("--model", "prism-coder:4b");
+const MODEL = argOf("--model", "");
+if (!MODEL) { console.error("--model <an installed vision-capable Ollama tag> is required"); process.exit(2); }
 const jsonOut = argOf("--json");
 
 // ── deterministic blank-canvas signal (no model involved) ───────────────────
@@ -91,25 +92,10 @@ const cloudImageTokens = (px) => Math.min(px / 750, 4784);
  * prism calls /api/chat everywhere that matters (prismInferHandler.ts:698,
  * localLlm.ts:159, layer1.ts:370/450); /api/generate appears only on the
  * eviction path. Sending a raw prompt to /api/generate bypasses each model's
- * chat template — commit fcf72ade1 calls that "a path no caller exercises" and
- * re-measured the whole tier table after finding an earlier harness had made
- * exactly this mistake.
+ * chat template, so an endpoint mistake can read as a model defect.
  *
- * An earlier revision of THIS script repeated it, and the error was large:
- * on 12 solid-colour blanks, prism-coder:9b scored
- *
- *   /api/generate  8/12      <- wrong endpoint, produced a "coin flip" verdict
- *   /api/chat     12/12      <- the path prism actually uses
- *
- * 4b was 6/12 either way, so the endpoint bug masqueraded as a model-capability
- * finding on the one tier where it wasn't true.
- *
- * think:false is also deliberate here. 9b carries prefersThinking, and for
- * open-ended vision (name the dominant colour) reasoning helps — that is what
- * MODEL_TIERS encodes. For STRUCTURED output it does the opposite: measured at
- * both num_predict 600 and 2048, 9b with thinking returned unparseable prose
- * for 8 of 24 images including all 4 error pages, versus 23/24 with thinking
- * off. Same budget, same images — so it is format compliance, not truncation.
+ * think:false is also deliberate here: for STRUCTURED output, thinking can
+ * hurt format compliance.
  */
 async function ask(model, prompt, b64, maxTokens) {
     const t0 = Date.now();
@@ -129,18 +115,9 @@ async function ask(model, prompt, b64, maxTokens) {
 }
 
 /**
- * Option ORDER is load-bearing on small models — this is not prompt fussiness.
- * Measured 2026-08-16 on prism-coder:4b over the same 39 screenshots: an
- * earlier revision that defined the negative case first ("STATUS=BLANK if the
- * image is an empty or solid-colour page...") returned BLANK for 38/39 real,
- * densely-rendered dashboards — 2.6% agreement with the deterministic
- * blank-detector. The model had genuinely SEEN the images (its own free-text
- * descriptions were accurate: "Dashboard shows 47 active clients and $84k
- * revenue") but the leading negative option primed the label.
- *
- * Defining the positive case first, on the identical images and model, gives
- * correct verdicts. Put the expected-common answer first, and describe the
- * exceptions as exceptions.
+ * Option ORDER is load-bearing on small models — this is not prompt fussiness:
+ * a leading negative option can prime the label. Put the expected-common
+ * answer first, and describe the exceptions as exceptions.
  */
 const PROMPT = `Look at this screenshot.
 
@@ -205,7 +182,8 @@ for (const f of files) {
 
 // ── the number that matters ─────────────────────────────────────────────────
 // One shell invocation = one agent turn, regardless of how many images.
-const TURN_CONTEXT_TOKENS = 472_000;   // measured avg cache re-read per turn
+// Assumed cache re-read per agent turn; set TURN_CONTEXT_TOKENS to your host's figure.
+const TURN_CONTEXT_TOKENS = Number(process.env.TURN_CONTEXT_TOKENS) || 400_000;
 const CACHE_READ_RATE = 5.0 * 0.10 / 1e6;
 const INPUT_RATE = 5.0 / 1e6;
 

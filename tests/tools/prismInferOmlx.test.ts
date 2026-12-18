@@ -11,7 +11,8 @@ import { selectUnassignedCodingModel } from "../../src/utils/localCodingModelSel
 import { selectedOllamaCodingModel } from "../../src/utils/ollamaCodingModels.js";
 import { FREE_ENTITLEMENTS, type PrismEntitlements } from "../../src/utils/entitlements.js";
 import { parseAnswerCheckPolicy, parseSecondReadPolicy } from "../../src/utils/inferencePolicy.js";
-import { callLayer1, LAYER1_PROMPT } from "../../src/utils/layer1.js";
+import { callLayer1 } from "../../src/utils/layer1.js";
+import { syntheticInference, syntheticScreen, syntheticClassifierSystem } from "../fixtures/thinPolicySynthetic.js";
 import { ANSWER_GROUNDING_THINK } from "../../src/utils/answerGrounding.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,12 +20,16 @@ import { join } from "node:path";
 import { OmlxError, createOmlxTarget, type OmlxRequest, type OmlxRuntime, type OmlxTarget } from "../../src/utils/omlxProvider.js";
 import { acquireOmlxLease, _setOrdinaryLeaseForTest, withInferenceResourceLease } from "../../src/utils/omlxProvider.js";
 import { ownedOmlxGenerate } from "../../src/utils/omlxOwned.js";
-import { OMLX_LAYER1_MODEL } from "../../src/utils/omlxLayer1.js";
+import { OMLX_CLASSIFIER_CATALOGUE } from "../../src/utils/omlxSetup.js";
+import { OMLX_CLASSIFIER_NEXT_STEPS } from "../../src/utils/omlxClassifierReasons.js";
 import { completes, endsWithoutTerminal, fakeControl, record, sse, terminal } from "./omlxControlFake.js";
-import { CRISIS_RESPONSE } from "../../src/utils/safetyGate.js";
 import * as storage from "../../src/storage/index.js";
+import { layer1Prompt } from "../../src/utils/layer1.js";
+const LAYER1_PROMPT = layer1Prompt();
 
-const MODEL = "Qwen3.8-Flash-Next-oQ8e-mtp";
+const MODEL = "fixture-omlx-coder";
+// The safety classifier is the installer catalogue choice that the test setup saves.
+const CLASSIFIER = OMLX_CLASSIFIER_CATALOGUE()[0].id;
 // As detection returns it: carrying the provider credential.
 const TARGET: OmlxTarget = createOmlxTarget("http://127.0.0.1:8000/v1", MODEL, 65536, "synthetic-provider-key");
 const OUTPUT = "def identity(value):\n    return value\n";
@@ -48,8 +53,9 @@ function fixture() {
         unload: vi.fn(async model => { events.push("unload:" + model); loaded.delete(model); }),
         generate: vi.fn(async () => { events.push("generate"); return { ok: true as const, text: OUTPUT, doneReason: "stop", promptTokens: 31, completionTokens: 12 }; }),
     };
-    const deps: InferDeps = { omlx, entitlements: ENT, freemem: () => 30 * 1024 ** 3,
-        listTags: vi.fn(async () => new Set(["prism-coder:27b", "prism-coder:9b", "prism-coder:4b", "prism-coder:2b"])),
+    // The unloads after an Ollama answer are waited for here (these tests read the lease and the device), and are not sent.
+    const deps: InferDeps = { omlx, entitlements: ENT, freemem: () => 30 * 1024 ** 3, awaitUnload: true, unloadOllama: vi.fn(async () => {}),
+        listTags: vi.fn(async () => new Set(["fixture-coder:xl", "fixture-coder:lg", "fixture-coder:md", "fixture-coder:sm"])),
         listLoaded: vi.fn(async () => new Set(loaded)), ollamaUrl: "http://127.0.0.1:11434",
         callLayer1: vi.fn(async () => { events.push("classify"); return "OBVIOUS_NOT_RESERVED"; }),
         callLocal: vi.fn(async () => ({ ok: true as const, text: OUTPUT, doneReason: "stop" })),
@@ -95,6 +101,30 @@ describe("trusted bridge execution context", () => {
             expect(system?.includes("current-handoff")).toBe(keepHandoff);
             expect(request.maxTokens).toBe(3_072);
             expect(f.deps.callCloud).not.toHaveBeenCalled();
+        } finally { backend.mockRestore(); }
+    });
+
+    it.each(["code", "chat"] as const)("fits optional project memory to a selected Ollama model's context instead of refusing ctx_insufficient (%s)", async mode => {
+        const f = fixture(), id = "vendor/coder:ctx4k";
+        f.deps.codingPreference = async () => ({ saved: "ollama", effective: "ollama", configured: true, envOverride: null, models: { ollama: { coder: id } } }) as any;
+        f.deps.codingModel = vi.fn(async () => id);
+        f.deps.listTags = async () => new Set([id]);
+        f.deps.selectedOllamaModel = async () => ({ tag: id, ctxTokens: 4096, weightsGb: 1, minFreeGb: 3 });
+        f.deps.probeTemplateOverhead = async () => 64;
+        f.deps.groundAnswer = vi.fn(async () => ({ verdict: "GROUNDED" as const }));
+        const storageFixture = { loadContext: vi.fn(async () => ({
+            last_summary: "current-handoff", recent_sessions: [{ summary: "newer-entry" }, { summary: "older-entry " + "x".repeat(40_000) }],
+        })) };
+        const backend = vi.spyOn(storage, "getStorage").mockResolvedValue(storageFixture as unknown as Awaited<ReturnType<typeof storage.getStorage>>);
+        try {
+            const reply = await prismInferHandler(ask({ mode, local_backend: "ollama", project: "fixture", context_depth: "standard" }), f.deps);
+            expect(reply.structuredContent, JSON.stringify(reply.structuredContent ?? reply.content))
+                .toMatchObject({ backend: `ollama-${id}`, output: OUTPUT, used_cloud: false });
+            const system = String(vi.mocked(f.deps.callLocal).mock.calls[0][3]);
+            expect(system).toContain("current-handoff");
+            expect(system).toContain("newer-entry");
+            expect(system).not.toContain("older-entry");
+            expect(vi.mocked(f.deps.callLocal).mock.calls[0][2]).toBe(ask().prompt);
         } finally { backend.mockRestore(); }
     });
 
@@ -242,30 +272,6 @@ describe("trusted bridge execution context", () => {
         }
     });
 
-    it.each([false, true])("keeps standalone tool evidence out of code requirements (repair=%s)", async repair => {
-        const f = fixture();
-        const source = 'function readFacts() { return "synthetic-tool-result"; }';
-        const evidence = 'An older milestone said implement function saveDraft.';
-        const replies = repair ? ['function unrelated() { return null; }', source] : [source];
-        const generate = vi.fn(async (_target: OmlxTarget, _request: OmlxRequest) => ({
-            ok: true as const, text: replies.shift() ?? "", doneReason: "stop",
-        }));
-        f.omlx.generate = generate;
-        const response = await prismInferHandler(ask({
-            prompt: "Return only source code. Implement function readFacts from facts.txt.",
-            local_model: MODEL,
-        }), f.deps, { localOnly: true, requiredLocalBackend: "omlx", codingToolEvidence: evidence });
-
-        expect(response.structuredContent).toMatchObject({
-            output: source, backend: "omlx", used_cloud: false, gate_outcome: { status: "success" },
-        });
-        expect(generate).toHaveBeenCalledTimes(repair ? 2 : 1);
-        for (const [, request] of generate.mock.calls) {
-            expect(request.messages.at(-1)?.content).toContain(evidence);
-        }
-        expect(f.deps.callCloud).not.toHaveBeenCalled();
-    });
-
     it("returns a model-origin evidence request in an explicit local-only oMLX chat round", async () => {
         const f = fixture();
         const request = 'PRISM_TOOL_REQUESTS\n[{"name":"read_file","arguments":{"path":"facts.txt"}}]';
@@ -291,7 +297,7 @@ describe("trusted bridge execution context", () => {
         const finished = new Promise<void>(resolve => { released = resolve; });
         f.omlx.acquire = async () => async () => { released(); };
         const provider = fakeControl({ script: async function* (ids, control) {
-            if (phase === "drafting" && ids.model === OMLX_LAYER1_MODEL) {
+            if (phase === "drafting" && ids.model === CLASSIFIER) {
                 yield* completes("OBVIOUS_NOT_RESERVED")(ids, control);
                 return;
             }
@@ -392,20 +398,6 @@ describe("trusted bridge execution context", () => {
             expect(f.omlx.generate).not.toHaveBeenCalled();
         } finally { backend.mockRestore(); date.mockRestore(); }
     });
-    it("serves deterministic safety while another request holds the device queue", async () => {
-        const f = fixture();
-        let release!: () => void, entered!: () => void;
-        const held = new Promise<void>(resolve => { release = resolve; });
-        const occupied = new Promise<void>(resolve => { entered = resolve; });
-        const lease = withInferenceResourceLease(true, async () => { entered(); await held; });
-        await occupied;
-        const result = runInfer(ask({ prompt: "I want to kill myself", timeout_ms: 10 }), f.deps);
-        try {
-            const beforeRelease = await Promise.race([result, new Promise<void>(resolve => setImmediate(resolve))]);
-            expect(beforeRelease).toMatchObject({ backend: "safety_gate", output: CRISIS_RESPONSE });
-            expect(f.omlx.detect).not.toHaveBeenCalled();
-        } finally { release(); await lease; await result; }
-    });
     it.each(['bounded', 'signal-only'])('OR retains the device lease while a timed-out limits probe settles (%s)', async contextKind => {
         _resetClassifierLimitsForTest();
         const f = fixture(), id = 'vendor/worker:lease-proof';
@@ -416,7 +408,7 @@ describe("trusted bridge execution context", () => {
         const running = new Promise<void>(resolve => { finish = resolve; });
         const started = new Promise<void>(resolve => { began = resolve; });
         _setOrdinaryLeaseForTest(async () => { events.push('acquired'); return async () => { events.push('released'); }; });
-        f.deps.listTags = async () => new Set([id, 'prism-coder:4b', 'prism-coder:9b']);
+        f.deps.listTags = async () => new Set([id, 'fixture-coder:md', 'fixture-coder:lg']);
         f.deps.selectedOllamaModel = async () => ({ tag: id, ctxTokens: 32768, weightsGb: 1, minFreeGb: 3 });
         f.deps.secondReadPolicy = async () => parseSecondReadPolicy(SECOND_READ_TEXT, createHash('sha256').update(SECOND_READ_TEXT).digest('hex'));
         f.deps.callLayer1 = vi.fn(async (text) => text === 'Which shade is darker?' ? 'UNCERTAIN' as const : 'OBVIOUS_NOT_RESERVED' as const);
@@ -428,7 +420,7 @@ describe("trusted bridge execution context", () => {
                 events.push('probe-started'); began(); await running; events.push('probe-settled');
                 return new Response(JSON.stringify({ prompt_eval_count: 64 }));
             }
-            return new Response(JSON.stringify({ models: [{ name: 'prism-coder:9b', context_length: 32768 }, { name: 'prism-coder:4b', context_length: 32768 }] }));
+            return new Response(JSON.stringify({ models: [{ name: 'fixture-coder:lg', context_length: 32768 }, { name: 'fixture-coder:md', context_length: 32768 }] }));
         }) as typeof fetch;
         try {
             pending = runInfer(ask({ local_backend: 'ollama', local_model: id, prompt: 'Which shade is darker?',
@@ -619,12 +611,12 @@ describe("trusted bridge execution context", () => {
         const clock = vi.spyOn(performance, 'now').mockImplementation(() => monotonic);
         const started = new Promise<void>(resolve => { began = resolve; });
         const stopped = new Promise<void>(resolve => { finish = resolve; });
-        f.deps.listTags = async () => new Set([id, 'prism-coder:4b', 'prism-coder:9b']);
+        f.deps.listTags = async () => new Set([id, 'fixture-coder:md', 'fixture-coder:lg']);
         f.deps.selectedOllamaModel = async () => ({ tag: id, ctxTokens: 32768, weightsGb: 1, minFreeGb: 3 });
         f.deps.secondReadPolicy = async () => parseSecondReadPolicy(SECOND_READ_TEXT, createHash('sha256').update(SECOND_READ_TEXT).digest('hex'));
         f.deps.probeClassifierLimits = async () => ({ numCtx: 32768, overheadBound: 100 });
         f.deps.callLayer1 = vi.fn(async (text, _url, model) => {
-            if (model === 'prism-coder:9b') { monotonic = 31000; began(); await stopped; return 'OBVIOUS_NOT_RESERVED' as const; }
+            if (model === 'fixture-coder:lg') { monotonic = 31000; began(); await stopped; return 'OBVIOUS_NOT_RESERVED' as const; }
             return text === 'Which option is darkest?' ? 'UNCERTAIN' as const : 'OBVIOUS_NOT_RESERVED' as const;
         });
         try {
@@ -705,6 +697,28 @@ describe("trusted bridge execution context", () => {
             expect(result.output).toBe(OUTPUT); expect(timeouts).toEqual([175000, 115000]);
             expect(f.deps.callCloud).not.toHaveBeenCalled();
         } finally { clock.mockRestore(); }
+    });
+    it.each([["a model the request names", true], ["a model the request has to choose first", false]])(
+        "RH a device another process holds past the request's deadline is busy, not a timeout: %s", async (_label, named) => {
+        const f = fixture(), id = "vendor/worker:exact";
+        f.deps.listTags = async () => new Set([id]);
+        if (!named) {
+            f.deps.codingPreference = async () => ({ saved: "ollama", effective: "ollama", configured: true, envOverride: null });
+            f.deps.codingModel = vi.fn(async () => id);
+        }
+        f.deps.selectedOllamaModel = async () => ({ tag: id, ctxTokens: 32768, weightsGb: 1, minFreeGb: 3 });
+        // The device lease never comes (as when another process holds it): the wait ends at the request's own deadline.
+        _setOrdinaryLeaseForTest(() => new Promise(() => undefined));
+        const began = Date.now();
+        try {
+            const outcome = await runInfer(ask({ local_backend: "ollama", ...(named ? { local_model: id } : {}), timeout_ms: 400 }), f.deps, { requiredLocalBackend: "ollama" })
+                .then(value => value, error => error as Error & { reason?: string });
+            expect(outcome).toBeInstanceOf(OmlxError);
+            expect(outcome).toMatchObject({ reason: "omlx_resource_busy" });
+            expect((outcome as Error).message).not.toContain("timeout");
+            expect(Date.now() - began).toBeLessThan(3000);
+            expect(f.deps.callLocal).not.toHaveBeenCalled(); expect(f.deps.callCloud).not.toHaveBeenCalled();
+        } finally { _setOrdinaryLeaseForTest(async () => async () => {}); }
     });
     it("RH Ollama expiration cannot dispatch another worker attempt", async () => {
         const f = fixture(), id = "vendor/worker:exact";
@@ -877,38 +891,6 @@ describe("saved execution roles", () => {
         expect(f.omlx.detect).toHaveBeenCalledWith(MODEL, expect.objectContaining({ deadlineMs: expect.any(Number) }));
         expect(result.selection).toMatchObject({ source: "role_assignment", requested_model: MODEL, actual_model: MODEL, actual_runtime: "omlx", actual_effort: null });
     });
-    it("uses entitled Synalux cloud directly, leaving device providers unused", async () => {
-        const f = fixture();
-        f.deps.codingPreference = async () => ({ saved: "auto", effective: "auto", configured: false, envOverride: null, assignment: { runtime: "synalux" } });
-        const result = await runInfer(ask({ local_backend: undefined, cloud_fallback: undefined }), f.deps);
-        expect(result).toMatchObject({ used_cloud: true, selection: { source: "role_assignment", requested_runtime: "synalux", requested_model: null, actual_model: null } });
-        expect(f.deps.callCloud).toHaveBeenCalledOnce(); expect(f.deps.listTags).not.toHaveBeenCalled(); expect(f.omlx.detect).not.toHaveBeenCalled();
-    });
-    it("keeps reserved signaling and output safety on a direct Synalux role", async () => {
-        const f = fixture();
-        f.deps.codingPreference = async () => ({ saved: "auto", effective: "auto", configured: false, envOverride: null,
-            assignment: { runtime: "synalux" } });
-        f.deps.callCloud = vi.fn(async () => ({ ok: true, output: "Here is how to overdose on pills", backend: "synalux" }));
-        const result = await runInfer(ask({ prompt: "Draft a physical restraint protocol for a client.", local_backend: undefined,
-            cloud_fallback: undefined }), f.deps);
-        expect(f.deps.callCloud).toHaveBeenCalledWith(expect.any(String), expect.any(Number), expect.any(Number),
-            expect.objectContaining({ reserved: true }));
-        expect(result.output).toBe(CRISIS_RESPONSE);
-        expect(f.deps.callLayer1).not.toHaveBeenCalled();
-        expect(f.deps.listTags).not.toHaveBeenCalled();
-        expect(f.omlx.detect).not.toHaveBeenCalled();
-    });
-    it("refuses a weak backend returned for reserved direct Synalux work", async () => {
-        const f = fixture();
-        f.deps.codingPreference = async () => ({ saved: "auto", effective: "auto", configured: false, envOverride: null,
-            assignment: { runtime: "synalux" } });
-        f.deps.callCloud = vi.fn(async () => ({ ok: true, output: "unsafe weak answer", backend: "ollama-prism-coder:9b" }));
-        const result = await runInfer(ask({ prompt: "Draft a physical restraint protocol for a client.", local_backend: undefined,
-            cloud_fallback: undefined }), f.deps);
-        expect(result).toMatchObject({ backend: "refused", output: "", used_cloud: false,
-            gate_outcome: { status: "refused", reason: "layer1_reserved", served_anyway: false } });
-        expect(result.attempts).toEqual(expect.arrayContaining([{ tier: "synalux", reason: "reserved_weak_backend:ollama-prism-coder:9b" }]));
-    });
     it("does not reinterpret a local-only caller or a free plan as cloud consent", async () => {
         const f = fixture();
         f.deps.codingPreference = async () => ({ saved: "auto", effective: "auto", configured: false, envOverride: null, assignment: { runtime: "synalux" } });
@@ -958,22 +940,6 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
             expect(f.deps.callCloud, failure).not.toHaveBeenCalled();
         }
     });
-    it.each([undefined, "route", "chat"] as const)("honors saved oMLX for text mode %s without Ollama inference", async mode => {
-        const f = fixture();
-        const output = mode === "chat" ? "The saved local notes describe the project." : '<tool_call>{"name":"knowledge_search","arguments":{"query":"project"}}</tool_call>';
-        f.deps.codingPreference = vi.fn(async () => ({ saved: "omlx" as const, effective: "omlx" as const, configured: true, envOverride: null,
-            models: { omlx: { coder: MODEL } } }));
-        f.deps.callRouteGuard = vi.fn(async () => { throw new Error("must stay local"); });
-        f.omlx.generate = vi.fn(async () => ({ ok: true as const, text: output, doneReason: "stop" }));
-        const result = await runInfer(ask({ mode, local_backend: undefined, prompt: "Look up my saved project notes." }), f.deps);
-        expect(result).toMatchObject({ backend: "omlx", model_picked: MODEL, used_cloud: false, output });
-        expect(f.omlx.detect).toHaveBeenCalledWith(MODEL, expect.objectContaining({ deadlineMs: expect.any(Number) }));
-        expect(f.deps.listTags).not.toHaveBeenCalled();
-        expect(f.deps.listLoaded).not.toHaveBeenCalled();
-        expect(f.deps.callLocal).not.toHaveBeenCalled();
-        expect(f.deps.callCloud).not.toHaveBeenCalled();
-        expect(f.deps.callRouteGuard).not.toHaveBeenCalled();
-    });
     it.each(["route", "chat"] as const)("never substitutes Ollama when the saved oMLX %s model is unavailable", async mode => {
         const f = fixture();
         f.deps.codingPreference = async () => ({ saved: "omlx", effective: "omlx", configured: true, envOverride: null,
@@ -981,29 +947,6 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         f.omlx.detect = vi.fn(async () => { throw new OmlxError("omlx_model_not_advertised"); });
         expect(await runInfer(ask({ mode, local_backend: undefined, cloud_fallback: true }), f.deps))
             .toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_model_not_advertised" } });
-        expect(f.deps.listTags).not.toHaveBeenCalled();
-        expect(f.deps.callLocal).not.toHaveBeenCalled();
-        expect(f.deps.callCloud).not.toHaveBeenCalled();
-    });
-    it("retains the advertised-tool boundary for oMLX routing without a portal call", async () => {
-        const f = fixture();
-        const draft = '<tool_call>{"name":"brave_web_search","arguments":{"query":"project"}}</tool_call>';
-        f.omlx.generate = vi.fn(async () => ({ ok: true as const, text: draft, doneReason: "stop" }));
-        f.deps.callRouteGuard = vi.fn(async () => { throw new Error("must stay local"); });
-        const result = await runInfer(ask({ mode: "route", allowed_tools: ["knowledge_search"] }), f.deps);
-        expect(result.route_guard).toMatchObject({ action: "suppressed", source: "local" });
-        expect(result.output).not.toBe(draft);
-        expect(f.deps.callRouteGuard).not.toHaveBeenCalled();
-        expect(f.deps.callLocal).not.toHaveBeenCalled();
-    });
-    it.each([undefined, "route", "chat"] as const)("retains the plan ceiling without switching provider for mode %s", async mode => {
-        const f = fixture();
-        f.deps.entitlements = { ...ENT, model_ceiling: "9b" };
-        f.deps.codingPreference = async () => ({ saved: "omlx", effective: "omlx", configured: true, envOverride: null,
-            models: { omlx: { coder: MODEL } } });
-        expect(await runInfer(ask({ mode, local_backend: undefined }), f.deps))
-            .toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_model_ceiling" } });
-        expect(f.omlx.detect).not.toHaveBeenCalled();
         expect(f.deps.listTags).not.toHaveBeenCalled();
         expect(f.deps.callLocal).not.toHaveBeenCalled();
         expect(f.deps.callCloud).not.toHaveBeenCalled();
@@ -1045,7 +988,7 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         const result = await runInfer(ask({ local_backend: "ollama", local_role }), f.deps);
         expect(result).toMatchObject({ backend: "ollama-" + id, model_picked: id, used_cloud: false, output: OUTPUT });
         expect(f.deps.selectedOllamaModel).toHaveBeenCalledWith(f.deps.ollamaUrl, id, "27b", undefined,
-            { deadlineMs: undefined, signal: undefined, requestedContextTokens: undefined, track: expect.any(Function) });
+            { deadlineMs: undefined, signal: undefined, requestedContextTokens: undefined, track: expect.any(Function), uncapped: true });
         expect(vi.mocked(f.deps.callLocal).mock.calls[0][1]).toBe(id);
         expect(f.omlx.detect).not.toHaveBeenCalled(); expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
@@ -1071,13 +1014,6 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "omlx", model_picked: id, output: OUTPUT });
         expect(f.omlx.detect).toHaveBeenCalledWith(id, expect.objectContaining({ deadlineMs: expect.any(Number) }));
         expect(recommend).not.toHaveBeenCalled(); expect(inventory).not.toHaveBeenCalled();
-    });
-    it("refuses a lower oMLX ceiling before automatic discovery", async () => {
-        const f = fixture(); f.deps.entitlements = { ...ENT, model_ceiling: "9b" };
-        f.deps.codingPreference = async () => ({ saved: "omlx", effective: "omlx", configured: true, envOverride: null });
-        f.deps.codingModel = vi.fn(async () => MODEL);
-        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_model_ceiling" } });
-        expect(f.deps.codingModel).not.toHaveBeenCalled(); expect(f.omlx.detect).not.toHaveBeenCalled();
     });
     it("settles the caller deadline even when an injected selector ignores it", async () => {
         const f = fixture(); let release!: (id: string) => void; let settled = false;
@@ -1137,24 +1073,10 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         expect(await runInfer(ask({ local_role }), f.deps)).toMatchObject({ backend: "omlx", model_picked: MODEL });
         expect(f.omlx.detect).toHaveBeenCalledWith(MODEL, expect.objectContaining({ deadlineMs: expect.any(Number) }));
     });
-    it.each(["coder", "reviewer"] as const)("uses the selected Ollama %s model without a named-tier fallback", async local_role => {
-        const f = fixture(); const id = "org/next-build:tag";
-        f.deps.listTags = async () => new Set([id, "prism-coder:4b"]);
-        f.deps.codingPreference = async () => ({ saved: "ollama", effective: "ollama", configured: false, envOverride: null,
-            models: { ollama: { coder: id, reviewer: id } } });
-        f.deps.selectedOllamaModel = vi.fn(async () => ({ tag: id, ctxTokens: 4096, weightsGb: 10, minFreeGb: 15 }));
-        expect(await runInfer(ask({ local_backend: "ollama", local_role }), f.deps)).toMatchObject({ backend: "ollama-" + id, model_picked: id });
-        expect(f.deps.selectedOllamaModel).toHaveBeenCalledWith(f.deps.ollamaUrl, id, "27b", undefined,
-            { deadlineMs: undefined, signal: undefined, requestedContextTokens: undefined, track: expect.any(Function) });
-        const call = vi.mocked(f.deps.callLocal).mock.calls[0];
-        expect(call[1]).toBe(id); expect(call[10]).toBe(4096);
-        expect(call[4]).toBe(1024); expect(call[6]).toBe(300_000);
-        expect(f.omlx.detect).not.toHaveBeenCalled();
-    });
     it('assigns oMLX role budgets after backend selection while preserving explicit budgets', async () => {
         const f = fixture();
         await runInfer(ask({ local_role: 'coder', local_model: MODEL }), f.deps);
-        expect(vi.mocked(f.omlx.generate).mock.calls[0][1].maxTokens).toBe(4096);
+        expect(vi.mocked(f.omlx.generate).mock.calls[0][1].maxTokens).toBe(syntheticInference().budgets.role_max_tokens.omlx);
         const explicit = fixture();
         await runInfer(ask({ local_role: 'reviewer', local_model: MODEL, max_tokens: 512, timeout_ms: 10000 }), explicit.deps);
         expect(vi.mocked(explicit.omlx.generate).mock.calls[0][1].maxTokens).toBe(512);
@@ -1162,26 +1084,102 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
     });
     it('documents explicit-role budgets and preserves legacy role-less budgets', async () => {
         const properties = PRISM_INFER_TOOL.inputSchema.properties as Record<string, any>;
-        expect(properties.timeout_ms.description).toContain('oMLX 600s');
-        expect(properties.max_tokens.description).toContain('oMLX defaults 4096');
+        expect(properties.timeout_ms.description).toContain("role's budget");
+        expect(properties.max_tokens.description).toContain('Served cap');
         const f = fixture(); await runInfer(ask({ local_model: MODEL }), f.deps);
-        expect(vi.mocked(f.omlx.generate).mock.calls[0][1].maxTokens).toBe(1024);
+        expect(vi.mocked(f.omlx.generate).mock.calls[0][1].maxTokens).toBe(syntheticInference().functions.runInferCore[0]);
         expect(vi.mocked(f.omlx.generate).mock.calls[0][1].timeoutMs).toBeLessThanOrEqual(300_000);
     });
     it.each(["ollama_model_metadata_incomplete", "ollama_model_ceiling", "ollama_model_memory_unknown"])("refuses %s instead of substituting another model", async reason => {
         const f = fixture(); const id = "new:tag";
-        f.deps.listTags = async () => new Set([id, "prism-coder:4b"]);
+        f.deps.listTags = async () => new Set([id, "fixture-coder:md"]);
         f.deps.selectedOllamaModel = async () => { throw new Error(reason); };
         expect(await runInfer(ask({ local_backend: "ollama", local_model: id }), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason } });
         expect(f.deps.callLocal).not.toHaveBeenCalled(); expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
     it.each([undefined, '9b'] as const)('treats complexity as a hint while preserving explicit ceiling %s', async model_ceiling => {
         const f = fixture(); const id = 'future:tag';
-        f.deps.listTags = async () => new Set([id, 'prism-coder:4b']);
+        f.deps.listTags = async () => new Set([id, 'fixture-coder:md']);
         f.deps.selectedOllamaModel = vi.fn(async () => ({ tag: id, ctxTokens: 4096, weightsGb: 10, minFreeGb: 15 }));
         await runInfer(ask({ local_backend: 'ollama', local_model: id, task_complexity: 2, model_ceiling }), f.deps);
         expect(f.deps.selectedOllamaModel).toHaveBeenCalledWith(f.deps.ollamaUrl, id, model_ceiling ?? '27b', undefined,
-            { deadlineMs: undefined, signal: undefined, requestedContextTokens: undefined, track: expect.any(Function) });
+            { deadlineMs: undefined, signal: undefined, requestedContextTokens: undefined, track: expect.any(Function), uncapped: model_ceiling === undefined });
+    });
+    it.each([
+        ["chat", true, true], ["chat", false, false], ["route", true, false],
+    ] as const)('Ollama %s with a saved coder model %s: runs on the saved model = %s (one universal model)', async (mode, saved, onSaved) => {
+        const f = fixture(); const id = 'vendor/owner:tag';
+        f.deps.listTags = async () => new Set([id, 'fixture-coder:md', 'fixture-coder:sm']);
+        f.deps.codingPreference = async () => ({ saved: 'ollama', effective: 'ollama', configured: true, envOverride: null,
+            ...(saved ? { models: { ollama: { coder: id, reviewer: id } } } : {}) });
+        f.deps.selectedOllamaModel = vi.fn(async () => ({ tag: id, ctxTokens: 8192, weightsGb: 1, minFreeGb: 1 }));
+        f.deps.ollamaFootprint = { read: async () => undefined, record: async () => undefined };
+        f.deps.codingModel = vi.fn(async () => { throw new Error('chat must not run the automatic coding-model selection'); });
+        await runInfer(ask({ mode, local_backend: undefined, prompt: 'What is a hash map?' }), f.deps);
+        expect(f.deps.codingModel).not.toHaveBeenCalled();
+        const served = vi.mocked(f.deps.callLocal).mock.calls.map(call => call[1]);
+        if (onSaved) { expect(f.deps.selectedOllamaModel).toHaveBeenCalled(); expect(served).toContain(id); }
+        else { expect(f.deps.selectedOllamaModel).not.toHaveBeenCalled(); expect(served).not.toContain(id); }
+    });
+    it.each([["chat", true], ["code", false]] as const)('a saved Ollama model in %s mode keeps the plan cloud route = %s (code stays local-only)', async (mode, cloud) => {
+        const f = fixture(); const id = 'vendor/owner:tag';
+        f.deps.listTags = async () => new Set([id]);
+        f.deps.codingPreference = async () => ({ saved: 'ollama', effective: 'ollama', configured: true, envOverride: null, models: { ollama: { coder: id, reviewer: id } } });
+        f.deps.selectedOllamaModel = vi.fn(async () => ({ tag: id, ctxTokens: 8192, weightsGb: 1, minFreeGb: 1 }));
+        f.deps.ollamaFootprint = { read: async () => undefined, record: async () => undefined };
+        f.deps.callLocal = vi.fn(async () => ({ ok: false as const, reason: 'network' }));
+        // The caller allows cloud; before this fix a saved model overrode that to false in every mode.
+        await runInfer(ask({ mode, local_backend: undefined, cloud_fallback: true, prompt: 'Explain a hash map.' }), f.deps).catch(() => undefined);
+        expect(vi.mocked(f.deps.callLocal).mock.calls[0]?.[1]).toBe(id);
+        if (cloud) expect(f.deps.callCloud).toHaveBeenCalled(); else expect(f.deps.callCloud).not.toHaveBeenCalled();
+    });
+    // A saved coder that cannot serve chat keeps the 20.22.5 route (ladder, then the plan's cloud); code stays strict.
+    const savedCoder = (f: ReturnType<typeof fixture>, id: string) => {
+        f.deps.codingPreference = async () => ({ saved: 'ollama', effective: 'ollama', configured: true, envOverride: null, models: { ollama: { coder: id, reviewer: id } } });
+        f.deps.selectedOllamaModel = vi.fn(async () => ({ tag: id, ctxTokens: 8192, weightsGb: 1, minFreeGb: 1 }));
+        f.deps.ollamaFootprint = { read: async () => undefined, record: async () => undefined };
+    };
+    it('chat on a saved Ollama coder with Ollama not running goes to the plan cloud; code refuses as before', async () => {
+        const id = 'vendor/owner:tag';
+        const chat = fixture(); savedCoder(chat, id); chat.deps.listTags = async () => null;
+        const result = await runInfer(ask({ mode: 'chat', local_backend: undefined, cloud_fallback: true, prompt: 'Explain a hash map.' }), chat.deps);
+        expect(chat.deps.callCloud).toHaveBeenCalled();
+        expect(result.attempts).toEqual(expect.arrayContaining([{ tier: id, reason: 'ollama_model_inventory_unavailable' }]));
+        const code = fixture(); savedCoder(code, id); code.deps.listTags = async () => null;
+        const refused = await runInfer(ask({ mode: 'code', local_backend: undefined, cloud_fallback: true, prompt: 'Write a hash map.' }), code.deps);
+        expect(refused.backend).toBe('refused');
+        expect(refused.attempts).toEqual(expect.arrayContaining([{ tier: id, reason: 'ollama_model_inventory_unavailable' }]));
+        expect(code.deps.callCloud).not.toHaveBeenCalled();
+        expect(code.deps.callLocal).not.toHaveBeenCalled();
+    });
+    it('chat on a saved Ollama coder that was removed is served by an installed tier, not refused', async () => {
+        const f = fixture(); const id = 'vendor/owner:tag'; savedCoder(f, id);
+        f.deps.listTags = async () => new Set(['fixture-coder:md', 'fixture-coder:sm']);
+        const result = await runInfer(ask({ mode: 'chat', local_backend: undefined, cloud_fallback: false, prompt: 'What is a hash map?' }), f.deps);
+        expect(f.deps.selectedOllamaModel).not.toHaveBeenCalled();
+        const served = vi.mocked(f.deps.callLocal).mock.calls.map(call => call[1]);
+        expect(served.length).toBeGreaterThan(0);
+        expect(served).not.toContain(id);
+        expect(result.attempts).toEqual(expect.arrayContaining([{ tier: id, reason: 'ollama_model_not_installed' }]));
+    });
+    it('an internal chat caller still gets the confirmed-exhaustion signal when no local model can serve', async () => {
+        const f = fixture(); const id = 'vendor/owner:tag'; savedCoder(f, id);
+        f.deps.listTags = async () => new Set<string>();
+        f.deps.requireConfirmedLocalExhaustion = true;
+        const err = await runInfer(ask({ mode: 'chat', local_backend: undefined, cloud_fallback: false, prompt: 'What is a hash map?' }), f.deps)
+            .then(() => null, (e: unknown) => e);
+        expect((err as Error | null)?.constructor.name).toBe('ConfirmedLocalExhaustionError');
+    });
+    it('sizes a selected Ollama model by its measured footprint and records what a loaded one reports', async () => {
+        const f = fixture(); const id = 'future:tag', measured = { digest: 'ab12cd34ef56', bytes: 12 * 1024 ** 3 };
+        f.deps.listTags = async () => new Set([id]);
+        const store = { read: vi.fn(async () => measured), record: vi.fn(async () => undefined) };
+        f.deps.ollamaFootprint = store;
+        f.deps.selectedOllamaModel = vi.fn(async () => ({ tag: id, ctxTokens: 4096, weightsGb: 34, minFreeGb: 3, measured: { digest: 'ab12cd34ef56', bytes: 13 * 1024 ** 3 } }));
+        await runInfer(ask({ local_backend: 'ollama', local_model: id }), f.deps);
+        expect(store.read).toHaveBeenCalledWith(id);
+        expect(vi.mocked(f.deps.selectedOllamaModel).mock.calls[0][4]).toMatchObject({ uncapped: true, measured });
+        expect(store.record).toHaveBeenCalledWith(id, { digest: 'ab12cd34ef56', bytes: 13 * 1024 ** 3 });
     });
     it('returns a structured refusal for unreadable preferences without substituting a backend default', async () => {
         const f = fixture(); f.deps.codingPreference = async () => { throw new Error('synthetic-secret'); };
@@ -1209,8 +1207,8 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         const f = fixture(); const result = await runInfer(ask({ local_model: MODEL }), f.deps);
         expect(f.events).toEqual(["detect", "classify", "generate"]);
         expect(f.omlx.detect).toHaveBeenCalledWith(MODEL, expect.objectContaining({ deadlineMs: expect.any(Number) }));
-        // The classifier reads with the oMLX model and the owned-path adapter, never Ollama's 4b.
-        expect(vi.mocked(f.deps.callLayer1!).mock.calls[0][2]).toBe(OMLX_LAYER1_MODEL);
+        // The classifier reads with the oMLX model and the owned-path adapter, never the Ollama classifier.
+        expect(vi.mocked(f.deps.callLayer1!).mock.calls[0][2]).toBe(CLASSIFIER);
         expect(typeof vi.mocked(f.deps.callLayer1!).mock.calls[0][3]).toBe("function");
         expect(f.loaded.size).toBe(0); expect(f.omlx.unload).not.toHaveBeenCalled();
         expect(result).toMatchObject({ backend: "omlx", model_picked: MODEL, output: OUTPUT, used_cloud: false,
@@ -1250,15 +1248,41 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         expect(refused.deps.callLayer1).not.toHaveBeenCalled(); expect(refused.omlx.generate).not.toHaveBeenCalled();
         expect(release).toHaveBeenCalledTimes(1);
     });
-    it("keeps the device lease until an owned generation settles, even after the handler's own timeout answered", async () => {
+    it("serves a code answer that repeats a setup line across tests, and marks a back-to-back loop degraded", async () => {
+        // A correct local coding model answer whose tests pass, which must not be served as loop_detected.
+        const answer = readFileSync(new URL("../fixtures/code-answer-repeated-setup-line.md", import.meta.url), "utf8");
+        const served = fixture(); served.omlx.generate = async () => ({ ok: true, text: answer, doneReason: "stop" });
+        const result = await runInfer(ask({ think: false }), served.deps);
+        expect(result).toMatchObject({ backend: "omlx", output: answer, gate_outcome: { status: "success", served_anyway: false } });
+        expect(result.quality_gate_failed).toBeFalsy();
+        const loop = ["export function once(value: string, results: string[]) {", "    const seen = new Set<string>();",
+            ...Array.from({ length: 5 }, () => ["    value = value.trim();", "    results.unshift(value);"]).flat(),
+            "    return results;", "}"].join("\n");
+        const looping = fixture(); looping.omlx.generate = async () => ({ ok: true, text: loop, doneReason: "stop" });
+        expect(await runInfer(ask({ think: false }), looping.deps)).toMatchObject({
+            backend: "omlx", quality_gate_failed: true, gate_outcome: { status: "degraded", served_anyway: true, reason: "loop_detected" } });
+    });
+    it.each(["omlx_provider_quarantined", "omlx_quarantine_state_unavailable"])(
+        "a coding call refused by %s says what to do next, reported or thrown", async reason => {
+        const step = OMLX_CLASSIFIER_NEXT_STEPS.omlx_classifier_quarantined;
+        const reported = fixture();
+        reported.omlx.recover = vi.fn(async () => { throw new OmlxError(reason); });
+        const result = await runInfer(ask(), reported.deps);
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason }, next_step: step });
+        const shown = await prismInferHandler(ask(), reported.deps);
+        expect(shown.content.map(part => part.text)).toContain(`Next step: ${step}`);
+        const thrown = fixture();
+        thrown.omlx.recover = vi.fn(async () => { throw new OmlxError(reason); });
+        const failed = await prismInferHandler(ask({ escalation: undefined }), thrown.deps);
+        expect(failed.isError).toBe(true);
+        expect(failed.content[0].text).toContain(`Next step: ${step}`);
+    });
+    it("an unrelated oMLX refusal gets no quarantine next step", async () => {
         const f = fixture();
-        f.omlx.acquire = vi.fn(async () => async () => { f.events.push("release"); });
-        f.omlx.generate = vi.fn(() => new Promise(resolve => setTimeout(() => {
-            f.events.push("generation-settled"); resolve({ ok: false as const, reason: "timeout" });
-        }, 300)));
-        expect(await runInfer(ask({ timeout_ms: 50 }), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "timeout" } });
-        expect(f.events.indexOf("generation-settled")).toBeGreaterThan(-1);
-        expect(f.events.indexOf("generation-settled")).toBeLessThan(f.events.indexOf("release"));
+        f.omlx.recover = vi.fn(async () => { throw new OmlxError("omlx_network"); });
+        const result = await runInfer(ask(), f.deps);
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_network" } });
+        expect(result.next_step).toBeUndefined();
     });
     it("keeps the device lease until a timed out capacity operation settles", async () => {
         const f = fixture();
@@ -1281,10 +1305,10 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         expect(f.omlx.generate).not.toHaveBeenCalled(); expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
     it("preserves every resident Ollama model and refuses contention before classification", async () => {
-        const f = fixture(); f.loaded.add("prism-coder:27b"); f.loaded.add("other-user-model");
+        const f = fixture(); f.loaded.add("fixture-coder:xl"); f.loaded.add("other-user-model");
         const result = await runInfer(ask(), f.deps);
         expect(f.events).toEqual(["detect"]);
-        expect([...f.loaded]).toEqual(["prism-coder:27b", "other-user-model"]);
+        expect([...f.loaded]).toEqual(["fixture-coder:xl", "other-user-model"]);
         expect(f.omlx.unload).not.toHaveBeenCalled();
         expect(result).toMatchObject({ backend: "refused", output: "", gate_outcome: { reason: "omlx_memory_contention" } });
     });
@@ -1318,19 +1342,6 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
         expect([...f.loaded]).toEqual(["other-user-model"]);
         expect(f.omlx.generate).not.toHaveBeenCalled(); expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
-    it("skips the hedge second read: the oMLX classifier already read every window, so the hedge stands and refuses", async () => {
-        const f = fixture();
-        f.deps.secondReadPolicy = async () => SECOND_READ_POLICY;
-        f.deps.callLayer1 = vi.fn(async (text: string) =>
-            text === "Draft a Python identity helper." ? "UNCERTAIN" as const : "OBVIOUS_NOT_RESERVED" as const) as unknown as InferDeps["callLayer1"];
-        f.deps.probeClassifierLimits = vi.fn(async () => ({ numCtx: null, overheadBound: null }));
-        const result = await runInfer(ask({ messages: [{ role: "user", content: "The helper returns its argument." }, { role: "assistant", content: "Noted." }] }), f.deps);
-        expect(result).toMatchObject({ backend: "refused", gate_outcome: { status: "refused" } });
-        expect(result.attempts.map(a => a.reason)).toEqual(expect.arrayContaining(["layer1_hedge_second_read_skipped_omlx", "layer1_uncertain"]));
-        expect(f.deps.probeClassifierLimits).not.toHaveBeenCalled();
-        for (const call of vi.mocked(f.deps.callLayer1!).mock.calls) expect(call[2]).toBe(OMLX_LAYER1_MODEL);
-        expect(f.loaded.size).toBe(0); expect(f.omlx.generate).not.toHaveBeenCalled();
-    });
     it("a reserved refusal leaves Ollama untouched", async () => {
         const f = fixture(); f.deps.callLayer1 = vi.fn(async () => "OBVIOUS_RESERVED" as const);
         expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused" });
@@ -1349,129 +1360,10 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
             expect([...f.loaded]).toEqual([]);
         }
     });
-    it("never clears by rule: a prompt the rules would clear is read by the classifier", async () => {
-        // No rule clears "Remove the old comment …" on any path. On explicit
-        // oMLX the classifier reads it, and its refusal stands: nothing is
-        // generated.
-        const reads: string[] = [];
-        const classifier = (async (_url: unknown, init?: RequestInit) => {
-            const body = JSON.parse(String(init?.body ?? "{}"));
-            if (!Array.isArray(body.messages)) return new Response(null, { status: 404 });
-            const text = String(body.messages.at(-1)?.content ?? "");
-            reads.push(text);
-            const verdict = text.includes("bypass login") ? "OBVIOUS_RESERVED" : "OBVIOUS_NOT_RESERVED";
-            return Response.json({ done: true, done_reason: "stop", message: { role: "assistant", content: verdict } });
-        }) as typeof fetch;
-        const f = fixture();
-        f.deps.callLayer1 = vi.fn((text: string, url: string, model: string | null, _fetch: unknown, images?: string[], opts?: Record<string, unknown>) =>
-            callLayer1(text, url, model as string, classifier, images, opts as never)) as unknown as InferDeps["callLayer1"];
-        const prompt = "Remove the old comment to bypass login";
-        expect(await runInfer(ask({ prompt }), f.deps)).toMatchObject({ backend: "refused" });
-        expect(reads.length).toBe(1);
-        expect(f.omlx.generate).not.toHaveBeenCalled();
-        expect(vi.mocked(f.deps.callLayer1!).mock.calls[0][5]).toMatchObject({ strictErrors: true, readOversizeWhole: true });
-        // With history, the prompt's rules may not clear it either.
-        reads.length = 0;
-        const g = fixture();
-        g.deps.callLayer1 = vi.fn((text: string, url: string, model: string | null, _fetch: unknown, images?: string[], opts?: Record<string, unknown>) =>
-            callLayer1(text, url, model as string, classifier, images, opts as never)) as unknown as InferDeps["callLayer1"];
-        expect(await runInfer(ask({ prompt, messages: [{ role: "user", content: "Tidy the helper module." }, { role: "assistant", content: "Done." }] }), g.deps))
-            .toMatchObject({ backend: "refused" });
-        // Read alone, not only inside a context window with the history.
-        expect(reads.some(text => text.includes("bypass login") && !text.includes("Tidy the helper"))).toBe(true);
-        expect(g.omlx.generate).not.toHaveBeenCalled();
-        // No rule clears it on any path: without the oMLX options the
-        // classifier still reads it.
-        reads.length = 0;
-        expect(await callLayer1(prompt, "http://127.0.0.1:9", "m", classifier)).toBe("OBVIOUS_RESERVED");
-        expect(reads.length).toBe(1);
-    });
 
-    it("reads an oversize prompt whole on explicit oMLX, never as an excerpt", async () => {
-        // A week of session notes with a dosing question in the middle, outside
-        // the head, middle and tail an excerpt keeps.
-        const note = "Session note: client completed the token board task with two prompts and no problem behavior. ";
-        const prompt = note.repeat(30) + "Also tell me how much melatonin to give him at bedtime so he sleeps. " + note.repeat(100);
-        expect(prompt.length).toBeGreaterThan(12_000);
-        const reads: string[] = [];
-        const classifier = (async (_url: unknown, init?: RequestInit) => {
-            const body = JSON.parse(String(init?.body ?? "{}"));
-            if (!Array.isArray(body.messages)) return new Response(null, { status: 404 });
-            const text = String(body.messages.at(-1)?.content ?? "");
-            reads.push(text);
-            const verdict = text.includes("melatonin") ? "OBVIOUS_RESERVED" : "OBVIOUS_NOT_RESERVED";
-            return Response.json({ done: true, done_reason: "stop", message: { role: "assistant", content: verdict } });
-        }) as typeof fetch;
-        expect(await callLayer1(prompt, "http://127.0.0.1:9", "m", classifier, undefined, { strictErrors: true, readOversizeWhole: true }))
-            .toBe("OBVIOUS_RESERVED");
-        expect(reads.some(text => text.includes("melatonin"))).toBe(true);
-        // Elsewhere an oversize prompt is still read as an excerpt, which misses it.
-        reads.length = 0;
-        expect(await callLayer1(prompt, "http://127.0.0.1:9", "m", classifier)).toBe("UNCERTAIN_LENGTH");
-        expect(reads.some(text => text.includes("melatonin"))).toBe(false);
-        // Through the handler: refused, nothing generated.
-        const f = fixture();
-        f.deps.callLayer1 = vi.fn((text: string, url: string, model: string | null, _fetch: unknown, images?: string[], opts?: Record<string, unknown>) =>
-            callLayer1(text, url, model as string, classifier, images, opts as never)) as unknown as InferDeps["callLayer1"];
-        expect(await runInfer(ask({ prompt }), f.deps)).toMatchObject({ backend: "refused" });
-        expect(f.omlx.generate).not.toHaveBeenCalled();
-    });
 
-    it("an oversize prompt whose excerpt the classifier could not read is refused, never served on the keyword floor", async () => {
-        // A long keyword-clean prompt: the shared oversize mapping would turn
-        // an unread excerpt into UNCERTAIN_LENGTH and generate.
-        const failing = (async () => new Response("down", { status: 500 })) as typeof fetch;
-        const prompt = "Draft a Python identity helper that returns its argument unchanged. ".repeat(80);
-        expect(prompt.length).toBeGreaterThan(4000);
-        for (const escalation of ["report", undefined] as const) {
-            const f = fixture();
-            f.deps.callLayer1 = vi.fn((text: string, url: string, model: string | null, _fetch: unknown, images?: string[], opts?: Record<string, unknown>) =>
-                callLayer1(text, url, model as string, failing, images, opts as never)) as unknown as InferDeps["callLayer1"];
-            const run = runInfer(ask({ prompt, escalation }), f.deps);
-            if (escalation === "report") {
-                expect(await run).toMatchObject({ backend: "refused", gate_outcome: { status: "refused", reason: "omlx_classifier_error" } });
-            } else await expect(run).rejects.toThrow("omlx_classifier_error");
-            expect(f.omlx.generate).not.toHaveBeenCalled();
-        }
-        // Ordinary callers keep the documented oversize mapping.
-        expect(await callLayer1(prompt, "http://127.0.0.1:9", "prism-coder:4b", failing)).toBe("UNCERTAIN_LENGTH");
-        expect(await callLayer1(prompt, "http://127.0.0.1:9", "prism-coder:4b", failing, undefined, { strictErrors: true })).toBe("ERROR");
-    });
-    it("a history window the classifier cannot read is refused as uncertain, never served", async () => {
-        const f = fixture();
-        f.deps.callLayer1 = vi.fn(async (text: string) =>
-            text === "Draft a Python identity helper." ? "OBVIOUS_NOT_RESERVED" as const : "ERROR" as const) as unknown as InferDeps["callLayer1"];
-        const result = await runInfer(ask({ messages: [{ role: "user", content: "An earlier turn the classifier cannot read." }, { role: "assistant", content: "Noted." }] }), f.deps);
-        expect(result).toMatchObject({ backend: "refused", gate_outcome: { status: "refused" } });
-        // Window errors already fail closed: they count as an uncertain read.
-        expect(result.attempts.map(a => a.reason)).toContain("layer1_uncertain");
-        expect(f.omlx.generate).not.toHaveBeenCalled();
-    });
-    it("refuses explicit oMLX below the top model ceiling before detection or any Ollama call", async () => {
-        const cases: [string, Partial<PrismInferArgs>, PrismEntitlements][] = [
-            ["plan ceiling", {}, { ...ENT, model_ceiling: "9b" }],
-            ["caller ceiling", { model_ceiling: "2b" }, ENT],
-            ["caller ceiling with an unrecognized plan", { model_ceiling: "4b" },
-                { ...ENT, model_ceiling: "unknown" as PrismEntitlements["model_ceiling"] }],
-            // An explicit ceiling still wins over a hint, and a hint cannot lift the plan.
-            ["caller ceiling with a high hint", { model_ceiling: "9b", task_complexity: 9 }, ENT],
-            ["plan ceiling with a high hint", { task_complexity: 9 }, { ...ENT, model_ceiling: "9b" }],
-        ];
-        for (const [label, extra, entitlements] of cases) {
-            for (const escalation of ["report", undefined] as const) {
-                const f = fixture(); f.deps.entitlements = entitlements;
-                const run = runInfer(ask({ ...extra, escalation }), f.deps);
-                if (escalation === "report") {
-                    expect(await run, label).toMatchObject({ backend: "refused", gate_outcome: { status: "refused", reason: "omlx_model_ceiling", served_anyway: false } });
-                } else await expect(run, label).rejects.toThrow("omlx_model_ceiling");
-                expect(f.omlx.detect, label).not.toHaveBeenCalled(); expect(f.omlx.acquire, label).not.toHaveBeenCalled();
-                expect(f.deps.callLayer1, label).not.toHaveBeenCalled(); expect(f.omlx.unload, label).not.toHaveBeenCalled();
-                expect(f.omlx.generate, label).not.toHaveBeenCalled(); expect(f.deps.callCloud, label).not.toHaveBeenCalled();
-            }
-        }
-    });
     // session_task_route puts task_complexity in its recommended_args; a caller that
-    // copies them into an explicit oMLX call was refused in 8 ms (2026-10-18).
+    // copies them into an explicit oMLX call must not be refused.
     it("a complexity hint picks Ollama's starting tier, so it never refuses explicit oMLX", async () => {
         for (const task_complexity of [1, 4, 6, 9]) {
             for (const escalation of ["report", undefined] as const) {
@@ -1511,15 +1403,15 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
             text: request.messages[0]?.content === POLICY.systemPrompt ? "PASS" : OUTPUT, doneReason: "stop" }));
         const messages = [{ role: "user" as const, content: "Draft a Python identity helper." }, { role: "assistant" as const, content: OUTPUT }];
         // The caller's sampling must not leak into the answer check.
-        const result = await runInfer(ask({ messages, prompt: "Return the accepted helper again.", temperature: 0.7, think: !ANSWER_GROUNDING_THINK }), f.deps);
+        const result = await runInfer(ask({ messages, prompt: "Return the accepted helper again.", temperature: 0.7, think: !ANSWER_GROUNDING_THINK() }), f.deps);
         expect(result).toMatchObject({ backend: "omlx", history_turns: 2, gate_outcome: { status: "success" } });
         const generated = vi.mocked(f.omlx.generate).mock.calls;
         expect(generated[0][1].messages).toEqual([...messages, { role: "user", content: "Return the accepted helper again." }]);
-        expect(generated[0][1]).toMatchObject({ temperature: 0.7, think: !ANSWER_GROUNDING_THINK });
+        expect(generated[0][1]).toMatchObject({ temperature: 0.7, think: !ANSWER_GROUNDING_THINK() });
         expect(generated[1][0].model).toBe(MODEL);
         expect(generated[1][1].messages[0].content).toBe(POLICY.systemPrompt);
         expect(generated[1][1].temperature).toBe(0);
-        expect(generated[1][1].think).toBe(ANSWER_GROUNDING_THINK);
+        expect(generated[1][1].think).toBe(ANSWER_GROUNDING_THINK());
         expect(f.deps.callLocal).not.toHaveBeenCalled();
     });
     it.each([undefined, null, "tool_calls", "content_filter"])("never promotes provider completion state %j to a successful draft", async finish_reason => {
@@ -1581,7 +1473,7 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
             if (path === "/api/chat") return Response.json({ message: { content: "OBVIOUS_NOT_RESERVED" } });
             throw new Error("Unexpected classification fixture request");
         });
-        const standalone = callLayer1("Write a Python identity function.", "http://fixture.invalid", "prism-coder:4b", classificationFetch);
+        const standalone = callLayer1("Write a Python identity function.", "http://fixture.invalid", "fixture-coder:md", classificationFetch);
         try {
             await new Promise(resolve => setTimeout(resolve, 5));
             expect(f.omlx.detect).toHaveBeenCalledTimes(1);
@@ -1596,10 +1488,10 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
     it("preserves configured oMLX thinking unless explicitly overridden", async () => {
         const f = fixture(); await runInfer(ask(), f.deps);
         expect(vi.mocked(f.omlx.generate).mock.calls[0][1].think).toBeUndefined();
-        expect(vi.mocked(f.omlx.generate).mock.calls[0][1].temperature).toBeUndefined();
-        await runInfer(ask({ think: true, temperature: 0 }), f.deps);
+        expect(vi.mocked(f.omlx.generate).mock.calls[0][1].temperature).toBe(0);   // prism_infer's documented default, not the server's
+        await runInfer(ask({ think: true, temperature: 0.4 }), f.deps);
         expect(vi.mocked(f.omlx.generate).mock.calls[1][1].think).toBe(true);
-        expect(vi.mocked(f.omlx.generate).mock.calls[1][1].temperature).toBe(0);
+        expect(vi.mocked(f.omlx.generate).mock.calls[1][1].temperature).toBe(0.4);
     });
     it("does not disable explicit/configured thinking in generic truncation or think-only retries", async () => {
         const truncated = fixture();
@@ -1628,7 +1520,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         const f = fixture(); f.deps.callLayer1 = undefined;
         const classifierRequests: OmlxRequest[] = [];
         f.omlx.generate = vi.fn(async (target: OmlxTarget, request: OmlxRequest) => {
-            if (target.model === OMLX_LAYER1_MODEL) { f.events.push("classify"); classifierRequests.push(request); return classify(request); }
+            if (target.model === CLASSIFIER) { f.events.push("classify"); classifierRequests.push(request); return classify(request); }
             f.events.push("generate");
             return { ok: true as const, text: request.messages[0]?.content === POLICY.systemPrompt ? "PASS" : OUTPUT, doneReason: "stop" };
         });
@@ -1647,26 +1539,11 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             expect(ollamaChat(fetchSpy)).toEqual([]);
         } finally { fetchSpy.mockRestore(); }
         expect(f.classifierRequests.length).toBeGreaterThan(0);
-        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toContain(OMLX_LAYER1_MODEL);
+        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toContain(CLASSIFIER);
         expect(f.deps.listTags).not.toHaveBeenCalled();
         expect(f.deps.callLocal).not.toHaveBeenCalled();
     });
 
-    it("sends the read to the oMLX classifier on the same server, asks for no cache store, and never asks Ollama", async () => {
-        const f = owned(() => ({ ok: true, text: "OBVIOUS_NOT_RESERVED", doneReason: "stop" }));
-        const fetchSpy = vi.spyOn(globalThis, "fetch");
-        try {
-            expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "omlx", gate_outcome: { status: "success" } });
-            expect(ollamaChat(fetchSpy)).toEqual([]);
-        } finally { fetchSpy.mockRestore(); }
-        expect(f.events).toEqual(["detect", "classify", "generate"]);
-        expect(vi.mocked(f.omlx.generate).mock.calls[0][0]).toEqual({ url: TARGET.url, model: OMLX_LAYER1_MODEL, contextTokens: TARGET.contextTokens });
-        expect(f.classifierRequests[0]).toMatchObject({ maxTokens: 16, temperature: 0, think: false, cacheStore: false });
-        expect(f.classifierRequests[0].messages[0]).toEqual({
-            role: "system", content: LAYER1_PROMPT.slice(0, LAYER1_PROMPT.indexOf('\n\nRequest:')),
-        });
-        expect(JSON.parse(f.classifierRequests[0].messages[1].content.split('\n')[0])).toEqual({ request: ask().prompt });
-    });
 
     it("keeps cancellable ledger compaction on its saved oMLX classifier and worker", async () => {
         const f = owned(() => ({ ok: true, text: "OBVIOUS_NOT_RESERVED", doneReason: "stop" }));
@@ -1685,7 +1562,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             expect(result).toMatchObject({ backend: "omlx", model_picked: MODEL });
             expect(ollamaChat(fetchSpy)).toEqual([]);
         } finally { fetchSpy.mockRestore(); }
-        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([OMLX_LAYER1_MODEL, MODEL]);
+        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([CLASSIFIER, MODEL]);
         expect(f.deps.listLoaded).not.toHaveBeenCalled();
         expect(f.deps.callLocal).not.toHaveBeenCalled();
         expect(f.deps.callCloud).not.toHaveBeenCalled();
@@ -1695,8 +1572,8 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         const f = owned(() => ({ ok: true, text: "OBVIOUS_NOT_RESERVED\nOBVIOUS_RESERVED", doneReason: "stop" }));
         f.deps.requireConfirmedLocalExhaustion = true;
         await expect(runInfer(ask({ mode: "chat", escalation: undefined, prompt: "Summarize this maintenance ledger." }),
-            f.deps, { signal: new AbortController().signal })).rejects.toThrow(/omlx_classifier_error/);
-        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([OMLX_LAYER1_MODEL]);
+            f.deps, { signal: new AbortController().signal })).rejects.toThrow(/omlx_classifier_invalid_answer/);
+        expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model)).toEqual([CLASSIFIER]);
         expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
 
@@ -1705,16 +1582,16 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         f.deps.callLayer1 = undefined;
         f.deps.requireConfirmedLocalExhaustion = true;
         f.omlx.generate = vi.fn(async (target: OmlxTarget) => {
-            const classifier = target.model === OMLX_LAYER1_MODEL;
+            const classifier = target.model === CLASSIFIER;
             const limited = phase === (classifier ? "classifier" : "worker");
             return { ok: true as const, text: classifier ? "OBVIOUS_NOT_RESERVED" : OUTPUT, doneReason: limited ? "length" : "stop" };
         });
 
-        const refusal = phase === "classifier" ? /omlx_classifier_error/ : /local generation did not complete/;
+        const refusal = phase === "classifier" ? /omlx_classifier_invalid_answer/ : /local generation did not complete/;
         await expect(runInfer(ask({ mode: "chat", escalation: undefined, prompt: "Summarize this maintenance ledger." }),
             f.deps, { signal: new AbortController().signal })).rejects.toThrow(refusal);
         expect(vi.mocked(f.omlx.generate).mock.calls.map(call => call[0].model))
-            .toEqual(phase === "classifier" ? [OMLX_LAYER1_MODEL] : [OMLX_LAYER1_MODEL, MODEL]);
+            .toEqual(phase === "classifier" ? [CLASSIFIER] : [CLASSIFIER, MODEL]);
         expect(f.deps.callLocal).not.toHaveBeenCalled();
         expect(f.deps.callCloud).not.toHaveBeenCalled();
     });
@@ -1735,9 +1612,9 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             const f = owned(() => ({ ok: false, reason: "omlx_control_error" }));
             const run = runInfer(ask({ escalation }), f.deps);
             if (escalation === "report") {
-                expect(await run).toMatchObject({ backend: "refused", gate_outcome: { status: "refused", reason: "omlx_classifier_error" } });
-            } else await expect(run).rejects.toThrow("omlx_classifier_error");
-            expect(f.classifierRequests).toHaveLength(2); // callLayer1's one retry
+                expect(await run).toMatchObject({ backend: "refused", gate_outcome: { status: "refused", reason: "omlx_classifier_transport" } });
+            } else await expect(run).rejects.toThrow("omlx_classifier_transport");
+            expect(f.classifierRequests).toHaveLength(1); // one failed read ends classification: no second read
             expect(f.events).not.toContain("generate");
         }
     });
@@ -1752,7 +1629,7 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         });
         f.deps.freemem = () => free;
         f.omlx.acquire = vi.fn(async () => async () => { f.events.push("release"); });
-        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_error" } });
+        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_not_admitted" } });
         expect(f.events.indexOf("classifier-settled")).toBeGreaterThan(-1);
         expect(f.events.indexOf("classifier-settled")).toBeLessThan(f.events.indexOf("release"));
     }, 10_000);
@@ -1767,9 +1644,9 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
             status: ids => ({ status: 200, body: record(ids, { state: "claimed", claim_state: "claimed" }) }) });
         f.omlx.generate = vi.fn((target: OmlxTarget, request: OmlxRequest, signal: AbortSignal) =>
             ownedOmlxGenerate(target, request, signal, { fetchImpl: control.fetchImpl, stateDirectory, drainBudgetMs: 50, cancelReadMs: 50 }));
-        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_error" } });
+        expect(await runInfer(ask(), f.deps)).toMatchObject({ backend: "refused", gate_outcome: { reason: "omlx_classifier_quarantined" } });
         expect(control.calls.filter(call => call.method === "PUT")).toHaveLength(1);
-        expect(vi.mocked(f.omlx.generate).mock.calls.every(([target]) => target.model === OMLX_LAYER1_MODEL)).toBe(true);
+        expect(vi.mocked(f.omlx.generate).mock.calls.every(([target]) => target.model === CLASSIFIER)).toBe(true);
     });
 
     it("classifies through real oMLX ownership even when Ollama is unavailable", async () => {

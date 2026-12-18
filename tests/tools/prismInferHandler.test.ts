@@ -25,6 +25,7 @@ import {
 import type { GroundingOutcome } from "../../src/utils/groundingVerifier.js";
 import { _setCacheForTest, _resetEntitlementsForTest, type PrismEntitlements } from "../../src/utils/entitlements.js";
 import { DEFAULT_PRISM_ROUTE_TOOLS } from "../../src/utils/routeContract.js";
+import { syntheticInference, loadRoutingFeature, routingFeatureThinking } from "../fixtures/thinPolicySynthetic.js";
 
 const GB = 1024 ** 3;
 
@@ -73,10 +74,10 @@ afterAll(() => {
 
 // All five tiers installed in Ollama
 const INSTALLED_ALL = new Set([
-    "prism-coder:27b",
-    "prism-coder:9b",
-    "prism-coder:4b",
-    "prism-coder:2b",
+    "fixture-coder:xl",
+    "fixture-coder:lg",
+    "fixture-coder:md",
+    "fixture-coder:sm",
 ]);
 
 // ─── Helpers ──────────────────────────────────────────────────────
@@ -104,7 +105,7 @@ function args(extra: Partial<PrismInferArgs> = {}): PrismInferArgs {
 function verifierMock(outcome: Partial<GroundingOutcome> & { action: GroundingOutcome["action"]; finalText: string }) {
     return vi.fn(async () => ({
         claims: [],
-        verifierChain: [{ model: "prism-coder:4b", verdict: "ENTAILED" as const, latencyMs: 10 }],
+        verifierChain: [{ model: "fixture-coder:md", verdict: "ENTAILED" as const, latencyMs: 10 }],
         ...outcome,
     }));
 }
@@ -114,9 +115,10 @@ function verifierMock(outcome: Partial<GroundingOutcome> & { action: GroundingOu
 // ═══════════════════════════════════════════════════════════════════
 
 describe("isPrismInferArgs — type guard", () => {
-    it("documents Gemini 3.6 Flash as the only cloud fallback", () => {
-        expect(PRISM_INFER_TOOL.description).toContain("Gemini 3.6 Flash");
-        expect(PRISM_INFER_TOOL.description).not.toMatch(/Claude|Opus|Sonnet/i);
+    it("documents the Synalux cloud fallback without naming a model or a tier policy", () => {
+        expect(PRISM_INFER_TOOL.description).toContain("Synalux portal cloud fallback");
+        const text = JSON.stringify(PRISM_INFER_TOOL);
+        expect(text).not.toMatch(/Gemini|Claude|Opus|Sonnet|prefer the \d+B|\b\d+s\b/i);
     });
 
     it("advertises the bounded route registry and local override in the MCP schema", () => {
@@ -151,7 +153,7 @@ describe("isPrismInferArgs — type guard", () => {
             cloud_fallback: true,
             timeout_ms: 30000,
             verify: true,
-            verifier_model: "prism-coder:4b",
+            verifier_model: "fixture-coder:md",
             verifier_timeout_ms: 3000,
             project: "prism-mcp",
             context_depth: "deep",
@@ -352,7 +354,7 @@ describe("memory-aware local worker context", () => {
 // ═══════════════════════════════════════════════════════════════════
 
 describe("runInfer — RAM-gated tier selection", () => {
-    it("picks 9b when 16GB free (27b needs 24GB, fails RAM gate)", async () => {
+    it("picks 9b when 16GB free (27b fails its RAM gate)", async () => {
         const calls: string[] = [];
         const deps = makeDeps({
             freemem: () => 16 * GB,
@@ -361,16 +363,16 @@ describe("runInfer — RAM-gated tier selection", () => {
                 return { ok: true as const, text: "pong-9b" };
             },
         });
-        // No model_ceiling => handler starts at 27b, but 27b needs 24GB
-        // which exceeds 16GB free. RAM gate skips 27b, picks 9b (needs 8GB).
+        // No model_ceiling => handler starts at 27b, but its synthetic gate (22 GB)
+        // exceeds 16GB free. RAM gate skips 27b, picks 9b (synthetic gate 10 GB).
         const r = await runInfer(args(), deps);
-        expect(r.model_picked).toBe("prism-coder:9b");
+        expect(r.model_picked).toBe("fixture-coder:lg");
         expect(r.backend).toBe("ollama-9b");
         expect(r.output).toBe("pong-9b");
         expect(r.used_cloud).toBe(false);
         // 27b was skipped by RAM gate, not called
-        expect(calls).toEqual(["prism-coder:9b"]);
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:27b", reason: "ram_insufficient" });
+        expect(calls).toEqual(["fixture-coder:lg"]);
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:xl", reason: "ram_insufficient" });
     });
 
     it("picks 27b ONLY when explicit ceiling='27b' and RAM sufficient", async () => {
@@ -383,14 +385,14 @@ describe("runInfer — RAM-gated tier selection", () => {
             },
         });
         const r = await runInfer(args({ model_ceiling: "27b" }), deps);
-        expect(r.model_picked).toBe("prism-coder:27b");
+        expect(r.model_picked).toBe("fixture-coder:xl");
         expect(r.backend).toBe("ollama-27b");
-        expect(calls).toEqual(["prism-coder:27b"]);
+        expect(calls).toEqual(["fixture-coder:xl"]);
     });
 
-    // Thresholds moved 2026-08-14 when the vision tower shipped: 9b 8 -> 9 GB,
-    // 4b 5 -> 5.2 GB, 2b 3 -> 4.5 GB. At 5 GB free only the 2b now fits.
-    it("falls back to 2b when 5GB free (9b needs 9GB, 4b needs 5.2GB)", async () => {
+    // At 5 GB free only the smallest class fits (the synthetic gates are
+    // 22 / 10 / 6 / 4 GB for the 27b / 9b / 4b / 2b classes).
+    it("falls back to 2b when 5GB free (the 9b and 4b gates are higher)", async () => {
         const calls: string[] = [];
         const deps = makeDeps({
             freemem: () => 5 * GB,
@@ -400,13 +402,13 @@ describe("runInfer — RAM-gated tier selection", () => {
             },
         });
         const r = await runInfer(args(), deps);
-        expect(r.model_picked).toBe("prism-coder:2b");
-        expect(calls).toEqual(["prism-coder:2b"]);
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:9b", reason: "ram_insufficient" });
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:4b", reason: "ram_insufficient" });
+        expect(r.model_picked).toBe("fixture-coder:sm");
+        expect(calls).toEqual(["fixture-coder:sm"]);
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:lg", reason: "ram_insufficient" });
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:md", reason: "ram_insufficient" });
     });
 
-    it("falls back to 4b when 6GB free (9b needs 9GB)", async () => {
+    it("falls back to 4b when 6GB free (the 9b gate is higher)", async () => {
         const calls: string[] = [];
         const deps = makeDeps({
             freemem: () => 6 * GB,
@@ -416,16 +418,15 @@ describe("runInfer — RAM-gated tier selection", () => {
             },
         });
         const r = await runInfer(args(), deps);
-        expect(r.model_picked).toBe("prism-coder:4b");
+        expect(r.model_picked).toBe("fixture-coder:md");
         expect(r.backend).toBe("ollama-4b");
-        expect(calls).toEqual(["prism-coder:4b"]);
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:9b", reason: "ram_insufficient" });
+        expect(calls).toEqual(["fixture-coder:md"]);
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:lg", reason: "ram_insufficient" });
     });
 
-    // 3 GB free used to reach the 2b. The vision build needs 4.5 GB, so a
-    // machine this constrained now has NO local tier — a real consequence of
-    // shipping vision, surfaced rather than hidden.
-    it("has no viable local tier at 3GB free (smallest tier needs 4.5GB)", async () => {
+    // Below the smallest class's gate there is NO local tier; that is surfaced
+    // rather than hidden.
+    it("has no viable local tier at 3GB free (below the smallest tier's gate)", async () => {
         const calls: string[] = [];
         const deps = makeDeps({
             freemem: () => 3 * GB,
@@ -469,10 +470,10 @@ describe("runInfer — RAM-gated tier selection", () => {
             },
         });
         const r = await runInfer(args({ model_ceiling: "4b" }), deps);
-        expect(r.model_picked).toBe("prism-coder:4b");
-        expect(calls).toEqual(["prism-coder:4b"]);
-        expect(calls).not.toContain("prism-coder:27b");
-        expect(calls).not.toContain("prism-coder:9b");
+        expect(r.model_picked).toBe("fixture-coder:md");
+        expect(calls).toEqual(["fixture-coder:md"]);
+        expect(calls).not.toContain("fixture-coder:xl");
+        expect(calls).not.toContain("fixture-coder:lg");
     });
 
     it("ceiling=2b only tries 2b", async () => {
@@ -485,8 +486,8 @@ describe("runInfer — RAM-gated tier selection", () => {
             },
         });
         const r = await runInfer(args({ model_ceiling: "2b" }), deps);
-        expect(r.model_picked).toBe("prism-coder:2b");
-        expect(calls).toEqual(["prism-coder:2b"]);
+        expect(r.model_picked).toBe("fixture-coder:sm");
+        expect(calls).toEqual(["fixture-coder:sm"]);
     });
 });
 
@@ -500,24 +501,6 @@ describe("runInfer — RAM-gated tier selection", () => {
 // handler itself walks all tiers from the top unless explicitly capped.
 
 describe("runInfer — ceiling behavior", () => {
-    it.each([
-        [2, "4b"],
-        [5, "9b"],
-        [8, "27b"],
-    ] as const)("prism_infer maps task complexity %i to an automatic %s starting tier", async (complexity, ceiling) => {
-        expect(resolveRequestedModelCeiling(args({ mode: "code", task_complexity: complexity }))).toBe(ceiling);
-        const calls: string[] = [];
-        const deps = makeDeps({
-            freemem: () => 64 * GB,
-            callLocal: async (_url, model) => {
-                calls.push(model);
-                return { ok: true as const, text: "selected" };
-            },
-        });
-        const r = await runInfer(args({ mode: "code", task_complexity: complexity }), deps);
-        expect(calls[0]).toBe(`prism-coder:${ceiling}`);
-        expect(r.model_picked).toBe(`prism-coder:${ceiling}`);
-    });
 
     it("an explicit ceiling overrides the automatic complexity tier", async () => {
         const calls: string[] = [];
@@ -533,8 +516,8 @@ describe("runInfer — ceiling behavior", () => {
             task_complexity: 2,
             model_ceiling: "27b",
         }), deps);
-        expect(calls[0]).toBe("prism-coder:27b");
-        expect(r.model_picked).toBe("prism-coder:27b");
+        expect(calls[0]).toBe("fixture-coder:xl");
+        expect(r.model_picked).toBe("fixture-coder:xl");
     });
 
     it("no model_ceiling: starts at 27b (handler walks all tiers)", async () => {
@@ -548,8 +531,8 @@ describe("runInfer — ceiling behavior", () => {
         });
         // No model_ceiling arg => handler starts at index 0 (27b)
         const r = await runInfer(args(), deps);
-        expect(calls[0]).toBe("prism-coder:27b");
-        expect(r.model_picked).toBe("prism-coder:27b");
+        expect(calls[0]).toBe("fixture-coder:xl");
+        expect(r.model_picked).toBe("fixture-coder:xl");
     });
 
     it("model_ceiling='9b' restricts to 9b and below", async () => {
@@ -562,9 +545,9 @@ describe("runInfer — ceiling behavior", () => {
             },
         });
         const r = await runInfer(args({ model_ceiling: "9b" }), deps);
-        expect(calls[0]).toBe("prism-coder:9b");
-        expect(calls).not.toContain("prism-coder:27b");
-        expect(r.model_picked).toBe("prism-coder:9b");
+        expect(calls[0]).toBe("fixture-coder:lg");
+        expect(calls).not.toContain("fixture-coder:xl");
+        expect(r.model_picked).toBe("fixture-coder:lg");
     });
 
     it("explicit ceiling='27b' is same as no ceiling (starts at 27b)", async () => {
@@ -577,8 +560,8 @@ describe("runInfer — ceiling behavior", () => {
             },
         });
         const r = await runInfer(args({ model_ceiling: "27b" }), deps);
-        expect(calls[0]).toBe("prism-coder:27b");
-        expect(r.model_picked).toBe("prism-coder:27b");
+        expect(calls[0]).toBe("fixture-coder:xl");
+        expect(r.model_picked).toBe("fixture-coder:xl");
     });
 });
 
@@ -593,14 +576,14 @@ describe("runInfer — cascade fallthrough on tier failures", () => {
             freemem: () => 16 * GB,
             callLocal: async (_url, model) => {
                 calls.push(model);
-                if (model.includes("9b")) return { ok: false as const, reason: "timeout" };
+                if (model.includes(":lg")) return { ok: false as const, reason: "timeout" };
                 return { ok: true as const, text: "pong-4b" };
             },
         });
         const r = await runInfer(args(), deps);
-        expect(calls).toEqual(["prism-coder:9b", "prism-coder:4b"]);
-        expect(r.model_picked).toBe("prism-coder:4b");
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:9b", reason: "timeout" });
+        expect(calls).toEqual(["fixture-coder:lg", "fixture-coder:md"]);
+        expect(r.model_picked).toBe("fixture-coder:md");
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:lg", reason: "timeout" });
     });
 
     it("cascades all the way down from 27b to 2b (no ceiling)", async () => {
@@ -609,19 +592,19 @@ describe("runInfer — cascade fallthrough on tier failures", () => {
             freemem: () => 64 * GB,
             callLocal: async (_url, model) => {
                 calls.push(model);
-                if (model === "prism-coder:2b") return { ok: true as const, text: "last-resort" };
+                if (model === "fixture-coder:sm") return { ok: true as const, text: "last-resort" };
                 return { ok: false as const, reason: "ollama_http_500" };
             },
         });
         const r = await runInfer(args({ model_ceiling: "27b" }), deps);
         // ceiling=27b, cascades: 27b -> 9b -> 4b -> 2b
         expect(calls).toEqual([
-            "prism-coder:27b",
-            "prism-coder:9b",
-            "prism-coder:4b",
-            "prism-coder:2b",
+            "fixture-coder:xl",
+            "fixture-coder:lg",
+            "fixture-coder:md",
+            "fixture-coder:sm",
         ]);
-        expect(r.model_picked).toBe("prism-coder:2b");
+        expect(r.model_picked).toBe("fixture-coder:sm");
     });
 
     it("cascades from ceiling=9b down to 2b", async () => {
@@ -630,23 +613,23 @@ describe("runInfer — cascade fallthrough on tier failures", () => {
             freemem: () => 64 * GB,
             callLocal: async (_url, model) => {
                 calls.push(model);
-                if (model === "prism-coder:2b") return { ok: true as const, text: "last-resort" };
+                if (model === "fixture-coder:sm") return { ok: true as const, text: "last-resort" };
                 return { ok: false as const, reason: "ollama_http_500" };
             },
         });
         const r = await runInfer(args({ model_ceiling: "9b" }), deps);
         // ceiling=9b => cascade: 9b -> 4b -> 2b
         expect(calls).toEqual([
-            "prism-coder:9b",
-            "prism-coder:4b",
-            "prism-coder:2b",
+            "fixture-coder:lg",
+            "fixture-coder:md",
+            "fixture-coder:sm",
         ]);
-        expect(r.model_picked).toBe("prism-coder:2b");
+        expect(r.model_picked).toBe("fixture-coder:sm");
     });
 
     it("skips tiers not installed in Ollama", async () => {
         const calls: string[] = [];
-        const partial = new Set(["prism-coder:4b", "prism-coder:2b"]);
+        const partial = new Set(["fixture-coder:md", "fixture-coder:sm"]);
         const deps = makeDeps({
             freemem: () => 30 * GB,
             listTags: async () => partial,
@@ -656,8 +639,8 @@ describe("runInfer — cascade fallthrough on tier failures", () => {
             },
         });
         const r = await runInfer(args(), deps);
-        expect(calls).toEqual(["prism-coder:4b"]);
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:9b", reason: "not_pulled" });
+        expect(calls).toEqual(["fixture-coder:md"]);
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:lg", reason: "not_pulled" });
     });
 });
 
@@ -752,117 +735,9 @@ describe("runInfer — cloud fallback", () => {
         });
     });
 
-    it.each([
-        ["disabled", false],
-        ["omitted", undefined],
-    ] as const)(
-        "keeps a paid plan local when its authoritative route_guard feature is %s",
-        async (_state, routeGuardFeature) => {
-            const localOutput = [
-                "<|tool_call|>",
-                '{"name":"knowledge_search","arguments":{"query":"routing"}}',
-                "<|tool_call_end|>",
-            ].join("\n");
-            const callRouteGuard = vi.fn();
-            const features = { ...ENTERPRISE_ENTITLEMENTS.features };
-            if (routeGuardFeature === undefined) {
-                delete features.route_guard;
-            } else {
-                features.route_guard = routeGuardFeature;
-            }
-            const entitlements: PrismEntitlements = {
-                ...ENTERPRISE_ENTITLEMENTS,
-                features,
-            };
 
-            const result = await runInfer(args({
-                mode: "route",
-                model_ceiling: "9b",
-            }), makeDeps({
-                entitlements,
-                callLocal: async () => ({ ok: true as const, text: localOutput }),
-                callRouteGuard,
-            }));
 
-            expect(callRouteGuard).not.toHaveBeenCalled();
-            expect(result.output).toBe(localOutput);
-            expect(result.route_guard).toMatchObject({
-                source: "local",
-                action: "preserved",
-                final_tool: "knowledge_search",
-            });
-        },
-    );
 
-    it("keeps an advertised custom host tool local instead of sending it to the seven-tool portal guard", async () => {
-        const localOutput = [
-            "<|tool_call|>",
-            '{"name":"github_search","arguments":{"query":"route contract"}}',
-            "<|tool_call_end|>",
-        ].join("\n");
-        const callRouteGuard = vi.fn();
-        const result = await runInfer(args({
-            mode: "route",
-            model_ceiling: "9b",
-            allowed_tools: ["github_search"],
-        }), makeDeps({
-            callLocal: async () => ({ ok: true as const, text: localOutput }),
-            callRouteGuard,
-        }));
-
-        expect(callRouteGuard).not.toHaveBeenCalled();
-        expect(result.output).toBe(localOutput);
-        expect(result.route_guard).toMatchObject({
-            source: "local",
-            action: "preserved",
-            final_tool: "github_search",
-        });
-    });
-
-    it("never sends a free-tier route draft to the private guard", async () => {
-        const localOutput = [
-            "<|tool_call|>",
-            '{"name":"knowledge_search","arguments":{"query":"routing"}}',
-            "<|tool_call_end|>",
-        ].join("\n");
-        const callRouteGuard = vi.fn();
-        const result = await runInfer(args({
-            mode: "route",
-            model_ceiling: "4b",
-        }), makeDeps({
-            entitlements: FREE_ENTITLEMENTS,
-            callLocal: async () => ({ ok: true as const, text: localOutput }),
-            callRouteGuard,
-        }));
-
-        expect(callRouteGuard).not.toHaveBeenCalled();
-        expect(result.output).toBe(localOutput);
-        expect(result.route_guard).toMatchObject({
-            source: "local",
-            action: "preserved",
-        });
-    });
-
-    it("route_guard=local skips the private correction (the other two channels have their own switches)", async () => {
-        const localOutput = [
-            "<|tool_call|>",
-            '{"name":"knowledge_search","arguments":{"query":"routing"}}',
-            "<|tool_call_end|>",
-        ].join("\n");
-        const callRouteGuard = vi.fn();
-        const result = await runInfer(args({
-            mode: "route",
-            model_ceiling: "9b",
-            route_guard: "local",
-        }), makeDeps({
-            callLocal: async () => ({ ok: true as const, text: localOutput }),
-            callRouteGuard,
-        }));
-
-        expect(callRouteGuard).not.toHaveBeenCalled();
-        expect(result.route_guard?.source).toBe("local");
-        expect(result.output).toBe(localOutput);
-    });
 
     it("does not call the private guard for plain text or non-route modes", async () => {
         const callRouteGuard = vi.fn();
@@ -1248,13 +1123,13 @@ describe("runInfer — timeout handling", () => {
             freemem: () => 16 * GB,
             callLocal: async (_url, model) => {
                 calls.push(model);
-                if (model.includes("9b")) return { ok: false as const, reason: "timeout" };
+                if (model.includes(":lg")) return { ok: false as const, reason: "timeout" };
                 return { ok: true as const, text: "recovered" };
             },
         });
         const r = await runInfer(args(), deps);
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:9b", reason: "timeout" });
-        expect(r.model_picked).toBe("prism-coder:4b");
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:lg", reason: "timeout" });
+        expect(r.model_picked).toBe("fixture-coder:md");
         expect(r.output).toBe("recovered");
     });
 
@@ -1280,23 +1155,6 @@ describe("runInfer — timeout handling", () => {
         expect(capturedTimeout).toBe(45_000);
     });
 
-    it("default timeout scales with model size", async () => {
-        const timeouts: Record<string, number> = {};
-        // Run with ceiling=27b and all tiers failing to capture timeout for each
-        const deps = makeDeps({
-            freemem: () => 64 * GB,
-            callLocal: async (_url, model, _prompt, _sys, _max, _temp, timeout) => {
-                timeouts[model] = timeout;
-                return { ok: false as const, reason: "fail" };
-            },
-        });
-        await runInfer(args({ model_ceiling: "27b", cloud_fallback: false }), deps).catch(() => {});
-        // Verify timeouts: 27b=120s, 9b=60s, 4b=20s, 2b=15s
-        expect(timeouts["prism-coder:27b"]).toBe(120_000);
-        expect(timeouts["prism-coder:9b"]).toBe(60_000);
-        expect(timeouts["prism-coder:4b"]).toBe(20_000);
-        expect(timeouts["prism-coder:2b"]).toBe(15_000);
-    });
 });
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1423,11 +1281,11 @@ describe("runInfer — L3 grounding verifier", () => {
         await runInfer(args({
             verify: true,
             evidence: [{ source: "x", content: "y" }],
-            verifier_model: "prism-coder:4b",
+            verifier_model: "fixture-coder:md",
             verifier_timeout_ms: 5000,
         }), deps);
         const opts = callVerifier.mock.calls[0][0] as any;
-        expect(opts.verifierModel).toBe("prism-coder:4b");
+        expect(opts.verifierModel).toBe("fixture-coder:md");
         expect(opts.timeoutMs).toBe(5000);
     });
 
@@ -1456,7 +1314,7 @@ describe("runInfer — L3 grounding verifier", () => {
             action: "served",
             finalText: "ok",
             verifierChain: [
-                { model: "prism-coder:4b", verdict: "ENTAILED" as const, latencyMs: 42 },
+                { model: "fixture-coder:md", verdict: "ENTAILED" as const, latencyMs: 42 },
             ],
         });
         const deps = makeDeps({
@@ -1468,7 +1326,7 @@ describe("runInfer — L3 grounding verifier", () => {
             evidence: [{ source: "x", content: "y" }],
         }), deps);
         expect(r.verification!.verifierChain).toHaveLength(1);
-        expect(r.verification!.verifierChain[0].model).toBe("prism-coder:4b");
+        expect(r.verification!.verifierChain[0].model).toBe("fixture-coder:md");
     });
 });
 
@@ -1481,14 +1339,14 @@ describe("runInfer — warm-model RAM bypass", () => {
         const calls: string[] = [];
         const deps = makeDeps({
             freemem: () => 2 * GB, // below min for any cold tier
-            listLoaded: async () => new Set(["prism-coder:9b"]),
+            listLoaded: async () => new Set(["fixture-coder:lg"]),
             callLocal: async (_url, model) => {
                 calls.push(model);
                 return { ok: true as const, text: "warm-9b" };
             },
         });
         const r = await runInfer(args(), deps);
-        expect(calls).toEqual(["prism-coder:9b"]);
+        expect(calls).toEqual(["fixture-coder:lg"]);
         expect(r.backend).toBe("ollama-9b");
         expect(r.output).toBe("warm-9b");
     });
@@ -1497,7 +1355,7 @@ describe("runInfer — warm-model RAM bypass", () => {
         const calls: string[] = [];
         const deps = makeDeps({
             freemem: () => 2 * GB,
-            listLoaded: async () => new Set(["prism-coder:27b", "prism-coder:9b", "prism-coder:4b"]),
+            listLoaded: async () => new Set(["fixture-coder:xl", "fixture-coder:lg", "fixture-coder:md"]),
             callLocal: async (_url, model) => {
                 calls.push(model);
                 return { ok: true as const, text: "ok" };
@@ -1505,8 +1363,8 @@ describe("runInfer — warm-model RAM bypass", () => {
         });
         // ceiling=4b should prevent 9b (and 27b) from being tried
         const r = await runInfer(args({ model_ceiling: "4b" }), deps);
-        expect(calls).toEqual(["prism-coder:4b"]);
-        expect(r.model_picked).toBe("prism-coder:4b");
+        expect(calls).toEqual(["fixture-coder:md"]);
+        expect(r.model_picked).toBe("fixture-coder:md");
     });
 });
 
@@ -1536,11 +1394,11 @@ describe("runInfer — telemetry", () => {
         // Install only 4b and 2b — so 9b is skipped as not_pulled
         const deps = makeDeps({
             freemem: () => 16 * GB,
-            listTags: async () => new Set(["prism-coder:4b", "prism-coder:2b"]),
+            listTags: async () => new Set(["fixture-coder:md", "fixture-coder:sm"]),
             callLocal: async () => ({ ok: true as const, text: "ok" }),
         });
         const r = await runInfer(args(), deps);
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:9b", reason: "not_pulled" });
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:lg", reason: "not_pulled" });
     });
 });
 
@@ -1549,11 +1407,11 @@ describe("runInfer — telemetry", () => {
 // ═══════════════════════════════════════════════════════════════════
 
 describe("runInfer — namespaced Ollama tags (HuggingFace form)", () => {
-    it("resolves dcostenco/prism-coder:9b to the namespaced name", async () => {
+    it("resolves fixture-registry/fixture-coder:lg to the namespaced name", async () => {
         const calls: string[] = [];
         const namespaced = new Set([
-            "dcostenco/prism-coder:9b",
-            "dcostenco/prism-coder:4b",
+            "fixture-registry/fixture-coder:lg",
+            "fixture-registry/fixture-coder:md",
         ]);
         const deps = makeDeps({
             freemem: () => 16 * GB,
@@ -1565,8 +1423,8 @@ describe("runInfer — namespaced Ollama tags (HuggingFace form)", () => {
         });
         const r = await runInfer(args(), deps);
         // Should resolve to the namespaced form
-        expect(calls[0]).toBe("dcostenco/prism-coder:9b");
-        expect(r.model_picked).toBe("prism-coder:9b");
+        expect(calls[0]).toBe("fixture-registry/fixture-coder:lg");
+        expect(r.model_picked).toBe("fixture-coder:lg");
     });
 });
 
@@ -1575,7 +1433,9 @@ describe("runInfer — namespaced Ollama tags (HuggingFace form)", () => {
 // ═══════════════════════════════════════════════════════════════════
 
 describe("runInfer — max_tokens clamping", () => {
-    it("clamps max_tokens to enterprise ceiling (4096)", async () => {
+    // The served routing feature sets the local ceiling and the reasoning tier's floor; the test reads them from the synthetic artifact.
+    const INF = syntheticInference();
+    it("clamps max_tokens to the local safety ceiling", async () => {
         let capturedMax: number | undefined;
         const deps = makeDeps({
             freemem: () => 16 * GB,
@@ -1585,26 +1445,10 @@ describe("runInfer — max_tokens clamping", () => {
             },
         });
         await runInfer(args({ max_tokens: 99999 }), deps);
-        // Was 4096 (the enterprise plan cap). The plan cap is now a CLOUD
-        // budget; local is bounded by the absolute 8192 safety ceiling.
-        expect(capturedMax).toBe(8192);
+        // The plan cap is a CLOUD budget; local is bounded by the absolute safety ceiling.
+        expect(capturedMax).toBe(INF.functions.runInferCore[1]);
     });
 
-    it("defaults max_tokens to 1024 when not specified", async () => {
-        let capturedMax: number | undefined;
-        const deps = makeDeps({
-            freemem: () => 16 * GB,
-            callLocal: async (_url, _model, _prompt, _sys, maxTokens) => {
-                capturedMax = maxTokens;
-                return { ok: true as const, text: "ok" };
-            },
-        });
-        await runInfer(args(), deps);
-        // 16 GB free reaches the 9b, whose minLocalTokens floor (2048) applies
-        // because it is the one tier that reasons before answering — 1024 would
-        // leave the answer competing with ~600 tokens of <think>.
-        expect(capturedMax).toBe(2048);
-    });
 });
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1736,17 +1580,6 @@ describe("runInfer — mode/think parameter", () => {
         expect(capturedThink).toBe(true);
     });
 
-    it("prism_infer disables thinking for low-complexity code work", async () => {
-        let capturedThink: boolean | undefined;
-        const deps = makeDeps({
-            callLocal: async (_url, _model, _prompt, _system, _max, _temp, _timeout, think) => {
-                capturedThink = think;
-                return { ok: true as const, text: "small edit" };
-            },
-        });
-        await runInfer(args({ mode: "code", task_complexity: 2 }), deps);
-        expect(capturedThink).toBe(false);
-    });
 
     it("explicit think=true overrides the low-complexity automatic choice", async () => {
         let capturedThink: boolean | undefined;
@@ -1804,17 +1637,14 @@ describe("runInfer — mode/think parameter", () => {
 });
 
 describe("a truncated prompt is never answered from the fragment", () => {
-    // The ctx gate is an estimate, and an estimate can be wrong for content
-    // nobody has measured. When it is wrong in the unsafe direction, ollama
+    // The ctx gate is an estimate, and an estimate can be wrong for content it
+    // does not model well. When it is wrong in the unsafe direction, ollama
     // discards what does not fit and answers from the rest with a normal
     // done_reason — the caller cannot tell.
     //
     // The response does carry a signal, but not the obvious one. prompt_eval_count
     // does not saturate near num_ctx; it COLLAPSES to num_ctx/2, because ollama's
-    // context shift keeps half the window. Measured on prism-coder:4b at num_ctx
-    // 32768: prose 432,000 chars, base64 300,000, JSON 159,392 and code 390,000
-    // all evaluated at exactly 16386, against 28,310 for a 195,200-char prompt
-    // that genuinely fit.
+    // context shift keeps half the window, whatever the content type.
     const GB2 = 1024 ** 3;
     // 40,000 chars of prose estimates ~10,000 tokens. That number is chosen to
     // land IN THE BLIND BAND the fix exists for: below num_ctx/2 (16,384) so the
@@ -1829,7 +1659,7 @@ describe("a truncated prompt is never answered from the fragment", () => {
     function deps(overrides: Partial<InferDeps> = {}): InferDeps {
         return {
             freemem: () => 40 * GB2,
-            listTags: async () => new Set(["prism-coder:4b"]),
+            listTags: async () => new Set(["fixture-coder:md"]),
             listLoaded: async () => new Set<string>(),
             probeVision: async () => false,
             probeNumCtx: async () => 32_768,

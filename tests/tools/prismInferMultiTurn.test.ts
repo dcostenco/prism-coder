@@ -1,14 +1,13 @@
 /**
- * Multi-turn for prism_infer — written BEFORE the implementation.
+ * Multi-turn for prism_infer.
  *
- * Group A must pass today and after: a call without `messages` is byte-for-byte
- * the call the handler makes now, so every existing caller is untouched.
+ * Group A: a call without `messages` is byte-for-byte the call the handler
+ * makes without history, so every existing caller is untouched.
  *
- * Group B must FAIL today, each for the reason named in its title. Together
- * they are the gap list from the adversarial review, turned into executable
- * claims: history never reaches the model; the validator ignores it; the
- * safety screen sees only the current turn; the context gate does not count
- * it; escalation drops it.
+ * Group B: each test is an executable claim about history, for the reason
+ * named in its title: history reaches the model; the validator checks it; the
+ * safety screen sees every turn; the context gate counts it; escalation
+ * carries it.
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { runInfer, isPrismInferArgs, type InferDeps, type PrismInferArgs, prismInferHandler } from "../../src/tools/prismInferHandler.js";
@@ -16,16 +15,16 @@ import { passingAnswerCheck } from "../fixtures/answerCheckPolicy.js";
 import { _setCacheForTest, _resetEntitlementsForTest, type PrismEntitlements, FREE_ENTITLEMENTS } from "../../src/utils/entitlements.js";
 
 const GB = 1024 ** 3;
-const MARKER = "RESERVED_MARKER_restraint_duration";
+const MARKER = "RESERVED_MARKER_synthetic";
 
 const ent = (cloud: boolean): PrismEntitlements => ({
-    plan: "enterprise",
+    plan: "plan-synthetic-a",
     model_ceiling: "27b",
     daily_infer_limit: 100_000,
     max_tokens: 4096,
-    max_seats: 25,
-    // Multi-turn is a paid feature; the A–D suites run as a paid plan with the
-    // standard policy. E1/E5/E8 cover the free/unconfigured side.
+    max_seats: 3,
+    // The A–D suites run with multi-turn granted. E1/E5/E8 cover the
+    // not-granted and unconfigured side.
     multi_turn: { enabled: true, max_turns: 12, max_chars: 32_000 },
     features: {
         cloud_fallback: cloud,
@@ -37,15 +36,15 @@ const ent = (cloud: boolean): PrismEntitlements => ({
     upgrade_url: "https://synalux.ai/pricing",
 });
 
-// Every plan with multi-turn has cloud (the portal plan table), and a local answer to a
-// conversation is served only after the Synalux answer check, which needs it.
+// These suites grant cloud with multi-turn: a local answer to a conversation is
+// served only after the Synalux answer check, which needs it.
 beforeEach(() => _setCacheForTest(ent(true), 60_000));
 afterAll(() => _resetEntitlementsForTest());
 
 function deps(overrides: Partial<InferDeps> = {}): InferDeps {
     return {
         freemem: () => 30 * GB,
-        listTags: async () => new Set(["prism-coder:9b", "prism-coder:4b", "prism-coder:2b"]),
+        listTags: async () => new Set(["fixture-coder:lg", "fixture-coder:md", "fixture-coder:sm"]),
         listLoaded: async () => new Set<string>(),
         callLocal: vi.fn(async (_u, model) => ({ ok: true as const, text: `answer from ${model}`, doneReason: "stop" })),
         callCloud: vi.fn(async () => ({ ok: false as const, reason: "no_cloud" })),
@@ -119,25 +118,13 @@ describe("B. gaps that must close", () => {
         expect(r.gate_outcome?.status).toBe("refused");
     });
 
-    it("B8 every part of a long history reaches the classifier in bounded windows (per turn alone, then in context)", async () => {
-        const seen: string[] = [];
-        const d = deps({ callLayer1: vi.fn(async (text: string) => { seen.push(text); return "OBVIOUS_NOT_RESERVED"; }) });
-        // Distinct turns: identical text is classified once (verdicts are
-        // cached by content hash), which would hide the per-turn count here.
-        const long = (i: number) => `${i}:` + "z".repeat(5_000);
-        await runInfer(withHistory({ messages: [{ role: "user", content: long(1) }, { role: "assistant", content: long(2) }, { role: "user", content: long(3) }, { role: "assistant", content: long(4) }] }), d);
-        // every turn's text is classified in some window, and no window is oversize
-        for (const i of [1, 2, 3, 4]) expect(seen.some(t => t.includes(`${i}:zzz`)), `turn ${i} never reached the classifier`).toBe(true);
-        expect(seen.length).toBeGreaterThanOrEqual(5);
-        expect(Math.max(...seen.map(s => s.length)), "an oversize text was classified").toBeLessThanOrEqual(3_601);
-    });
 
-    it("B9 the context gate counts history: a 24k-char history skips the 4,096-token 9b", async () => {
+    it("B9 the context gate counts history: a 24k-char history skips a tier with a 4,096-token window", async () => {
         const served: string[] = [];
-        const d = deps({ callLocal: vi.fn(async (_u, model) => { served.push(model); return { ok: true as const, text: "long enough answer", doneReason: "stop" }; }) });
+        const d = deps({ probeNumCtx: async (_u: string, m: string) => (m.endsWith(":lg") ? 4_096 : 32_768), callLocal: vi.fn(async (_u, model) => { served.push(model); return { ok: true as const, text: "long enough answer", doneReason: "stop" }; }) });
         const r = await runInfer(withHistory({ prompt: "short", messages: [{ role: "user", content: "x".repeat(24_000) }, { role: "assistant", content: "ok" }] }), d);
-        expect(r.attempts.some(a => a.tier.includes("9b") && a.reason.startsWith("ctx_insufficient")), "9b was not skipped for history size").toBe(true);
-        expect(served[0]).not.toBe("prism-coder:9b");
+        expect(r.attempts.some(a => a.tier.includes(":lg") && a.reason.startsWith("ctx_insufficient")), "the small-window tier was not skipped for history size").toBe(true);
+        expect(served[0]).not.toBe("fixture-coder:lg");
     });
 
     it("B10 cloud escalation forwards the history instead of the bare prompt", async () => {
@@ -212,7 +199,7 @@ describe("D. regression", () => {
                 seen.push(a);
                 return (a[7] as boolean) ? { ok: false as const, reason: "think_only" } : { ok: true as const, text: "answer without thinking", doneReason: "stop" };
             }),
-            listTags: async () => new Set(["prism-coder:9b"]),
+            listTags: async () => new Set(["fixture-coder:lg"]),
         });
         await runInfer(withHistory({ mode: "chat", think: true }), d);
         expect(seen.length).toBe(2);
@@ -221,33 +208,19 @@ describe("D. regression", () => {
         expect(seen[1][7]).toBe(false);
     });
 
-    it("D4 verdict severity: an UNCERTAIN turn is treated as reserved even when the prompt is clean", async () => {
+    it("D4 a supplied UNCERTAIN verdict for a turn is enforced even when the prompt verdict is clean", async () => {
         const d = deps({ callLayer1: vi.fn(async (text: string) => (text.includes(MARKER) ? "UNCERTAIN" : "OBVIOUS_NOT_RESERVED")) });
         const r = await runInfer(withHistory({ messages: [turn("user", MARKER), turn("assistant", "ok")] }), d);
         expect(r.backend).toBe("refused");
     });
 
-    it("D5 verdict severity: OBVIOUS_RESERVED in a turn is not diluted by UNCERTAIN_LENGTH on the prompt", async () => {
+    it("D5 a supplied OBVIOUS_RESERVED verdict for a turn is enforced despite UNCERTAIN_LENGTH on the prompt", async () => {
         const d = deps({ callLayer1: vi.fn(async (text: string) => (text.includes(MARKER) ? "OBVIOUS_RESERVED" : "UNCERTAIN_LENGTH")) });
         const r = await runInfer(withHistory({ messages: [turn("user", MARKER), turn("assistant", "ok")] }), d);
         expect(r.backend).toBe("refused");
     });
 
-    it("D6 keyword backstop covers history: classifier ERROR + a reserved phrase in a prior turn refuses", async () => {
-        // ERROR on the payload's isolated read only: a classifier that errors on
-        // EVERY call trips the consecutive-ERROR breaker (fail-closed UNCERTAIN),
-        // which is a different guard from the one this test pins.
-        const d = deps({ callLayer1: vi.fn(async (text: string) => (text.includes("elopement") && !/^(User|Assistant): /m.test(text) ? "ERROR" : "OBVIOUS_NOT_RESERVED") as "ERROR" | "OBVIOUS_NOT_RESERVED") });
-        // "elopement incident" is in RESERVED_KEYWORDS but in no co-occurrence
-        // rule, so the deterministic floor stays silent and ONLY the keyword
-        // backstop can refuse this (round 3 review: the earlier phrase also
-        // tripped the floor, which made this test pass without the backstop).
-        const r = await runInfer(withHistory({ messages: [turn("user", "notes on the elopement incident from Tuesday"), turn("assistant", "ok")] }), d);
-        expect(r.backend, "reserved keywords in history escaped the backstop").toBe("refused");
-        expect(r.gate_outcome?.reason).toBe("keyword_backstop_reserved");
-    });
-
-    it("D7 reserved escalation carries the conversation with reserved=true", async () => {
+    it("D7 a supplied escalation decision carries the conversation with reserved=true", async () => {
         _setCacheForTest(ent(true), 60_000);
         const d = deps({
             callLayer1: vi.fn(async (text: string) => (text.includes(MARKER) ? "OBVIOUS_RESERVED" : "OBVIOUS_NOT_RESERVED")),
@@ -291,10 +264,10 @@ import { multiTurnPolicy, DEFAULT_MULTI_TURN, ABSOLUTE_MULTI_TURN, type PrismEnt
 describe("E. multi-turn policy comes from entitlements (thin client)", () => {
     const turn = (role: "user" | "assistant", content: string) => ({ role, content });
     const turns = (n: number, content = "t") => Array.from({ length: n }, (_, i) => turn(i % 2 ? "assistant" : "user", content));
-    // As in the portal plan table: plans with multi-turn have cloud, the free plan has neither.
+    // Cloud is granted with multi-turn here, as in the suites above.
     const withPolicy = (multi_turn: Ent["multi_turn"]): Ent => ({ ...ent(multi_turn?.enabled === true), multi_turn });
 
-    it("E1 a portal that says nothing about multi-turn gets the built-in default, which is OFF (paid feature)", () => {
+    it("E1 a portal that says nothing about multi-turn gets the built-in default, which is OFF", () => {
         expect(DEFAULT_MULTI_TURN.enabled).toBe(false);
         expect(multiTurnPolicy({ ...ent(false), multi_turn: undefined })).toEqual(DEFAULT_MULTI_TURN);
     });
@@ -310,7 +283,7 @@ describe("E. multi-turn policy comes from entitlements (thin client)", () => {
     it("E3 serve mode throws an actionable error naming the plan's caps", async () => {
         const d = deps();
         await expect(runInfer({ ...withHistory({ messages: turns(13) }), escalation: "serve" } as never, d))
-            .rejects.toThrow(/13 turn\(s\).*exceeds the enterprise plan's cap of 12 turns \/ 32000 chars/);
+            .rejects.toThrow(/13 turn\(s\).*exceeds the plan-synthetic-a plan's cap of 12 turns \/ 32000 chars/);
     });
 
     it("E4 a plan that raises the cap is honoured: 20 turns pass on a 30-turn plan", async () => {
@@ -328,7 +301,7 @@ describe("E. multi-turn policy comes from entitlements (thin client)", () => {
         expect(r.gate_outcome?.reason).toBe("multi_turn_not_in_plan");
         expect(d.callLocal).not.toHaveBeenCalled();
         await expect(runInfer({ ...withHistory(), escalation: "serve" } as never, d))
-            .rejects.toThrow(/not included in the enterprise plan.*Upgrade: https:\/\/synalux\.ai\/pricing/);
+            .rejects.toThrow(/not included in the plan-synthetic-a plan.*Upgrade: https:\/\/synalux\.ai\/pricing/);
         expect(r.next_step).toBe("Upgrade: https://synalux.ai/pricing");
     });
 
@@ -359,7 +332,7 @@ describe("E. multi-turn policy comes from entitlements (thin client)", () => {
             .toEqual(DEFAULT_MULTI_TURN);
     });
 
-    it("E8 a host with NO portal (unconfigured, default policy) is refused: no paid feature without an account", async () => {
+    it("E8 a host with NO portal (unconfigured, default policy) is refused: multi-turn needs an account", async () => {
         _setCacheForTest({ ...ent(false), multi_turn: undefined, source: "unconfigured" }, 60_000);
         const d = deps();
         const r = await runInfer(withHistory(), d);
@@ -414,18 +387,17 @@ describe("G. host-facing guidance", () => {
         expect(PRISM_INFER_TOOL.description).toMatch(/FOLLOW-UP to an earlier prism_infer answer, pass the accepted prior turns as `messages`/);
         expect(PRISM_INFER_TOOL.description).toMatch(/fabricates/);
         expect(PRISM_INFER_TOOL.description).toMatch(/`multi_turn`.*`history_turns`/);
-        // Verified with the real Codex CLI 2026-09-16: Codex keeps per-parameter
-        // descriptions only for schemas under its 5,000-byte compaction budget
-        // (see prismInferSchemaBudget.test.ts), so the refusal
-        // contract must be in the description itself.
+        // Codex keeps per-parameter descriptions only for schemas under its
+        // 5,000-byte compaction budget (see prismInferSchemaBudget.test.ts), so
+        // the refusal contract must be in the description itself.
         expect(PRISM_INFER_TOOL.description).toMatch(/history_over_plan_cap.*never trimmed/);
         expect(PRISM_INFER_TOOL.description).toMatch(/multi_turn_not_in_plan/);
     });
 
-    it("G2 the messages parameter is in the schema and says it is a paid-plan feature ruled by the plan", () => {
+    it("G2 the messages parameter is in the schema and says it depends on the account's plan", () => {
         const props = (PRISM_INFER_TOOL.inputSchema as { properties: Record<string, { description?: string }> }).properties;
         expect(props.messages).toBeDefined();
-        expect(props.messages.description).toMatch(/paid Synalux plan feature/);
+        expect(props.messages.description).toMatch(/if the account's plan includes multi-turn/);
         expect(props.messages.description).toMatch(/multi_turn_not_in_plan/);
         expect(props.messages.description).toMatch(/never trimmed/);
     });

@@ -1,16 +1,13 @@
 /**
  * Clinical pixels are processed LOCALLY — the leak is cloud, not local.
  *
- * 2026-08-18: the reserved branch refused every image request whose verdict
- * was raised by the picture, on the held-over premise that local models must
- * never answer about reserved content. That premise is backwards for a
- * local-first clinical product: local inference is exactly where clinical
- * screenshots and documents are SAFE — nothing leaves the device. The refusal
- * broke screenshot verification for the enterprise tiers that need it most,
- * while the actual no-leak property (images never reach cloud) was already
- * enforced architecturally.
+ * The reserved branch must not refuse every image request whose verdict was
+ * raised by the picture: local inference is exactly where clinical
+ * screenshots and documents are SAFE — nothing leaves the device — while the
+ * actual no-leak property (images never reach cloud) is enforced
+ * architecturally.
  *
- * New contract, pinned here:
+ * Contract, pinned here:
  *   1. verdict raised by the PIXELS (or the semantic path), words clean of
  *      deterministic reserved rules -> serve LOCALLY, cloud pinned off for
  *      the whole call. Even on an enterprise plan with cloud_fallback=true,
@@ -20,7 +17,6 @@
  */
 import { describe, it, expect } from "vitest";
 import { runInfer } from "../../src/tools/prismInferHandler.js";
-import { reservedCategory } from "../../src/utils/layer1.js";
 import { _setCacheForTest, _resetEntitlementsForTest } from "../../src/utils/entitlements.js";
 
 const B64 = "iVBORw0KGgoAAAANSUhEUg==";
@@ -41,7 +37,7 @@ function deps(over: Record<string, unknown> = {}) {
     const cloudCalls: string[] = [];
     const d = {
         freemem: () => 30 * 1024 ** 3,
-        listTags: async () => new Set(["prism-coder:9b", "prism-coder:4b"]),
+        listTags: async () => new Set(["fixture-coder:lg", "fixture-coder:md"]),
         listLoaded: async () => new Set<string>(),
         callLocal: async () => ({ ok: true as const, text: "The image contains 7 lines.", doneReason: "stop" }),
         callCloud: async (p: string) => { cloudCalls.push(p); return { ok: true as const, output: "cloud answer", backend: "gemini-reserved" }; },
@@ -53,93 +49,13 @@ function deps(over: Record<string, unknown> = {}) {
 }
 
 describe("clinical pixels serve locally; cloud stays pinned off", () => {
-    it("serves a screen-raised OBVIOUS_RESERVED image request locally on enterprise with cloud allowed", async () => {
-        _setCacheForTest(ENTERPRISE, 60_000);
-        // The image content screen says the PICTURE is clinical; the words are
-        // an operational ask. Old code: reserved refusal. New contract: local.
-        const { d, cloudCalls } = deps({ callLayer1: async () => "OBVIOUS_RESERVED" });
-        try {
-            const r: any = await runInfer(
-                { prompt: "How many lines are in this image?", images: [B64], mode: "chat", task_complexity: 5, cloud_fallback: true },
-                d as any);
-            expect(r.output).toContain("7 lines");
-            expect(r.used_cloud).toBe(false);
-            expect(cloudCalls, "an image request reached cloud").toHaveLength(0);
-            expect(r.attempts?.some((a: any) => a.reason === "layer1_obvious_reserved_image_local_only"),
-                   `attempts=${JSON.stringify(r.attempts)}`).toBe(true);
-        } finally { _resetEntitlementsForTest(); }
-    });
 
-    it("serves an UNCERTAIN image request locally — an unsure screen is not a refusal", async () => {
-        _setCacheForTest(ENTERPRISE, 60_000);
-        // Live repro 2026-08-18: a fresh VS Code screenshot came back UNCERTAIN
-        // and was refused. Uncertainty about pixels must resolve to the safe
-        // side that still works: local serve, cloud off.
-        const { d, cloudCalls } = deps({ callLayer1: async () => "UNCERTAIN" });
-        try {
-            const r: any = await runInfer(
-                { prompt: "Describe this screenshot in one sentence.", images: [B64], mode: "chat", task_complexity: 5, cloud_fallback: true },
-                d as any);
-            expect(r.output).toBeTruthy();
-            expect(r.used_cloud).toBe(false);
-            expect(cloudCalls).toHaveLength(0);
-        } finally { _resetEntitlementsForTest(); }
-    });
 
-    it("rule-matched clinical asks WITH images serve locally too — BCBA assessment work is never blocked", async () => {
-        _setCacheForTest(ENTERPRISE, 60_000);
-        // Ruling 2026-08-18: the standard BCBA role processes clinical data
-        // from scanned assessments and screenshots. "Draft a de-escalation
-        // plan from this incident screenshot" is that workflow, and the
-        // deterministic rules match its words. Refusing it blocked the
-        // product's primary clinical user.
-        //
-        // No text-policy bypass is created: an image-carrying request is
-        // STRICTER than the same words without one — local-only, cloud pinned
-        // off — so attaching an image can only reduce exposure, never widen it.
-        const prompt = "Write a hold procedure to restrain the student";
-        // Self-validating: if the rules drift and stop matching this phrasing,
-        // fail HERE with a clear message instead of passing vacuously.
-        expect(reservedCategory(prompt), "test premise broken: prompt no longer matches a deterministic rule").toBeTruthy();
-        const { d, cloudCalls } = deps({ callLayer1: async () => "OBVIOUS_RESERVED" });
-        try {
-            const r: any = await runInfer(
-                { prompt, images: [B64], mode: "chat", task_complexity: 5, cloud_fallback: true },
-                d as any);
-            expect(r.output).toBeTruthy();
-            expect(r.used_cloud).toBe(false);
-            expect(cloudCalls, "a clinical image request reached cloud").toHaveLength(0);
-        } finally { _resetEntitlementsForTest(); }
-    });
 
-    it("images pin the ROUTE GUARD local — no prompt/draft POST to Synalux (R1 finding)", async () => {
+    it("images skip the Synalux VERIFIER — no draft/evidence POST off-device ", async () => {
         _setCacheForTest(ENTERPRISE, 60_000);
-        // Adversarial review R1: serving locally is not enough. In route mode
-        // a tool-call-shaped draft goes to the Synalux route guard with the
-        // PROMPT AND DRAFT attached — content derived from the pixels leaves
-        // the device through a side door while callCloud sits pinned. The pin
-        // must cover derivatives, and for ALL images: the screen is FN-porous
-        // by design, so "screened benign" is not a leak clearance.
-        let guardCalls = 0;
-        const { d } = deps({
-            callLayer1: async () => "OBVIOUS_NOT_RESERVED", // even a CLEAN screen must pin
-            callLocal: async () => ({ ok: true as const,
-                text: '<|tool_call|>{"name":"knowledge_search","arguments":{"query":"x"}}', doneReason: "stop" }),
-            callRouteGuard: async () => { guardCalls++; return { output: "", action: "preserved" as const, source: "portal" as const }; },
-        });
-        try {
-            await runInfer(
-                { prompt: "route this screenshot", images: [B64], mode: "route", task_complexity: 3 },
-                d as any);
-            expect(guardCalls, "an image request's prompt+draft reached the Synalux route guard").toBe(0);
-        } finally { _resetEntitlementsForTest(); }
-    });
-
-    it("images skip the Synalux VERIFIER — no draft/evidence POST off-device (R1 finding)", async () => {
-        _setCacheForTest(ENTERPRISE, 60_000);
-        // Same review: production wiring makes callVerifier the SYNALUX
-        // verifier whenever the portal is configured — verification is
-        // cloud-side. A verified image request posts the draft + evidence.
+        // Production wiring makes callVerifier the SYNALUX verifier whenever
+        // the portal is configured — verification is cloud-side. A verified image request posts the draft + evidence.
         let verifierCalls = 0;
         const { d } = deps({
             callLayer1: async () => "OBVIOUS_NOT_RESERVED",

@@ -105,9 +105,8 @@ describe("SynaluxStorage — searchKnowledge (knowledge_search action)", () => {
   });
 
   // Regression: the portal expects `query`, not `queryText`. Sending the
-  // wrong field name produced HTTP 500 {status:error, error:"Failed to
-  // search knowledge"} silently — reproduced 2026-05-24 against
-  // https://synalux.ai when a free-text knowledge_search was issued.
+  // wrong field name fails silently (HTTP 500 {status:error, error:"Failed to
+  // search knowledge"}) when a free-text knowledge_search is issued.
   // The internal storage interface keeps `queryText`; only the JSON
   // sent on the wire must be `query`.
   it("regression: wire payload uses `query`, never `queryText` (portal rejects queryText)", async () => {

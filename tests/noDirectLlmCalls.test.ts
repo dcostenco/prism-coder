@@ -9,16 +9,11 @@ import { fileURLToPath } from "node:url";
  * A thin `POST /api/chat` helper skips the entitlement ceiling, the RAM gate,
  * the tier walk and fallback, the quality gate, the hard-truncation retry, the
  * per-tier thinking policy and token floor, the route contract, and the Layer 1
- * reserved-content classifier. Three handlers did exactly that — task routing,
- * ledger compaction, and entity extraction — each hardcoding `prism-coder:9b`,
- * which is the tier with the most special handling of the four: the only one
- * that needs think=true, the only one with a token floor, and the one whose
- * envelope the route parser could not read until 2026-08-15.
+ * reserved-content classifier. Handlers must not hardcode a tier and call the
+ * model directly.
  *
- * The audit that found them initially reported TWO, because it grepped for
- * `import ... from`. nerExtractor.ts used `await import(...)`, so a static
- * import grep never saw it. This test matches the module specifier itself,
- * which catches both forms.
+ * A static `import ... from` grep misses `await import(...)`, so this test
+ * matches the module specifier itself, which catches both forms.
  */
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));

@@ -1,0 +1,72 @@
+{
+ "evaluator": "model-catalogue/1",
+ "version": 2,
+ "ollama": {
+  "registry_namespace": "fixture-registry/fixture-coder",
+  "local_family": "fixture-coder",
+  "models": [
+   {
+    "tag": "fixture-coder:xl",
+    "sizeClass": "27b",
+    "roles": [
+     "tier"
+    ]
+   },
+   {
+    "tag": "fixture-coder:lg",
+    "sizeClass": "9b",
+    "roles": [
+     "tier",
+     "classifier"
+    ]
+   },
+   {
+    "tag": "fixture-coder:md",
+    "sizeClass": "4b",
+    "roles": [
+     "tier",
+     "second_read",
+     "default"
+    ]
+   },
+   {
+    "tag": "fixture-coder:sm",
+    "sizeClass": "2b",
+    "roles": [
+     "tier"
+    ]
+   }
+  ]
+ },
+ "omlx": {
+  "models": [
+   {
+    "id": "fixture-classifier-weights",
+    "repo": "fixture-org/fixture-classifier-weights",
+    "revision": "1111111111111111111111111111111111111111",
+    "label": "Fixture classifier",
+    "approximateGB": 7,
+    "role": "classifier"
+   },
+   {
+    "id": "fixture-coder-weights",
+    "repo": "fixture-org/fixture-coder-weights",
+    "revision": "2222222222222222222222222222222222222222",
+    "label": "Fixture coder",
+    "approximateGB": 14,
+    "role": "coder"
+   }
+  ]
+ },
+ "ceiling_size_classes": [
+  "2b",
+  "4b",
+  "9b",
+  "27b"
+ ],
+ "embedding": {
+  "model": "fixture-embedding-model",
+  "dimensions": 768,
+  "task_type": "FIXTURE_SIMILARITY"
+ }
+}

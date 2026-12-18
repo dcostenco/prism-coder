@@ -7,7 +7,7 @@
  * The notice closes that gap at the only place every user reliably looks —
  * the first turn of a session.
  *
- * Split enforced by design review (2026-08-14):
+ * Split enforced by design:
  *  - `getUpdateNotice` is CACHE-ONLY. It runs on the prompt-critical path
  *    (session_bootstrap) and must never touch the npm registry.
  *  - `refreshUpdateCache` is the async half. Server startup kicks it

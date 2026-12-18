@@ -226,10 +226,9 @@ export async function restoreFromBackup(
 
         // Release the live connection BEFORE swapping the file underneath it.
         //
-        // NOT a platform workaround. Measured on windows-x64 (2026-08-05):
-        // overwriting the database while a connection is open SUCCEEDS on
-        // every platform — SQLite shares the file for reading and writing,
-        // and only unlink/rename are blocked. So restore was never broken.
+        // NOT a platform workaround: overwriting the database while a
+        // connection is open succeeds on every platform — SQLite shares the
+        // file for reading and writing, and only unlink/rename are blocked.
         //
         // The reason is correctness: replacing a database file beneath a live
         // connection leaves that connection pointing at bytes it did not

@@ -30,7 +30,7 @@
  *
  * REQUIREMENTS:
  *   - A text provider must be configured (skips gracefully if not)
- *   - Uses gemini-2.5-flash for speed (~2-3s per merge)
+ *   - Uses the configured text provider's default model
  * ═══════════════════════════════════════════════════════════════════
  */
 

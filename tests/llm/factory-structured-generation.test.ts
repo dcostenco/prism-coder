@@ -172,3 +172,50 @@ describe('provider structured generation requests', () => {
     await expect(response(limit).generateText('Ordinary text.')).resolves.toBe(body);
   });
 });
+
+describe('a mandatory safety policy missing: the configured provider and a Factory step generate nothing (S3 route contract)', () => {
+  it('a Factory step with an explicit model refuses with safety_policy_absent before any model request', async () => {
+    const { reloadThinPolicies, unloadThinPolicy } = await import('../fixtures/thinPolicySynthetic.js');
+    unloadThinPolicy('safety_gate');
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const result = await invokeClawAgent({ objective: 'Local fixture', maxIterations: 1, modelOverride: 'fixture-model' },
+        { id: 'local-fixture', current_step: 'PLAN', project: 'fixture' } as any);
+      expect(result).toMatchObject({ success: false, resultText: expect.stringMatching(/^safety_policy_absent: .*safety_gate/) });
+      expect(create).not.toHaveBeenCalled();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); await reloadThinPolicies(); }
+  });
+  it('the configured text provider refuses to generate, and reaches the provider once the policy is verified', async () => {
+    const { reloadThinPolicies, unloadThinPolicy } = await import('../fixtures/thinPolicySynthetic.js');
+    const { getLLMProvider, _resetLLMProvider } = await import('../../src/utils/llm/factory.js');
+    unloadThinPolicy('layer1_rules');
+    vi.stubEnv('PRISM_TEXT_PROVIDER', 'anthropic');
+    _resetLLMProvider();
+    try {
+      const provider = getLLMProvider();
+      await expect(provider.generateText('Write the session note for the visit.')).rejects.toThrow(/^safety_policy_absent: .*layer1_rules/);
+      expect(anthropicCreate).not.toHaveBeenCalled();
+      await reloadThinPolicies();
+      anthropicCreate.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
+      await provider.generateText('Write the session note for the visit.');
+      expect(anthropicCreate).toHaveBeenCalledTimes(1);                         // with the policy verified, the provider is reached
+    } finally { vi.unstubAllEnvs(); _resetLLMProvider(); await reloadThinPolicies(); }
+  });
+  it('the fallback provider (the configured one has no key) is under the same check: Gemini is never asked while the policy is missing', async () => {
+    const { reloadThinPolicies, unloadThinPolicy } = await import('../fixtures/thinPolicySynthetic.js');
+    const { getLLMProvider, _resetLLMProvider } = await import('../../src/utils/llm/factory.js');
+    unloadThinPolicy('safety_gate');
+    policy.key = ''; policy.baseURL = 'https://provider.example.test/v1';     // OpenAI without a key: construction fails, Gemini takes over
+    vi.stubEnv('PRISM_TEXT_PROVIDER', 'openai');
+    _resetLLMProvider();
+    try {
+      const provider = getLLMProvider();
+      await expect(provider.generateText('Write the session note for the visit.')).rejects.toThrow(/^safety_policy_absent: .*safety_gate/);
+      expect(googleGenerate).not.toHaveBeenCalled();
+      await reloadThinPolicies();
+      await provider.generateText('Write the session note for the visit.').catch(() => null);
+      expect(googleGenerate).toHaveBeenCalled();                                // with the policy verified, the fallback is reached
+    } finally { vi.unstubAllEnvs(); _resetLLMProvider(); await reloadThinPolicies(); }
+  });
+});
+

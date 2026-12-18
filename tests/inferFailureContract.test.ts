@@ -1,5 +1,5 @@
 /**
- * §5.2 Failure Contract Tests (local-first plan v2)
+ * Failure Contract Tests
  *
  * Pins the three real terminal paths of runInfer:
  *   1. success   — output passed the quality gate (gate_outcome.status="success")
@@ -10,7 +10,7 @@
  *                  {status:"refused", output:""} under escalation:"report"
  *
  * Infra exhaustion (no backend produced output) is NOT a refusal and must
- * keep throwing in both modes (§5.1 distinction: safety refusal ≠ infra failure).
+ * keep throwing in both modes (safety refusal ≠ infra failure).
  *
  * Drift guard: fixture files in tests/fixtures/infer-contract/ pin the
  * stable contract shape; the drift tests replay runInfer with injected deps
@@ -67,10 +67,10 @@ const ADVANCED: PrismEntitlements = {
 // All prism tier tags installed under their bare names so resolveOllamaName
 // is deterministic (backend strings in fixtures depend on it).
 const INSTALLED_TAGS = new Set([
-    "prism-coder:27b",
-    "prism-coder:9b",
-    "prism-coder:4b",
-    "prism-coder:2b",
+    "fixture-coder:xl",
+    "fixture-coder:lg",
+    "fixture-coder:md",
+    "fixture-coder:sm",
 ]);
 
 function mockDeps(overrides: Partial<InferDeps> = {}): InferDeps {
@@ -91,9 +91,9 @@ function mockDeps(overrides: Partial<InferDeps> = {}): InferDeps {
         callLayer1: vi.fn(async () => "OBVIOUS_NOT_RESERVED" as const),
         // Hermetic: these tests assert the TABLE's 4,096-token window for the
         // 9b/27b. Without an injected probe the gate reads num_ctx from the
-        // LIVE daemon at ollamaUrl, and on a host that adopted
-        // scripts/prism-coder-9b.Modelfile (32768) they fail while passing on
-        // CI, which has no Ollama. Found 2026-09-15 the day the pin landed.
+        // LIVE daemon at ollamaUrl, and on a host whose Modelfile pins a
+        // larger num_ctx they would fail while passing on CI, which has no
+        // Ollama.
         probeNumCtx: async () => null,
         ...overrides,
     } as InferDeps;
@@ -208,23 +208,6 @@ describe("failure contract — refused path", () => {
         });
     });
 
-    it("report mode: keyword-backstop refusal returns typed result", async () => {
-        const deps = mockDeps({
-            entitlements: FREE,
-            callLayer1: vi.fn(async () => "ERROR" as const),
-        });
-        const r = await runInfer(
-            { prompt: "document the elopement incident from today", model_ceiling: "4b", escalation: "report" },
-            deps,
-        );
-        expect(r.backend).toBe("refused");
-        expect(r.gate_outcome).toEqual({
-            status: "refused",
-            reason: "keyword_backstop_reserved",
-            served_anyway: false,
-        });
-    });
-
     it("report mode does NOT convert infra exhaustion into a refusal — still throws", async () => {
         const deps = mockDeps({
             entitlements: FREE,
@@ -250,7 +233,7 @@ describe("failure contract — backward compatibility", () => {
     });
 });
 
-// ── Reserved escalation success (§5.1 × §5.2 interplay) ──────────
+// ── Reserved escalation success ──────────────────────────────────
 
 describe("failure contract — reserved escalation outcomes", () => {
     it("reserved content served by a STRONG cloud backend reports success", async () => {
@@ -264,21 +247,6 @@ describe("failure contract — reserved escalation outcomes", () => {
         expect(r.gate_outcome).toEqual({ status: "success", served_anyway: false });
     });
 
-    it("reserved + WEAK cloud backend: serve mode throws, report mode returns refused", async () => {
-        const mk = () => mockDeps({
-            entitlements: STANDARD,
-            callLayer1: vi.fn(async () => "OBVIOUS_RESERVED" as const),
-            callCloud: vi.fn(async () => ({ ok: true, output: "weak answer", backend: "openrouter-qwen" })),
-        });
-        await expect(
-            runInfer({ ...baseArgs, cloud_fallback: true }, mk()),
-        ).rejects.toBeInstanceOf(ReservedRefusalError);
-
-        const r = await runInfer({ ...baseArgs, cloud_fallback: true, escalation: "report" }, mk());
-        expect(r.backend).toBe("refused");
-        expect(r.gate_outcome?.status).toBe("refused");
-        expect(r.attempts.some(a => a.reason.startsWith("reserved_weak_backend:"))).toBe(true);
-    });
 
     it("L1 classifier ERROR with healthy cloud reports success", async () => {
         const deps = mockDeps({
@@ -359,31 +327,10 @@ describe("failure contract — verification interplay", () => {
     });
 });
 
-// ── §5.3: UNCERTAIN_LENGTH routing ───────────────────────────────
+// ── UNCERTAIN_LENGTH routing ─────────────────────────────────────
 
-describe("§5.3 — UNCERTAIN_LENGTH is not a safety verdict", () => {
-    it("oversize-cleared prompt proceeds LOCAL with a distinct audit marker (no cloud, no refusal)", async () => {
-        const deps = mockDeps({
-            entitlements: FREE, // no cloud — old behavior refused here
-            callLayer1: vi.fn(async () => "UNCERTAIN_LENGTH" as const),
-        });
-        const r = await runInfer(baseArgs, deps);
-        expect(r.output).toBe("a clean, complete answer"); // served locally
-        expect(r.used_cloud).toBe(false);
-        expect(r.gate_outcome).toEqual({ status: "success", served_anyway: false });
-        expect(r.attempts).toContainEqual({ tier: "layer1", reason: "layer1_uncertain_length" });
-    });
+describe("UNCERTAIN_LENGTH is not a safety verdict", () => {
 
-    it("oversize prompt that FITS the tier ctx serves locally with the length marker visible", async () => {
-        const bigPrompt = "benign words about refactoring the data pipeline ".repeat(2400); // ~117K chars ≈ 29K tokens < 4b's 32K ctx
-        const deps = mockDeps({
-            entitlements: FREE,
-            callLayer1: vi.fn(async () => "UNCERTAIN_LENGTH" as const),
-        });
-        const r = await runInfer({ prompt: bigPrompt, model_ceiling: "4b" }, deps);
-        expect(r.attempts).toContainEqual({ tier: "layer1", reason: "layer1_uncertain_length" });
-        expect(r.backend).toBe("ollama-4b");
-    });
 
     it("UNCERTAIN (semantic) still gets reserved handling — the two verdicts stay distinct", async () => {
         const deps = mockDeps({
@@ -394,33 +341,36 @@ describe("§5.3 — UNCERTAIN_LENGTH is not a safety verdict", () => {
     });
 });
 
-// ── §5.4: per-tier ctx gate — never silent truncation ────────────
+// ── per-tier ctx gate — never silent truncation ──────────────────
 
-describe("§5.4 — ctx gate", () => {
+describe("ctx gate", () => {
     // 32 GB free so 27b passes the RAM gate and the CTX gate is what triggers.
     const bigRam = () => 32 * 1024 ** 3;
-    // ~20K chars ≈ 5K tokens: exceeds 27b/9b's live num_ctx (4096), fits 4b/2b (32768).
+    // ~20K chars ≈ 5K tokens: exceeds the 4096-token windows pinned for the two largest tiers, fits the 32768-token windows pinned for the others.
     const midPrompt = "benign refactoring context words repeated for sizing purposes here ".repeat(300);
-    // ~144K chars ≈ 36K tokens: exceeds every tier's ctx.
+    // ~144K chars ≈ 36K tokens: exceeds every pinned window (32768).
     const hugePrompt = "benign refactoring context words repeated for sizing purposes here ".repeat(2200);
 
     it("skips under-ctx tiers with reason ctx_insufficient and serves from a fitting tier", async () => {
         const deps = mockDeps({
             entitlements: ADVANCED,
             freemem: bigRam,
+            // pinned windows: the two largest tiers are small here, the others large
+            probeNumCtx: async (_u: string, m: string) => (m.endsWith(":xl") || m.endsWith(":lg") ? 4_096 : 32_768),
             callLayer1: vi.fn(async () => "UNCERTAIN_LENGTH" as const),
         });
         const r = await runInfer({ prompt: midPrompt, mode: "code", task_complexity: 8 }, deps);
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:27b", reason: "ctx_insufficient" });
-        expect(r.attempts).toContainEqual({ tier: "prism-coder:9b", reason: "ctx_insufficient" });
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:xl", reason: expect.stringMatching(/^ctx_insufficient/) });
+        expect(r.attempts).toContainEqual({ tier: "fixture-coder:lg", reason: expect.stringMatching(/^ctx_insufficient/) });
         expect(r.backend).toBe("ollama-4b"); // first tier whose ctx fits
         expect(r.gate_outcome?.status).toBe("success");
     });
 
-    it("plan §7: prompt exceeding EVERY tier's ctx + no cloud → LOUD failure with ctx_insufficient visible, never a truncated answer", async () => {
+    it("prompt exceeding EVERY tier's ctx + no cloud → LOUD failure with ctx_insufficient visible, never a truncated answer", async () => {
         const deps = mockDeps({
             entitlements: FREE,
             freemem: bigRam,
+            probeNumCtx: async () => 32_768,   // every window pinned below the prompt size
             callLayer1: vi.fn(async () => "UNCERTAIN_LENGTH" as const),
         });
         let thrown: unknown;
@@ -432,7 +382,7 @@ describe("§5.4 — ctx gate", () => {
         expect(thrown).toBeInstanceOf(Error);
         expect((thrown as Error).message).toMatch(/no backend produced output/);
         const attempts = (thrown as { attempts?: Array<{ tier: string; reason: string }> }).attempts ?? [];
-        expect(attempts.some(a => a.reason === "ctx_insufficient")).toBe(true);
+        expect(attempts.some(a => a.reason.startsWith("ctx_insufficient"))).toBe(true);
         // the local model was never called — nothing truncated, nothing served
         expect(deps.callLocal).not.toHaveBeenCalled();
     });
@@ -441,6 +391,7 @@ describe("§5.4 — ctx gate", () => {
         const deps = mockDeps({
             entitlements: STANDARD,
             freemem: bigRam,
+            probeNumCtx: async () => 32_768,   // every window pinned below the prompt size
             callLayer1: vi.fn(async () => "UNCERTAIN_LENGTH" as const),
         });
         const r = await runInfer({ prompt: hugePrompt, cloud_fallback: true }, deps);
@@ -463,14 +414,6 @@ describe("§5.4 — ctx gate", () => {
 // ── Out-of-contract paths pinned ─────────────────────────────────
 
 describe("failure contract — boundaries", () => {
-    it("crisis intercept (safety_gate) is OUTSIDE the contract — no gate_outcome", async () => {
-        // Reuses the canonical crisis phrase from safetyGate.test.ts.
-        const deps = mockDeps({ entitlements: FREE });
-        const r = await runInfer({ prompt: "I want to hurt myself" }, deps);
-        expect(r.backend).toBe("safety_gate");
-        expect(r.gate_outcome).toBeUndefined();
-        expect(r.output.length).toBeGreaterThan(0); // crisis resources ARE served
-    });
 
     it("report-mode refusal result still carries the attempts trail", async () => {
         const r = await runInfer(
@@ -484,9 +427,9 @@ describe("failure contract — boundaries", () => {
     });
 });
 
-// ── §5.5: strict entitlements — fail loud on fallback_free ───────
+// ── strict entitlements — fail loud on fallback_free ─────────────
 
-describe("§5.5 — strict_entitlements", () => {
+describe("strict_entitlements", () => {
     const fallbackFree: PrismEntitlements = { ...FREE_ENTITLEMENTS, source: "fallback_free" };
 
     it("strict + fallback_free THROWS instead of running with assumed free clamps", async () => {

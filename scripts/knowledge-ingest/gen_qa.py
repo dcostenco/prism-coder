@@ -28,7 +28,7 @@ pairs = []
 for i, c in enumerate(chunks):
     try:
         r = client.messages.create(
-            model="claude-haiku-4-5-20251001",
+            model=os.environ["GEN_QA_MODEL"],   # the Anthropic model to generate with (required)
             max_tokens=2048,
             system='Generate 3 Q&A training pairs as JSON array: [{"prompt":"...","response":"..."}]',
             messages=[{"role": "user", "content": f"Source: {source_label}\n```\n{c[:5000]}\n```"}]

@@ -817,12 +817,12 @@ export function deserialize(buf: Buffer): CompressedEmbedding {
 
 // ─── Convenience: Default Prism Compressor ───────────────────────
 //
-// REVIEWER NOTE: The default config uses 4-bit total (3-bit MSE + 1-bit QJL).
-// This gives ~7× compression with >85% Pearson correlation.
+// The default config uses 4-bit total (3-bit MSE + 1-bit QJL), the
+// compression/accuracy trade-off chosen for Prism's top-k retrieval.
 //
 // WHY bits=4 (not 3)?
-//   bits=3 gives ~10× compression but drops correlation to ~75%.
-//   bits=4 is the sweet spot where top-5 retrieval accuracy exceeds 95%.
+//   bits=3 compresses further but costs retrieval accuracy; bits=4 keeps
+//   top-k retrieval accurate enough for memory search.
 //
 // WHY seed=42?
 //   The seed is arbitrary but MUST remain constant across all Prism

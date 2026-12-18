@@ -11,7 +11,7 @@ async function request(method: string, url: string, model?: string) {
   vi.stubGlobal('fetch', fetch); await handler(req, res); return { fetch, res };
 }
 describe('isolated Factory model proxy destinations', () => {
-  it.each([['GET', '/v1/models', undefined, 'models'], ['POST', '/v1/chat/completions', 'prism-coder:4b', 'chat/completions']])('forwards %s %s to a fixed URL and rejects redirects', async (method, path, model, endpoint) => {
+  it.each([['GET', '/v1/models', undefined, 'models'], ['POST', '/v1/chat/completions', 'fixture-coder:md', 'chat/completions']])('forwards %s %s to a fixed URL and rejects redirects', async (method, path, model, endpoint) => {
     const { fetch } = await request(method!, path!, model);
     expect(fetch).toHaveBeenCalledWith(`http://host.docker.internal:11434/v1/${endpoint}`, expect.objectContaining({ redirect: 'error' }));
   });

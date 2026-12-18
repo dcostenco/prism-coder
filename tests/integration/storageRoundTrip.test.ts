@@ -1,5 +1,5 @@
 /**
- * Storage Round-Trip Tests — Military Grade
+ * Storage Round-Trip Tests
  *
  * ======================================================================
  * SCOPE:
@@ -7,9 +7,8 @@
  *   (Supabase for paid tiers, SQLite for free/local) and that
  *   knowledge_search can retrieve what was saved.
  *
- *   These tests exist because of a 2026-05-28 incident where the
- *   knowledge ingestion script wrote to local SQLite while the MCP
- *   server read from Supabase — 25K entries silently lost.
+ *   These tests exist because an ingestion script that writes to local
+ *   SQLite while the MCP server reads from the cloud silently loses data.
  *
  * TEST CATEGORIES:
  *   1. Storage backend selection — auto/local/synalux/supabase

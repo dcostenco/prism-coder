@@ -4,16 +4,12 @@
  * Reports facts; it does not gate. Every assertion here is one that holds on
  * any platform — the payload is the console output.
  *
- * Why this exists (2026-08-05): six attempts at the Windows EBUSY teardown
- * failure were designed blind, because the only feedback available was a
- * ~7-minute pass/fail matrix. Three were empirically refuted:
- *   1. missing storage.close()          -> added; still EBUSY
- *   2. async handle release             -> maxRetries 10 x 100ms; still EBUSY
- *   3. (the one that went green)        -> made cleanup non-fatal, which
- *                                          releases nothing
- * So the product question is still open: does SqliteStorage.close() actually
- * release the file on Windows? It matters beyond tests — if it does not,
- * Windows users cannot move, delete, or back up their database.
+ * Why this exists: the Windows EBUSY teardown failure cannot be debugged from
+ * a slow pass/fail matrix alone. Adding storage.close() or retrying cleanup
+ * does not account for it, and making cleanup non-fatal releases nothing. The
+ * product question is whether SqliteStorage.close() actually releases the file
+ * on Windows. It matters beyond tests — if it does not, Windows users cannot
+ * move, delete, or back up their database.
  *
  * A local VM cannot answer this: libsql ships only @libsql/win32-x64-msvc,
  * with no win32-arm64 build, so a Windows-on-ARM guest either fails to load
@@ -130,10 +126,9 @@ describe("Windows sqlite handle release (diagnostic)", { timeout: 60_000 }, () =
     // E6 — the actual product operation: restoreFromBackup ends in
     // copyFileSync(backup, dbPath), writing ONTO the live database.
     //
-    // RESULT (windows-x64, measured): all three directions succeed. The lock
-    // blocks unlink/rename ONLY — not reading and not overwriting. Restore
-    // was therefore never broken on Windows; an earlier claim that it was had
-    // been inferred from the E1 unlink failure rather than measured.
+    // RESULT (windows-x64): all three directions succeed. The lock blocks
+    // unlink/rename ONLY — not reading and not overwriting. Restore is
+    // therefore not broken on Windows.
     const d6 = mkdtempSync(join(tmpdir(), "prism-diag-e6-"));
     const s6 = await seed(d6);
     const live6 = join(d6, "isolated.db");

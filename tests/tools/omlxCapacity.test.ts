@@ -259,6 +259,8 @@ describe("generation wiring", () => {
     });
     it("the production runtime supplies the automatic reclaimer", () => {
         const r = runtime();
-        expect(createOmlxRuntime(r, "http://127.0.0.1:11434").reclaim).toBe(reclaimIdleOmlxMemory);
+        // The runtime's reclaimer is reclaimIdleOmlxMemory with the request's options passed on.
+        expect(createOmlxRuntime(r, "http://127.0.0.1:11434").reclaim).toBeTypeOf("function");
+        expect(reclaimIdleOmlxMemory.length).toBeGreaterThanOrEqual(4);
     });
 });

@@ -18,6 +18,7 @@ import { ANALYTICS_DATE_PATTERN, ANALYTICS_METRIC_IDS, DASHBOARD_READ_MESSAGES }
 import { DARK_FACTORY_SETTINGS_UNAVAILABLE } from '../darkfactory/enablement.js';
 import { ACTR_SETTINGS_UNAVAILABLE, ACTR_UI } from '../utils/actrEnablement.js';
 import { localCodingPanelHTML, localCodingScript } from './localCodingUI.js';
+import { localDefaults } from "../utils/localDefaults.js";
 
 export function renderDashboardLocalOpenHTML(): string {
     return `<!DOCTYPE html>
@@ -535,10 +536,13 @@ export function renderDashboardHTML(version: string): string {
       background: white; transition: transform 0.3s;
     }
     .toggle.active::after { transform: translateX(20px); }
-    .setting-select {
+    .setting-select, .setting-input {
       background: var(--bg-primary); border: 1px solid var(--border-glass);
       color: var(--text-primary); padding: 0.4rem 0.6rem;
       border-radius: 6px; font-size: 0.8rem; font-family: var(--font-sans);
+    }
+    .setting-input:focus-visible {
+      outline: 2px solid var(--accent-purple); outline-offset: 2px;
     }
     .setting-section {
       font-size: 0.7rem; font-weight: 600; text-transform: uppercase;
@@ -1513,7 +1517,7 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
                 <div class="setting-desc">Used for compaction, briefing, security scan</div>
               </div>
               <input type="text" id="input-openai-model"
-                placeholder="gpt-4o-mini"
+                placeholder="${localDefaults().text.openai}"
                 style="padding: 0.2rem 0.5rem; background: var(--bg-hover); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.85rem; font-family: var(--font-mono); width: 160px;"
                 onchange="saveBootSetting('openai_model', this.value)"
                 oninput="clearTimeout(this._pm); var self=this; this._pm=setTimeout(function(){saveBootSetting('openai_model',self.value)},800)" />
@@ -1536,10 +1540,10 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
             <div class="setting-row">
               <div>
                 <div class="setting-label">Claude Model</div>
-                <div class="setting-desc">claude-3-5-sonnet for quality · claude-3-haiku for speed &amp; cost</div>
+                <div class="setting-desc">Any Anthropic chat model; empty uses the default shown</div>
               </div>
               <input type="text" id="input-anthropic-model"
-                placeholder="claude-3-5-sonnet-20241022"
+                placeholder="${localDefaults().text.anthropic}"
                 style="padding: 0.2rem 0.5rem; background: var(--bg-hover); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.85rem; font-family: var(--font-mono); width: 220px;"
                 onchange="saveBootSetting('anthropic_model', this.value)"
                 oninput="clearTimeout(this._pam); var self=this; this._pam=setTimeout(function(){saveBootSetting('anthropic_model',self.value)},800)" />
@@ -1567,7 +1571,7 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
           <div id="anthropic-embed-warning" style="display:none;margin-top:0.5rem;padding:0.5rem 0.75rem;background:rgba(251,146,60,0.1);border:1px solid rgba(251,146,60,0.3);border-radius:6px;font-size:0.78rem;color:#fb923c;line-height:1.5">
             ⚠️ <strong>Anthropic has no native embedding API.</strong>
             Auto mode will route embeddings to <strong>Gemini</strong>.
-            Set Embedding Provider to <strong>OpenAI / Ollama</strong> to use a local model (e.g. <code>nomic-embed-text</code>).
+            Set Embedding Provider to <strong>OpenAI / Ollama</strong> to use a local embedding model.
           </div>
 
           <!-- OpenAI embedding model field (shown when embedding_provider = openai) -->
@@ -1575,10 +1579,10 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
             <div class="setting-row">
               <div>
                 <div class="setting-label">Embedding Model</div>
-                <div class="setting-desc">Must output 768 dims. Ollama: nomic-embed-text · OpenAI: text-embedding-3-small</div>
+                <div class="setting-desc">Must output 768 dims; empty uses the default shown</div>
               </div>
               <input type="text" id="input-openai-embedding-model"
-                placeholder="text-embedding-3-small"
+                placeholder="${localDefaults().embedding.openai}"
                 style="padding: 0.2rem 0.5rem; background: var(--bg-hover); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.85rem; font-family: var(--font-mono); width: 210px;"
                 onchange="saveBootSetting('openai_embedding_model', this.value)"
                 oninput="clearTimeout(this._pe); var self=this; this._pe=setTimeout(function(){saveBootSetting('openai_embedding_model',self.value)},800)" />
@@ -1960,12 +1964,9 @@ var _searchBoost = document.getElementById('searchContextBoost');
 if (_searchBoost)
     _searchBoost.addEventListener('change', performSearch);
 var currentAccount = null;
-// Prism's own Pro and Team arrive as the tier they include (plan) plus
-// prism_plan; show their names when the tier is theirs.
+// The portal names prism_plan only when it is the account's plan.
 function accountDisplayPlan(account) {
-    if (account && account.prism_plan === 'pro' && account.plan === 'standard') return 'pro';
-    if (account && account.prism_plan === 'team' && account.plan === 'advanced') return 'team';
-    return account ? account.plan : 'free';
+    return account ? (account.prism_plan || account.plan) : 'free';
 }
 function accountPlanLabel(plan) {
     var labels = { free: 'Free', pro: 'Pro', team: 'Team', standard: 'Standard', advanced: 'Advanced', enterprise: 'Enterprise' };
@@ -1974,11 +1975,11 @@ function accountPlanLabel(plan) {
 function accountPlanSummary(plan) {
     var summaries = {
         free: 'Local memory, local models, and the Mind Palace dashboard remain available without an account.',
-        pro: 'Prism Pro is active: cloud answers, answer confirmation, sync, and the full skill library.',
-        team: 'Prism Team is active for this seat: cloud answers, answer confirmation, sync, and team skills.',
-        standard: 'Cloud sync and paid Prism services are active for this account.',
-        advanced: 'Advanced cloud capacity and team features are active for this account.',
-        enterprise: 'Enterprise capacity, governance, and support are active for this account.'
+        pro: 'Prism Pro is active for this account.',
+        team: 'Prism Team is active for this seat.',
+        standard: 'Prism Standard is active for this account.',
+        advanced: 'Prism Advanced is active for this account.',
+        enterprise: 'Prism Enterprise is active for this account.'
     };
     return summaries[plan] || summaries.free;
 }
@@ -2027,14 +2028,14 @@ function accountSubscriptionSummary(account) {
 }
 function renderPlanLadder(plan) {
     var tiers = [
-        ['free', 'Free', 'Local'],
-        ['standard', 'Standard', 'Cloud'],
-        ['advanced', 'Advanced', 'Teams'],
-        ['enterprise', 'Enterprise', 'Scale']
+        ['free', 'Free'],
+        ['standard', 'Standard'],
+        ['advanced', 'Advanced'],
+        ['enterprise', 'Enterprise']
     ];
     return '<div class="plan-ladder" aria-label="Prism plans">' + tiers.map(function (tier) {
         return '<div class="plan-step' + (tier[0] === plan ? ' current' : '') + '">' +
-            '<strong>' + tier[1] + '</strong><span>' + tier[2] + '</span></div>';
+            '<strong>' + tier[1] + '</strong></div>';
     }).join('') + '</div>';
 }
 function renderAccountChip(account, error) {

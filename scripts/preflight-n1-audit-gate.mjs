@@ -63,7 +63,7 @@ async function callVerify(jwt, body) {
     return res;
 }
 
-console.log("── N1 Audit Gate Preflight ─────────────────────────────────────\n");
+console.log("── Preflight: N1 audit gate ──\n");
 
 // ── Get JWTs ──────────────────────────────────────────────────────────────────
 let jwtA, jwtB;
@@ -126,9 +126,9 @@ console.log("\nTest 4: X-Synalux-Audit-User-ID stripped from all client-facing r
 // ── Result ────────────────────────────────────────────────────────────────────
 console.log(`\n${"─".repeat(64)}`);
 if (failures === 0) {
-    console.log("N1 audit gate preflight: ALL PASS ✓");
+    console.log("Preflight (N1 audit gate): all checks pass ✓");
     process.exit(0);
 } else {
-    console.log(`N1 audit gate preflight: ${failures} FAILURE(S) ✗`);
+    console.log(`Preflight (N1 audit gate): ${failures} check(s) failed ✗`);
     process.exit(1);
 }

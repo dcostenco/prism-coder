@@ -43,7 +43,7 @@ working pipeline storage are also required. The E2E harness uses an isolated
 container because file actions and verification commands actually execute;
 commands use no shell. Run `npm run build` followed by
 `node scripts/factory-e2e.mjs` from the repository root. This requires Docker
-and the real local `prism-coder:4b` model reachable through the harness proxy.
+and a real local model (the 4b tier) reachable through the harness proxy.
 To check routing and lifecycle without model-generation variability, run
 `FACTORY_E2E_MODE=routing node scripts/factory-e2e.mjs`. That mode uses real
 MCP calls to route, start, abort, and reopen the pipeline. Active SQLite files

@@ -2,44 +2,43 @@
  * Real type checking for generated TypeScript, plus one AST rule a type checker
  * cannot express.
  *
- * The regex gate that shipped in 20.21.4 catches exactly one defect class
- * (TS2314, a generic with no type argument). The very next sample defeated it:
- * a doubly-linked-list splice written as `node.next?.prev = this.head`, which is
- * TS2779 and does not compile. Extending the regex per error code is an arms
- * race the compiler already wins.
+ * A regex gate catches only a fixed set of defect classes (for example TS2314,
+ * a generic with no type argument) and is easily defeated by the next shape,
+ * such as a doubly-linked-list splice written as `node.next?.prev = this.head`,
+ * which is TS2779 and does not compile. Extending the regex per error code is
+ * an arms race the compiler already wins.
  *
  * WHY THIS IS NOT JUST `tsc`. A generated snippet has no tsconfig, no resolved
  * imports, and no way to declare whether it targets the DOM or Node. Checking a
- * fragment therefore produces errors about the HARNESS rather than the code.
- * Measured while building this: checking one LRU cache against the DOM lib made
- * the snippet's own `Node` class collide with the DOM's, producing twelve
- * phantom errors beside the two real ones. A gate that fails correct code gets
- * switched off, so the design is an ALLOWLIST: a diagnostic is reported only if
- * its code appears in ALLOWED_CODES. That, and nothing else, is what prevents a
- * context failure from being reported as a defect.
+ * fragment therefore produces errors about the HARNESS rather than the code
+ * (for example a snippet's own `Node` class colliding with the DOM's `Node`).
+ * A gate that fails correct code gets switched off, so the design is an
+ * ALLOWLIST: a diagnostic is reported only if its code appears in
+ * ALLOWED_CODES. That, and nothing else, is what prevents a context failure
+ * from being reported as a defect.
  *
- * Two things that look load-bearing and are not — established by mutation, and
- * recorded so nobody trusts them for safety:
+ * Two things that look load-bearing and are not, recorded so nobody trusts
+ * them for safety:
  *
  *   IGNORED_CODES does NOT filter anything. It marks codes already triaged as
  *   context failures, so the debug log can flag genuinely unclassified ones.
  *   Emptying it changes no reported finding.
  *
  *   The narrow default library (`lib.es2022.d.ts`, no DOM) is defence in depth,
- *   not protection. It was chosen after the DOM lib made a snippet's own `Node`
- *   class collide with the DOM's and produce twelve extra diagnostics — but all
- *   twelve were outside the allowlist, so none would have been reported anyway.
- *   No constructed case makes the library choice change a reported finding. It
- *   is kept because less noise and less work are both worth having.
+ *   not protection: diagnostics produced by a wider library would fall outside
+ *   the allowlist and not be reported anyway. It is kept because less noise and
+ *   less work are both worth having.
  */
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { readFileSync } from "node:fs";
 import { debugLog } from "./logger.js";
 
-/** Semantic diagnostics that indict the SNIPPET. Each observed on real output. */
+/** Semantic diagnostics that indict the SNIPPET. */
+/** TS2314: a generic type used without its type arguments (`Map<string, Array>`). */
+const BARE_GENERIC_CODE = 2314;
 const ALLOWED_CODES = new Map<number, string>([
-    [2314, "bare_generic"],               // Map<string, Array>
+    [BARE_GENERIC_CODE, "bare_generic"], // Map<string, Array>
     [2779, "optional_chain_assignment"],  // node.next?.prev = x
     [2322, "type_not_assignable"],        // Promise<PromiseSettledResult[]> as Promise<void>
     [7006, "implicit_any_param"],         // (listener) => ... under strict — CONDITIONAL, see below
@@ -108,11 +107,40 @@ function readLib(libDir: string, file: string): string | undefined {
  * formatted result" is a sentence, and reporting it as a syntax error rejects a
  * correct answer. Ambiguity favours the caller.
  */
-export function typecheckSnippet(code: string, fenced = true): string[] {
+export function typecheckSnippet(code: string, fenced = true, lang?: "ts" | "tsx"): string[] {
     const ts = loadTypeScript();
     if (!ts) return [];
+    // A block fenced as tsx/jsx is TSX: there `<div>x` is an element, where TS would read it as a type assertion and accept it.
+    if (lang === "tsx") return checkSnippetAs(ts, code, fenced, "snippet.tsx");
+    const asTs = checkSnippetAs(ts, code, fenced, "snippet.ts");
+    if (lang === "ts") return asTs;
+    // Unlabelled: JSX does not parse in a .ts file, so a draft that fails to parse as TS is checked as TSX; TSX accepts all of TS but
+    // the angle-bracket cast (<T>x), so TS goes first. A draft that parses as neither keeps the TS result.
+    if (!asTs.includes("syntax_error")) return asTs;
+    const asTsx = checkSnippetAs(ts, code, fenced, "snippet.tsx");
+    return asTsx.includes("syntax_error") ? asTs : asTsx;
+}
+
+/** Where each bare generic type reference ends (compiler diagnostic 2314, a generic type used without its type arguments), in a
+ *  snippet that parses: the deterministic repair inserts `<any>` exactly there. The compiler decides what is a type reference, so
+ *  markup, element names, attributes, strings and comments are never touched. Empty when the compiler is unavailable. */
+export function bareGenericEnds(code: string, lang?: "ts" | "tsx"): number[] {
+    const ts = loadTypeScript();
+    if (!ts) return [];
+    const kind = lang ?? (checkSnippetAs(ts, code, true, "snippet.ts").includes("syntax_error") ? "tsx" : "ts");
+    const run = runSnippet(ts, code, kind === "tsx" ? "snippet.tsx" : "snippet.ts");
+    if (!run || run.syntactic.length > 0) return [];
+    return run.semantic.filter(d => d.code === BARE_GENERIC_CODE && d.start !== undefined && d.length !== undefined)
+        .map(d => d.start! + d.length!).sort((x, y) => y - x);
+}
+
+/** Unlabelled text that starts with markup is markup (an HTML answer, a template), not TypeScript: neither language signal applies. */
+export const startsWithMarkup = (code: string): boolean => code.trimStart().startsWith("<");
+
+/** Compiles one snippet against the bundled libraries; null when the compiler fails. */
+function runSnippet(ts: typeof import("typescript"), code: string, name: "snippet.ts" | "snippet.tsx"):
+    { syntactic: readonly import("typescript").Diagnostic[]; semantic: readonly import("typescript").Diagnostic[] } | null {
     const libDir = dirname(createRequire(import.meta.url).resolve("typescript"));
-    const name = "snippet.ts";
 
     const sourceOf = (file: string): string | undefined =>
         file === name ? code : readLib(libDir, file);
@@ -143,13 +171,21 @@ export function typecheckSnippet(code: string, fenced = true): string[] {
             noEmit: true,
             types: [],
             skipLibCheck: true,
+            ...(name === "snippet.tsx" ? { jsx: ts.JsxEmit.Preserve } : {}),
         }, host);
         syntactic = program.getSyntacticDiagnostics();
         semantic = program.getSemanticDiagnostics();
     } catch (e) {
         debugLog(`[ts-diagnostics] check failed: ${e instanceof Error ? e.message : e}`);
-        return [];
+        return null;
     }
+    return { syntactic, semantic };
+}
+
+function checkSnippetAs(ts: typeof import("typescript"), code: string, fenced: boolean, name: "snippet.ts" | "snippet.tsx"): string[] {
+    const run = runSnippet(ts, code, name);
+    if (!run) return [];
+    const { syntactic, semantic } = run;
 
     // A parse failure needs no allowlist. Nothing about a missing library or an
     // unresolved import can make a brace go missing, so a syntactic diagnostic
@@ -183,10 +219,10 @@ const DEFERRED_FN = /^(setTimeout|setInterval|setImmediate|queueMicrotask)$/;
  * synchronously by the enclosing function.
  *
  * Valid TypeScript, and wrong: the callback runs in a later microtask, so the
- * returned value never includes it. From the first multi-turn benchmark, where
- * `emit()` incremented its counter inside `result.then(() => count++)` and
- * returned 1 for three listeners. No type checker expresses this, but the AST
- * is already loaded, so the rule is nearly free.
+ * returned value never includes it (for example `emit()` incrementing a counter
+ * inside `result.then(() => count++)` and returning before it runs). No type
+ * checker expresses this, but the AST is already loaded, so the rule is nearly
+ * free.
  */
 export function findDeferredMutationReturnedSync(code: string): string[] {
     const ts = loadTypeScript();
@@ -248,6 +284,6 @@ export function findDeferredMutationReturnedSync(code: string): string[] {
 }
 
 /** Every TypeScript finding for a snippet, type errors and the AST rule. */
-export function analyzeTypeScript(code: string, fenced = true): string[] {
-    return [...typecheckSnippet(code, fenced), ...findDeferredMutationReturnedSync(code)].sort();
+export function analyzeTypeScript(code: string, fenced = true, lang?: "ts" | "tsx"): string[] {
+    return [...typecheckSnippet(code, fenced, lang), ...findDeferredMutationReturnedSync(code)].sort();
 }

@@ -1,9 +1,9 @@
 /**
  * `prism update` — the scheduled-safe package updater.
  *
- * Design review 2026-08-14: a timer must NOT run `prism connect` — connect
- * writes host configuration and expects hosts to be closed, which a timer
- * cannot guarantee. `prism update` therefore:
+ * A timer must NOT run `prism connect` — connect writes host configuration
+ * and expects hosts to be closed, which a timer cannot guarantee. `prism
+ * update` therefore:
  *   - updates ONLY the global npm package (running servers keep their code;
  *     the next process start picks up the new release)
  *   - with --if-idle, DEFERS while any Prism MCP server process is running
@@ -129,14 +129,13 @@ describe("buildAutoupdatePlist", () => {
     expect(plist).toContain("StartCalendarInterval");
   });
 
-  // Measured 2026-08-14, simulating launchd's environment:
+  // launchd gives an agent a minimal PATH that excludes /usr/local/bin, where
+  // node and npm live on a standard macOS install:
   //   env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin prism update --if-idle
   //   -> env: node: No such file or directory
-  // launchd gives an agent a minimal PATH that excludes /usr/local/bin, where
-  // node and npm live on a standard macOS install. Without an explicit PATH
-  // the scheduled updater could never start, and would have failed silently
-  // into a log file nobody reads. The plist must carry a PATH that contains
-  // the interpreter running this code.
+  // Without an explicit PATH the scheduled updater could never start, and
+  // would fail silently into a log file nobody reads. The plist must carry a
+  // PATH that contains the interpreter running this code.
   it("carries a PATH that includes the running node's directory", () => {
     const plist = buildAutoupdatePlist("/usr/local/bin/prism", "/opt/homebrew/bin:/usr/bin:/bin");
     expect(plist).toContain("EnvironmentVariables");
@@ -230,7 +229,7 @@ describe("autoupdateStatus — a plist that cannot run must not report a clean '
       expect(status.enabled).toBe(true);
       expect(status.detail).toMatch(/may not run/);
       expect(status.detail).toMatch(/repair/);
-      // Never assert a failure we have not measured on this machine.
+      // Never assert a failure we have not verified on this machine.
       expect(status.detail).not.toMatch(/CANNOT RUN/);
     } finally {
       if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev;
@@ -239,11 +238,10 @@ describe("autoupdateStatus — a plist that cannot run must not report a clean '
 });
 
 describe("runPackageUpdate compares the INSTALLED package, not the running CLI", () => {
-  // Measured 2026-08-14 on a real machine: the checkout CLI (20.12.0) reported
-  // "20.12.0 is current" while the globally installed package — the only thing
-  // this command updates — sat at 20.11.1 with 20.12.0 on npm. A command that
-  // reports "current" while the artifact it manages is stale is the same class
-  // of failure this whole feature exists to end.
+  // The checkout CLI must not report "is current" while the globally
+  // installed package — the only thing this command updates — is stale. A
+  // command that reports "current" while the artifact it manages is stale is
+  // the same class of failure this whole feature exists to end.
   const base = () => ({
     currentVersion: "20.12.0",          // the CLI you happen to be running
     installedVersion: () => "20.11.1",  // what is actually installed globally

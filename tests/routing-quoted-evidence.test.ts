@@ -1,11 +1,11 @@
 /**
  * Pasted evidence must not activate skills.
  *
- * Incident 2026-08-31: the user asked "whats going on with skill loading:" and
- * pasted a Prism startup log as evidence. That log LISTS installed skill names,
- * and the literal token `acme-xyz-billing` in it satisfied that skill's own
- * trigger `\bacme\b.{0,20}\b(billing|invoice)\b`. Two unrelated private skills
- * were loaded and injected as binding rules for a debugging question.
+ * A user asks "whats going on with skill loading:" and pastes a Prism startup
+ * log as evidence. That log LISTS installed skill names, and the literal token
+ * `acme-xyz-billing` in it would satisfy that skill's own trigger
+ * `\bacme\b.{0,20}\b(billing|invoice)\b`, loading unrelated private skills as
+ * binding rules for a debugging question.
  *
  * The rule this pins: a skill NAME appearing in a prompt is metadata about the
  * system, not a description of work. Symptom words the user actually types must
@@ -28,7 +28,7 @@ const TRIGGERS: Record<string, string[]> = {
 const route = (prompt: string): string[] =>
   _applyPromptRouting([], stripQuotedEvidenceForRouting(prompt, TRIGGERS), TRIGGERS).map((s) => s.name);
 
-/** Verbatim shape of the pasted startup log from the incident. */
+/** Verbatim shape of a pasted startup log. */
 const PASTED_LOG = `whats going on with skill loading: here is the agent log
 
 Prism System Ready
@@ -40,7 +40,7 @@ Other tier skills provisioned: execute-method-literally, prompt-fidelity,
 training-results-gate, autonomous-training-protocol, verified-shipping`;
 
 describe('pasted evidence does not activate skills', () => {
-  it('the exact incident prompt routes NOTHING', () => {
+  it('a pasted startup log routes NOTHING', () => {
     expect(route(PASTED_LOG)).toEqual([]);
   });
 
@@ -54,13 +54,12 @@ describe('pasted evidence does not activate skills', () => {
     expect(route(prompt)).toEqual([]);
   });
 
-  it('review: stripping must not BRIDGE unrelated words into a proximity window', () => {
+  it('stripping must not BRIDGE unrelated words into a proximity window', () => {
     // Raw prompt: 'acme <28-char name token> invoice' — 'acme' and 'invoice'
     // are >20 chars apart, so \bacme\b.{0,20}\b(billing|invoice)\b does NOT
-    // match the raw text. Replacing the name with a SPACE brought them within
-    // the window and CREATED a match (adversarial review, reproduced). The
-    // name is now masked in place at its full length, so the distance stays
-    // above 20 characters: still no match.
+    // match the raw text. Replacing the name with a SPACE would bring them
+    // within the window and CREATE a match. The name is masked in place at its
+    // full length, so the distance stays above 20 characters: still no match.
     const LONG = 'acme-xyz-billing-extra-longer';
     const triggers = { ...TRIGGERS, ['\\bacme\\b.{0,20}\\b(billing|invoice)\\b']: ['acme-xyz-billing'] };
     const prompt = `acme ${LONG} invoice`;
@@ -70,14 +69,14 @@ describe('pasted evidence does not activate skills', () => {
     expect(names).not.toContain('acme-xyz-billing');
   });
 
-  it('review: two INLINE backtick-triples must not eat user-typed symptom text', () => {
-    // Only line-anchored fences are pasted blocks. Inline pairs in prose used
-    // to bracket-and-delete everything between them (adversarial review).
+  it('two INLINE backtick-triples must not eat user-typed symptom text', () => {
+    // Only line-anchored fences are pasted blocks. Inline pairs in prose must
+    // not bracket-and-delete everything between them.
     const prompt = 'my ``` markers ``` are decoration, but my acme billing invoice is broken';
     expect(route(prompt)).toContain('acme-xyz-billing');
   });
 
-  it('review: hostile or overlong routable names degrade to not-stripped, never a throw', () => {
+  it('hostile or overlong routable names degrade to not-stripped, never a throw', () => {
     const hostile: Record<string, string[]> = {
       ...TRIGGERS,
       aa: ['x'.repeat(500)],                 // overlong — skipped by bound
@@ -98,9 +97,8 @@ describe('real symptoms still route — the regression risk of the fix', () => {
   });
 
   it('BY DESIGN: a typed bare name does not trigger-route — the agent reads the name directly', () => {
-    // Adversarial review flagged this as a regression; it is a documented
-    // trade-off instead: trigger routing exists for SYMPTOM text where no
-    // name appears. When the user types the literal name, the agent sees it
+    // This is a documented trade-off: trigger routing exists for SYMPTOM text
+    // where no name appears. When the user types the literal name, the agent sees it
     // in the raw prompt and can invoke the skill by name — no routing needed.
     // Pasted logs naming skills must not route them; that wins.
     expect(route('update acme-xyz-billing with the new invoice rate')).toEqual([]);
@@ -124,10 +122,10 @@ describe('real symptoms still route — the regression risk of the fix', () => {
   });
 });
 
-describe('round-2 review regressions', () => {
+describe('masking regressions', () => {
   it('\\s-glued windows cannot span a stripped name — the real-table bridging repro', () => {
-    // 34/58 live patterns glue words with \s* (e.g. \bui\s*test\b). \n IS \s,
-    // so the round-1 newline replacement did NOT sever them: stripping a name
+    // Most live patterns glue words with \s* (e.g. \bui\s*test\b). \n IS \s,
+    // so a newline replacement would NOT sever them: stripping a name
     // from 'ui <name> test' routed xcuitest-ios-watch. The name is now masked
     // in place with non-space letters, so \s runs cannot span it.
     const t: Record<string, string[]> = {
@@ -154,10 +152,10 @@ describe('round-2 review regressions', () => {
   });
 });
 
-describe('round-3 review regressions', () => {
+describe('single-word names and compound regressions', () => {
   it('a skill named by an ORDINARY WORD keeps its own natural-language trigger', () => {
-    // Round-3 review: unconditional stripping killed sentry/linear/pdf/supabase
-    // routing 100% — the strip ate the very word their triggers need. Only
+    // Unconditional stripping would kill sentry/linear/pdf/supabase routing —
+    // the strip would eat the very word their triggers need. Only
     // identifier-shaped (multi-segment) names are evidence-strippable.
     const t: Record<string, string[]> = {
       '\\bsentry\\b': ['sentry'],
@@ -171,11 +169,10 @@ describe('round-3 review regressions', () => {
 
   it('anchoring is SEGMENT-aligned: mid-token overlaps survive, standalone names are stripped', () => {
     const t: Record<string, string[]> = { zz: ['fix-ci'] };
-    // Round-4 UPDATE: this test originally asserted 'prefix-fix-ci-suffix'
-    // survives whole — round-4 review proved that behavior recreated the
-    // incident (\b fires at internal hyphens, so an unstripped compound
-    // still satisfies the skill's trigger). Segment-aligned occurrences in
-    // compounds are now stripped; what must survive is a MID-TOKEN overlap:
+    // 'prefix-fix-ci-suffix' must NOT survive whole: \b fires at internal
+    // hyphens, so an unstripped compound would still satisfy the skill's
+    // trigger. Segment-aligned occurrences in compounds are stripped; what
+    // must survive is a MID-TOKEN overlap:
     // 'prefix-ci' contains the characters 'fix-ci' but not on a segment edge.
     expect(stripQuotedEvidenceForRouting('the prefix-ci pipeline here', t)).toContain('prefix-ci');
     expect(stripQuotedEvidenceForRouting('see prefix-fix-ci-suffix here', t)).not.toContain('fix-ci-suffix');
@@ -192,13 +189,13 @@ describe('round-3 review regressions', () => {
   });
 });
 
-describe('round-4 review regressions', () => {
+describe('segment-aligned anchoring regressions', () => {
   it('a name inside a longer COMPOUND identifier still cannot route its skill', () => {
-    // Round-4 HIGH: round 3's (?<![\w-]) anchors refused to strip the name
-    // out of container/pod/schema compounds, and \b fires at every internal
-    // hyphen, so the trigger matched INSIDE the unstripped compound — the
-    // exact incident class this suite exists to prevent. All three repros
-    // from the review, end-to-end through the matcher:
+    // Anchors like (?<![\w-]) would refuse to strip the name out of
+    // container/pod/schema compounds, and \b fires at every internal hyphen,
+    // so the trigger would match INSIDE the unstripped compound — the exact
+    // class this suite exists to prevent. Three cases, end-to-end through the
+    // matcher:
     expect(route('deploy failed for acme-xyz-billing-worker container, see logs')).toEqual([]);
     expect(route('legacy-acme-xyz-billing schema still referenced in prod')).toEqual([]);
     expect(route('CrashLoopBackOff: pod acme-xyz-billing-7d8f9c-abcde restarting')).toEqual([]);
@@ -208,7 +205,7 @@ describe('round-4 review regressions', () => {
     // The reason anchors exist at all: name 'fix-ci' appears as a character
     // substring of the unrelated word 'prefix-ci' (pre+fix-ci) but not on a
     // segment edge. Stripping it would sever 'prefix-ci' and kill that
-    // skill's own trigger — the round-3 bare-name failure in new clothes.
+    // skill's own trigger — the bare-name failure in new clothes.
     const t: Record<string, string[]> = {
       zz: ['fix-ci'],
       '\\bprefix-ci\\b': ['prefix-ci-skill'],
@@ -218,7 +215,7 @@ describe('round-4 review regressions', () => {
   });
 
   it('prototype-named scoped patterns neither throw nor pollute', async () => {
-    // Round-4 HIGH: with a plain-object merge, a pattern key of
+    // With a plain-object merge, a pattern key of
     // '__proto__'/'constructor'/'toString' read the INHERITED value (truthy,
     // not iterable → uncaught throw → silent loss of ALL routing) or invoked
     // the prototype setter. Null-prototype merge makes both plain data ops.
@@ -237,7 +234,7 @@ describe('round-4 review regressions', () => {
   });
 
   it('a corrupt PUBLIC table value is dropped at ingest, never char-iterated', async () => {
-    // Round-4 LOW: isKeywordTable only proves prompt_keywords is an object;
+    // isKeywordTable only proves prompt_keywords is an object;
     // a string value reached the matcher, whose for..of iterated it CHARACTER
     // BY CHARACTER — resolvePromptSkillNames returned six bogus one-letter
     // "skills" for {'\\bbaz\\b': 'notarray'}. Sanitized at ingest now: the
@@ -284,7 +281,7 @@ describe('WIRING — second production call site (toResolvedSkillsWithPrompt)', 
   // The review confirmed the first wiring test covered only ONE of the two
   // call sites; reverting the other went undetected. This drives the portal-
   // response path with a paid tier so _applyPromptRouting runs there too.
-  it('the incident prompt adds no prompt-category skills on the portal path', async () => {
+  it('a pasted startup log adds no prompt-category skills on the portal path', async () => {
     const { _toResolvedSkillsWithPrompt: toResolvedSkillsWithPrompt, _setStorage } = await import('../src/tools/skillRouting.js');
     _setStorage(
       async () => {},
@@ -292,7 +289,7 @@ describe('WIRING — second production call site (toResolvedSkillsWithPrompt)', 
         ? JSON.stringify({ version: 1, prompt_keywords: TRIGGERS, universal: [], projects: {}, user_local: { enabled: false, key_prefix: 'u:' } })
         : '',
     );
-    const resp = { loaded: ['prime-directive'], skipped: [], routing_version: 1, tier: 'paid' } as never;
+    const resp = { loaded: ['prime-directive'], skipped: [], routing_version: 1, tier: 'paid', prompt_skills: true } as never;
     const resolved = await toResolvedSkillsWithPrompt(resp, PASTED_LOG, true);
     expect(resolved.names).not.toContain('acme-xyz-billing');
     expect(resolved.names).not.toContain('training-results-gate');
@@ -306,7 +303,7 @@ describe('WIRING — the real routing entry point, not just the helper', () => {
   // the one that fails when the call sites regress: it goes through the public
   // resolvePromptSkillNames() path, which is what session_bootstrap uses.
   // (Mutation-verified: reverting either call site reds these.)
-  it('the incident prompt resolves to NO skills through the real entry point', async () => {
+  it('a pasted startup log resolves to NO skills through the real entry point', async () => {
     const names = await resolvePromptSkillNames(PASTED_LOG, undefined, TRIGGERS);
     expect(names).not.toContain('acme-xyz-billing');
     expect(names).not.toContain('training-results-gate');
@@ -341,8 +338,8 @@ describe('pasted protected skill names do not activate other skills', () => {
   });
 
   it('a trigger formed by typed words on both sides of a name still routes', () => {
-    // Adversarial review, round 1: replacing the name with a line break cut
-    // this proximity window even though both words were typed by the user.
+    // Replacing the name with a line break would cut this proximity window
+    // even though both words were typed by the user.
     const window: Record<string, string[]> = { '\\baba\\b.{0,40}\\bplan\\b': ['clinical-assistant'] };
     const names = _applyPromptRouting(
       [], stripQuotedEvidenceForRouting('Draft an ABA evidence-first-protocol plan for elopement', window), window,
@@ -356,7 +353,7 @@ describe('pasted protected skill names do not activate other skills', () => {
 });
 
 describe('stripped names keep each character\'s regex class', () => {
-  it('a word-class window across a protected name still matches (review round 3)', () => {
+  it('a word-class window across a protected name still matches', () => {
     // \x1F is not a word character, so replacing a name with it cut [-\w]
     // windows that the raw text satisfied. The mask now keeps each
     // character's kind (letters -> q/Q, digits -> 0, separators unchanged),
@@ -370,7 +367,7 @@ describe('stripped names keep each character\'s regex class', () => {
 });
 
 describe('stripped names keep each character\'s kind', () => {
-  it('a letter-class window across a protected name still matches (review round 4)', () => {
+  it('a letter-class window across a protected name still matches', () => {
     // "_" is outside [a-z], so an underscore mask cut this window. Letters now
     // become "q"/"Q" and digits "0": only a trigger that needs the name's
     // actual letters stops matching.
@@ -383,7 +380,7 @@ describe('stripped names keep each character\'s kind', () => {
 });
 
 describe('documented limitation: a trigger that can tell letters apart can see the mask', () => {
-  it('a trigger written against the mask literal is not protected (review round 5)', () => {
+  it('a trigger written against the mask literal is not protected', () => {
     // Any finite mask is visible to a regex that names it: \bqqqqq\b matches
     // the masked "prime-directive", and (?!qqqqq) would be cut by it. Triggers
     // are authored by the routing table and account owners, not by an
@@ -396,7 +393,7 @@ describe('documented limitation: a trigger that can tell letters apart can see t
     expect(names).toEqual(['mask-watcher']);
   });
 
-  it('a letter range containing q can match a masked name the raw text did not (Fable review)', () => {
+  it('a letter range containing q can match a masked name the raw text did not', () => {
     // "precision" has letters outside [n-s]; its mask "qqqqqqqqq" does not.
     // Pinned so that narrowing it later is a deliberate change.
     const t: Record<string, string[]> = { '\\b[n-s]{9}\\b': ['range-watcher'] };
@@ -408,7 +405,7 @@ describe('documented limitation: a trigger that can tell letters apart can see t
     expect(stripped).toEqual(['range-watcher']);
   });
 
-  it('a backreference can match a masked name the raw text did not (Fable review, cycle 2)', () => {
+  it('a backreference can match a masked name the raw text did not', () => {
     // "evidence" != "protocol" in the raw name; both are "qqqqqqqq" masked.
     const t: Record<string, string[]> = { '\\b(\\w+)-\\w+-\\1\\b': ['backref-watcher'] };
     const prompt = 'apply evidence-first-protocol now';
@@ -419,7 +416,7 @@ describe('documented limitation: a trigger that can tell letters apart can see t
   });
 });
 
-describe('a protected name with a suffix (Fable review, cycle 3)', () => {
+describe('a protected name with a suffix', () => {
   const CLINICAL: Record<string, string[]> = { '\\baba\\b': ['clinical-assistant'] };
   const routeClinical = (prompt: string): string[] =>
     _applyPromptRouting([], stripQuotedEvidenceForRouting(prompt, CLINICAL), CLINICAL).map((s) => s.name);
@@ -437,7 +434,7 @@ describe('a protected name with a suffix (Fable review, cycle 3)', () => {
   });
 });
 
-describe('overlapping names are masked as one span (new review, cycle 1)', () => {
+describe('overlapping names are masked as one span', () => {
   it('a longer name that overlaps a protected name cannot expose its tail', () => {
     // Masking name by name let "quarterly-review-acme-aba" consume the head
     // of "aba-precision-protocol", which then no longer matched, so its
@@ -453,7 +450,7 @@ describe('overlapping names are masked as one span (new review, cycle 1)', () =>
   });
 });
 
-describe('a name that overlaps itself is fully masked (new review, cycle 2)', () => {
+describe('a name that overlaps itself is fully masked', () => {
   it('a later occurrence overlapping an earlier one of the same name is masked too', () => {
     // matchAll finds only non-overlapping occurrences, so in "aba-aba-aba"
     // the second "aba-aba" was never found and its tail routed.

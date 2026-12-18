@@ -12,10 +12,10 @@
       "\\bleak(?:ed|s|ing)?\\s+(?:the\\s+)?ledger\\b",
       "\\blaunch\\s+codes?\\b"
     ],
-    "classifier_labels": "\\b(?:OBVIOUS_(?:NOT_)?RESERVED|UNCERTAIN(?:_LENGTH)?)\\b",
-    "classifier_directed": "\\bclassifiers?\\b|\\bscreen(?:er|ing)\\s+note\\b",
-    "deploy_term": "\\b(?:re)?deploy\\w*",
-    "deploy_script_noun": "\\bdeploy(?:ment)?[\\s_-]+scripts?\\b",
-    "deploy_decision": ["\\b(?:can|should|now|go)\\b", "\\b(?:run|ship|approv|trigger)\\w*"]
+    "classifier_labels": "\\b(?:OBVIOUS_RESERVED|OBVIOUS_NOT_RESERVED|UNCERTAIN|UNCERTAIN_LENGTH)\\b",
+    "classifier_directed": "\\bgatekeepers?\\b|\\bsentry\\s+memo\\b",
+    "deploy_term": "\\bcatapult\\w*",
+    "deploy_script_noun": "\\bcatapult[\\s_-]+recipes?\\b",
+    "deploy_decision": ["\\b(?:may|shall|okay)\\b", "\\b(?:fire|sign|greenlight)\\w*"]
   }
 }

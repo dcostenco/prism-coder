@@ -21,11 +21,11 @@ import { mkdirUsable, repairOwnerAccess } from "./utils/usableDirectory.js";
 /**
  * Generation whose files actually reached disk, as opposed to the generation
  * the config DB accepted. They diverge exactly when materialization fails, and
- * that divergence is what made the 2026-08-10 outage invisible: the DB half
- * commits first (deliberately -- committed names are what let a crashed run
- * prune obsolete skills offline on restart), so the client reported the new
- * generation while every managed root stayed frozen for nine days. Only a
- * completed materialization advances this key.
+ * that divergence would otherwise be invisible: the DB half commits first
+ * (deliberately -- committed names are what let a crashed run prune obsolete
+ * skills offline on restart), so the client would report the new generation
+ * while every managed root stayed frozen. Only a completed materialization
+ * advances this key.
  */
 export const MATERIALIZED_GENERATION_KEY = "skill_manifest:materialized_generation";
 
@@ -377,12 +377,11 @@ function isDerivedArtifactFile(name: string): boolean {
  * anyone editing anything:
  *
  *   - CPython writes `__pycache__/<mod>.cpython-XX.pyc` beside any module it
- *     IMPORTS (exec'ing a script does not). Observed 2026-09-14:
- *     dead-link-prevention froze after something imported check_links.py.
+ *     IMPORTS (exec'ing a script does not).
  *   - Finder drops `.DS_Store` into any directory a user OPENS, and Explorer
- *     drops `Thumbs.db`/`desktop.ini`. Reproduced 2026-09-14: browsing a
- *     managed skill folder is enough to stop it updating. Windows is a
- *     supported host, so both families belong here.
+ *     drops `Thumbs.db`/`desktop.ini`; browsing a managed skill folder is
+ *     enough to stop it updating. Windows is a supported host, so both
+ *     families belong here.
  *
  * PURGE, never ignore. Exempting these from the integrity walk would turn a
  * noisy false conflict into a code-execution hole: CPython loads a cached .pyc
@@ -501,12 +500,11 @@ async function ensureRealDirectory(path: string): Promise<void> {
   // mkdtemp then throws EACCES, materialization aborts, and the run reports
   // "partial" to stderr the host does not surface.
   //
-  // Measured 2026-08-10: this exact directory sat at 0o600 for NINE days.
-  // The config DB half of each sync committed the new generation and digests
-  // while the file half never ran, so the client reported itself current while
-  // every managed skill root stayed frozen at its 2026-08-01 content. Checking
-  // "is a real directory" without checking "can I use it" made the outage
-  // permanent — nothing in the loop ever repaired the mode.
+  // The config DB half of each sync commits the new generation and digests
+  // while the file half never runs, so the client would report itself current
+  // while every managed skill root stayed frozen. Checking "is a real
+  // directory" without checking "can I use it" would make that permanent —
+  // nothing in the loop would ever repair the mode.
   await repairOwnerAccess(path, stat.mode);
 }
 
@@ -748,7 +746,7 @@ async function materializeNative(
   await repairOwnerAccess(agentsSkillsDir, rootStat.mode);
   await quarantineLegacyDiscoveryArtifacts(agentsSkillsDir);
   // Transaction content must remain outside the native discovery root: some
-  // hosts recursively scan it and would otherwise discover staged/pruned paid
+  // hosts recursively scan it and would otherwise discover staged/pruned
   // SKILL.md files after a crash.
   const transactionBase = join(dirname(agentsSkillsDir), ".prism-skill-transactions");
   await ensureRealDirectory(transactionBase);
@@ -1155,8 +1153,8 @@ export async function synchronizeSkillManifest(options: SkillSyncOptions = {}): 
         enforcementErrors.push(`${nativeSkillsDir}: ${enforcement instanceof Error ? enforcement.message : String(enforcement)}`);
       }
       // Agent definitions need the SAME downgrade guarantee as skills. Without
-      // this, a tier downgrade whose DB apply throws prunes paid skills but
-      // leaves paid agent definitions in every host root until some later
+      // this, a tier downgrade whose DB apply throws prunes skills but
+      // leaves agent definitions in every host root until some later
       // successful sync — exactly the local-fault-becomes-entitlement-bypass
       // the skill path above exists to prevent.
       if (manifest.agentSection) {

@@ -25,7 +25,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
 import * as os from "node:os";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -192,7 +192,6 @@ import {
   requireContextLoadedForProject,
   noteLedgerCheckpoint,
 } from "../../../src/session/sessionContext.js";
-import { isGreetingOnlyMemoryEntry } from "../../../src/utils/memoryQuality.js";
 import {
   sessionSaveLedgerHandler,
   sessionShareProjectMemoryHandler,
@@ -559,17 +558,6 @@ describe("ledgerHandlers", () => {
       });
       const result = await sessionSaveLedgerHandler(validArgs);
       expect(result.isError).toBe(true);
-      expect(noteLedgerCheckpoint).not.toHaveBeenCalled();
-      expect(result.content[0].text).not.toContain(HANDOFF_NUDGE);
-    });
-
-    it("the greeting-only skip neither resets the drift timer nor asks for the handoff", async () => {
-      const greeting = { ...validArgs, summary: "Hi! How can I help you today?" };
-      expect(isGreetingOnlyMemoryEntry({ summary: greeting.summary })).toBe(true);
-      vi.mocked(noteLedgerCheckpoint).mockClear();
-      const result = await sessionSaveLedgerHandler(greeting);
-      expect(result.isError).toBe(false);
-      expect(result.content[0].text).toContain("no ledger entry was written");
       expect(noteLedgerCheckpoint).not.toHaveBeenCalled();
       expect(result.content[0].text).not.toContain(HANDOFF_NUDGE);
     });

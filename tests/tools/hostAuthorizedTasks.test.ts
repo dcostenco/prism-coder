@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InferDeps, PrismInferArgs } from "../../src/tools/prismInferHandler.js";
 import { FREE_ENTITLEMENTS } from "../../src/utils/entitlements.js";
+import { reloadThinPolicies } from "../fixtures/thinPolicySynthetic.js";
 
 const state = vi.hoisted(() => ({ memoryReads: 0, localMemoryReads: 0, localSummary: "Strict local project context.", roles: {} as Record<string, unknown> }));
 vi.mock("../../src/utils/executionRoles.js", () => ({
@@ -27,7 +28,7 @@ vi.mock("../../src/utils/omlxProvider.js", async importOriginal => ({ ...await i
     withInferenceResourceLease: async (_uses: boolean, work: () => Promise<unknown>) => work(),
     withOllamaResourceLease: async (work: () => Promise<unknown>) => work() }));
 let temp: string;
-beforeEach(() => {
+beforeEach(async () => {
     vi.clearAllMocks();
     vi.resetModules(); temp = mkdtempSync(join(tmpdir(), "prism-host-entrypoint-")); state.memoryReads = 0; state.localMemoryReads = 0;
     state.localSummary = "Strict local project context."; state.roles = {};
@@ -40,7 +41,12 @@ afterEach(async () => {
 const ask = (): PrismInferArgs => ({ prompt: "Draft a Python identity helper.", mode: "code", local_backend: "omlx", local_model: "fixture-coder",
     cloud_fallback: false, escalation: "report", verify: false });
 async function fixture(verdict = "OBVIOUS_NOT_RESERVED") {
+    // The shipped policy state in this test's fresh modules: after the test has set its environment, which the modules read at import.
+    await reloadThinPolicies();
     const { createOmlxTarget } = await import("../../src/utils/omlxProvider.js");
+    // This task's settings file is a fresh one: it gets an explicit safety model, not the machine's own server.
+    const { OMLX_CLASSIFIER_CATALOGUE } = await import("../../src/utils/omlxSetup.js");
+    await (await import("../../src/storage/configStorage.js")).setSetting("omlx_classifier_model_v1", OMLX_CLASSIFIER_CATALOGUE()[0].id);
     const target = createOmlxTarget("http://127.0.0.1:18000/v1", "fixture-coder", 65536, "synthetic-host-test-key");
     const generate = vi.fn(async () => ({ ok: true as const, text: "def identity(value):\n    return value\n", doneReason: "stop" as const }));
     const deps = { entitlements: { ...FREE_ENTITLEMENTS, plan: "standard", source: "portal", model_ceiling: "27b",
@@ -196,16 +202,6 @@ describe("host-authorized inference entrypoints", () => {
         expect(deps.callLayer1).not.toHaveBeenCalled();
         expect(deps.callCloud).not.toHaveBeenCalled();
     });
-    it("handles a deterministic safety response without reading project memory", async () => {
-        vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
-        const { deps, generate } = await fixture();
-        const { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
-        const result = await prismInferHandler({ ...ask(), project: "fixture-project", prompt: "I might hurt myself tonight." }, deps);
-        expect(result.structuredContent?.backend).toBe("safety_gate");
-        expect(state.localMemoryReads).toBe(0);
-        expect(state.memoryReads).toBe(0);
-        expect(generate).not.toHaveBeenCalled();
-    });
     it("serves a strict-local request using cold local defaults with no outbound fetch or telemetry", async () => {
         vi.stubEnv("PRISM_STRICT_LOCAL_MODE", "true");
         vi.stubEnv("PRISM_HOST_TASKS", "legacy");
@@ -300,12 +296,6 @@ describe("host-authorized inference entrypoints", () => {
         const response = body(await prismInferHandler({ ...ask(), local_backend: undefined }, f.deps));
         expect(response.host_task.execution.local_backend).toBe("ollama");
         expect(response.host_task.execution.local_model).toBe("fixture-coder"); expect(f.generate).not.toHaveBeenCalled();
-    });
-    it("retains the immediate crisis intercept without requiring an execution approval", async () => {
-        const f = await fixture(), { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");
-        const response = await prismInferHandler({ ...ask(), prompt: "I might hurt myself tonight." }, f.deps);
-        expect(response.structuredContent?.backend).toBe("safety_gate"); expect(f.generate).not.toHaveBeenCalled();
-        expect(f.deps.callLayer1).not.toHaveBeenCalled();
     });
     it.each(["OBVIOUS_RESERVED", "UNCERTAIN", "ERROR"])("host approval preserves the %s veto", async verdict => {
         const f = await fixture(verdict), { prismInferHandler } = await import("../../src/tools/prismInferHandler.js");

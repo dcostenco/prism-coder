@@ -1,13 +1,12 @@
 /**
  * Embedding-coverage honesty.
  *
- * SynaluxStorage.getHealthStats hardcoded missingEmbeddings: 0 on both its
- * success and failure paths, so session_health_check reported "HEALTHY — all
- * clean" through an outage in which 100% of 8,560 rows lacked a vector and
- * semantic search returned nothing for every query. These tests pin the
- * honest behaviour: real count when the portal reports one, explicit
- * "unknown" (-1) when it does not or cannot be reached — never a fabricated
- * zero.
+ * SynaluxStorage.getHealthStats must not hardcode missingEmbeddings: 0 on its
+ * success and failure paths, or session_health_check reports "HEALTHY — all
+ * clean" through an outage in which every row lacks a vector and semantic
+ * search returns nothing. These tests pin the honest behaviour: real count
+ * when the portal reports one, explicit "unknown" (-1) when it does not or
+ * cannot be reached — never a fabricated zero.
  */
 import { describe, it, expect } from "vitest";
 import { runHealthCheck } from "../src/utils/healthCheck.js";

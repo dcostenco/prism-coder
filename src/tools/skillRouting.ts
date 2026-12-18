@@ -1,23 +1,21 @@
 /**
  * Skill routing thin client.
  *
- * Split of responsibility (changed 2026-08-02):
+ * Split of responsibility:
  *   - The PORTAL is the entitlement oracle. POST SYNALUX_BASE/api/v1/prism/resolve
- *     with bearer auth answers "is this caller paid, and which universal/project
- *     skills do they get". The request body carries NO prompt.
+ *     with bearer auth answers "which universal/project
+ *     skills does this caller get". The request body carries NO prompt.
  *   - PROMPT keyword routing is matched ON-DEVICE against the public routing
  *     table (GET SYNALUX_BASE/_internal/skills-routing.json — no auth, no body).
  *     The user's message never leaves the machine.
  *
- * Why the prompt stopped being transmitted: routing needs only which of 28
- * regexes match, and the regexes are already public. Sending the raw first
- * message bought nothing a local match could not compute — and free-tier
- * callers paid that privacy cost for literally zero routing benefit, since
- * the server returns no prompt-matched skills to the free tier. Paid skill
- * CONTENT stays gated server-side at
- * /api/v1/prism/skill-manifest, which this change does not touch.
+ * Why the prompt is not transmitted: routing needs only which of the public
+ * regexes match. Sending the raw first message would buy nothing a local match
+ * cannot compute, and callers without prompt-matched skills in their plan would pay that
+ * privacy cost for no routing benefit. Skill CONTENT stays gated server-side at
+ * /api/v1/prism/skill-manifest.
  *
- * Cache: portal keyed on (project,role) — no longer per-prompt, which never
+ * Cache: portal keyed on (project,role) — not per-prompt, which would never
  * hit because prompts are unique. Keyword table cached 1h + last-good.
  * Offline: last-good from local DB, or empty with warning.
  */
@@ -70,23 +68,23 @@ export const REQUIRED_PROTECTED_SKILL_NAMES = [
   'pre-push-audit',
   'implementation-integrity-audit',
   'local-inference-first',
-  // Added 2026-08-02. Both are universal diagnostic-discipline rules that
-  // overflowed to name-only on small budgets; the portal marked them
-  // protected but this list — the running server's own floor — was missed,
-  // so the two sources disagreed. A portal test now asserts they match.
+  // Both are universal diagnostic-discipline rules that would otherwise
+  // overflow to name-only on small budgets; the portal marks them protected
+  // and this list — the running server's own floor — must agree with it. A
+  // portal test asserts they match.
   'data-before-code',
   'critical-thinking-debug',
-  // Added 2026-08-03. The floor had grown past every budget tranche, so an
-  // unprotected universal skill could NEVER inline — including the destruction
-  // gate, during the very audit of a demo-venue wipe it should have prevented.
-  // If these two are absent, nothing tells the agent that announcing a wipe is
-  // not the same as being allowed to run it.
+  // The floor can grow past every budget tranche, so an unprotected universal
+  // skill could NEVER inline — including the destruction gate, during the very
+  // audit of a demo-venue wipe it should prevent. If these two are absent,
+  // nothing tells the agent that announcing a wipe is not the same as being
+  // allowed to run it.
   'ask-first',
   'feature-preservation',
 ] as const;
 
 /**
- * Native skills that paid subscription tiers receive through `prism connect`.
+ * Native skills that subscription plans receive through `prism connect`.
  *
  * `prism-startup` is deliberately not part of OFFLINE_FALLBACK: it tells the
  * host to call session_load_context, so injecting it back into that tool's
@@ -98,7 +96,7 @@ export const REQUIRED_NATIVE_SKILL_NAMES = [
   'prism-startup',
 ] as const;
 
-/** Public hook-free bootstrap package available without a paid entitlement. */
+/** Public hook-free bootstrap package available without an entitlement. */
 export const FREE_NATIVE_SKILL_NAMES = ['prism-startup'] as const;
 
 export const OFFLINE_FALLBACK: SkillRoutingTable = {
@@ -113,6 +111,8 @@ export const OFFLINE_FALLBACK: SkillRoutingTable = {
 interface PortalResp {
   loaded: string[]; skipped: string[];
   routing_version: number; tier: string;
+  /** Whether this account may use prompt-matched skills, as the portal decides it. Missing (an older portal): no. */
+  prompt_skills?: boolean;
   /** Per-skill metadata (portal ≥ routing v23). Older portals omit it. */
   skills?: Array<{ name: string; priority: number; protected: boolean; category: string }>;
 }
@@ -207,7 +207,7 @@ async function callPortal(project: string, role?: string): Promise<PortalResp | 
       ]);
       if (jwt) { headers['Authorization'] = `Bearer ${jwt}`; usedJwt = true; }
       else if (configuredApiKey) {
-        // A configured paid identity that cannot authenticate must retain its
+        // A configured identity that cannot authenticate must retain its
         // last-good result. Sending the request anonymously would silently
         // turn an auth outage into a free-tier downgrade.
         return null;
@@ -291,11 +291,11 @@ async function fetchKeywordTable(expectVersion?: number): Promise<KeywordTable |
   if (kwCache && Date.now() - kwCache.at < TABLE_TTL) return kwCache.table;
   // Persisted-first when the version is KNOWN-GOOD. The in-memory cache is
   // per-process, and the route-prompt CLI is a fresh process on EVERY user
-  // prompt — without this, each prompt made a network GET (measured: a
-  // captive-portal network stalled every prompt 5.5s, and offline routed
-  // nothing because a fresh process had no fallback wired). A persisted
-  // table whose version equals what the manifest sync last reported is
-  // exactly as fresh as a re-download; version bumps still refetch below.
+  // prompt — without this, each prompt would make a network GET (a slow or
+  // captive network would stall every prompt, and offline would route nothing
+  // because a fresh process had no fallback wired). A persisted table whose
+  // version equals what the manifest sync last reported is exactly as fresh as
+  // a re-download; version bumps still refetch below.
   if (expectVersion !== undefined && readFn) {
     try {
       const stored = await readFn(TABLE_STORAGE_KEY);
@@ -327,7 +327,7 @@ async function fetchKeywordTable(expectVersion?: number): Promise<KeywordTable |
         return table;
       } catch {
         // Stale-but-usable beats no keyword routing: an unreachable portal is
-        // exactly the incident case where symptom-triggered skills matter.
+        // exactly the case where symptom-triggered skills matter.
         if (kwCache) return kwCache.table;
         if (readFn) {
           try {
@@ -353,13 +353,11 @@ async function fetchKeywordTable(expectVersion?: number): Promise<KeywordTable |
  * Strip QUOTED EVIDENCE from a prompt before trigger matching.
  *
  * Triggers are meant to fire on a symptom the user is REPORTING, not on every
- * string that happens to appear in material they pasted as evidence. Observed
- * 2026-08-31: a user asked "what's going on with skill loading?" and pasted a
- * startup log; the log listed installed skill names, and the literal token
- * `acme-xyz-billing` inside it satisfied that skill's own trigger
- * `\bacme\b.{0,20}\b(billing|invoice)\b`. Two unrelated private skills loaded
- * and were injected as binding rules for a debugging question — pasting a log
- * that NAMES a skill should never activate it.
+ * string that happens to appear in material they pasted as evidence. A pasted
+ * startup log that lists installed skill names would otherwise satisfy a
+ * skill's own trigger through a name token such as `acme-xyz-billing`
+ * (`\bacme\b.{0,20}\b(billing|invoice)\b`), loading unrelated private skills
+ * as binding rules — pasting a log that NAMES a skill should never activate it.
  *
  * Two removals, both conservative:
  *   1. Fenced code blocks — pasted output, by convention.
@@ -376,23 +374,22 @@ export function stripQuotedEvidenceForRouting(
   promptKeywords: Record<string, string[]> = {},
 ): string {
   // Fences are LINE-ANCHORED: a pasted code block starts its ``` at the
-  // beginning of a line by convention. The first version paired ANY two
-  // occurrences of the marker anywhere in the string, so two incidental
-  // inline backtick-triples bracketing real user-typed symptom text ate that
-  // text (adversarial review, confirmed with a repro). Line-anchoring means
-  // eating text now requires two line-start fences — which IS a fenced block.
+  // beginning of a line by convention. Pairing ANY two occurrences of the
+  // marker anywhere in the string would let two incidental inline
+  // backtick-triples bracketing real user-typed symptom text eat that text.
+  // Line-anchoring means eating text requires two line-start fences — which IS
+  // a fenced block.
   //
   // A removed FENCED BLOCK must sever BOTH proximity-window classes in the
   // real table:
   //   - `.{0,N}` windows: `.` does not cross \n (no pattern uses the s-flag),
   //     so a newline severs them.
-  //   - `\s*`/`\s+`-glued windows (34 of 58 live patterns, e.g.
-  //     `\bui\s*test\b`): \n IS \s, so a bare newline does NOT sever them —
-  //     round-2 review reproduced `ui <stripped-name> test` routing
-  //     xcuitest-ios-watch through exactly that gap. The separator therefore
-  //     includes \x1F (unit separator): non-space (blocks \s runs), non-word
-  //     (leaves \b semantics as a space would), and severed from dot-windows
-  //     by the flanking newlines.
+  //   - `\s*`/`\s+`-glued windows (e.g. `\bui\s*test\b`): \n IS \s, so a bare
+  //     newline does NOT sever them — a stripped name between two words must
+  //     not let them match across the gap. The separator therefore includes
+  //     \x1F (unit separator): non-space (blocks \s runs), non-word (leaves \b
+  //     semantics as a space would), and severed from dot-windows by the
+  //     flanking newlines.
   // A removed skill NAME is replaced differently — see neutralize below.
   const SEVER = '\n\x1f\n';
   // A stripped name keeps its length and each character's kind: ASCII
@@ -400,9 +397,8 @@ export function stripQuotedEvidenceForRouting(
   // every other character (separators, non-ASCII letters) stays as it was. \b, \w, \d, \s, ., [a-z] and the like read the same at every
   // position as on the raw text, so a trigger stops matching only if it needs
   // the identity of the name's letters — which is what stripping exists to remove.
-  // Earlier masks leaked: a line break cut "Draft an ABA <name> plan" apart
-  // (review round 1), a non-word \x1F run cut [-\w] windows (round 3), and
-  // "_" cut [ a-z-] windows (round 4).
+  // Simpler masks leak: a line break can cut "Draft an ABA <name> plan" apart,
+  // a non-word run can cut [-\w] windows, and "_" can cut [ a-z-] windows.
   // Known limitation, stated as a class: the mask keeps each ASCII letter's
   // and digit's kind but not its identity. A trigger that can tell one letter (or one
   // digit) from another — a word, a letter range such as [n-s], the mask
@@ -459,27 +455,25 @@ export function stripQuotedEvidenceForRouting(
     // overlong or hostile name from a poisoned table must degrade to
     // "not stripped", never to a thrown SyntaxError that kills routing for
     // the whole prompt — the sibling _applyPromptRouting swallows bad
-    // patterns for the same reason (adversarial review, confirmed).
+    // patterns for the same reason.
     // Only IDENTIFIER-SHAPED names are stripped: at least two segments joined
-    // by - or _ (acme-xyz-billing, training-results-gate). Round-3 review
-    // proved the unconditional version was self-defeating for skills whose
-    // name is an ordinary word: stripping `sentry` from "check sentry for
-    // recent errors" killed that skill's OWN trigger (\bsentry\b) — 100% of
-    // its realistic phrasings routed nothing, same for linear/pdf/supabase.
-    // A single ordinary word cannot be distinguished from prose, so it is
-    // never stripped; the accepted residual is that a pasted skill LIST can
-    // still route single-word-named skills.
+    // by - or _ (acme-xyz-billing, training-results-gate). Stripping a
+    // single-word name is self-defeating for skills whose name is an ordinary
+    // word: stripping `sentry` from "check sentry for recent errors" would kill
+    // that skill's OWN trigger (\bsentry\b). A single ordinary word cannot be
+    // distinguished from prose, so it is never stripped; the accepted residual
+    // is that a pasted skill LIST can still route single-word-named skills.
     //
-    // Anchoring is SEGMENT-aligned, not token-aligned (round-4 review): the
-    // name must not butt directly against a letter/digit, but MAY butt
-    // against segment glue (-/_). Round 3's stricter (?<![\w-]) anchors
-    // refused to strip the name out of longer compounds — a pasted
-    // `acme-xyz-billing-worker` container name survived intact, and because
-    // \b fires at every internal hyphen, the skill's own trigger still
-    // matched inside it: the exact incident class this function exists to
-    // kill. Alignment on segment edges strips those compounds while still
-    // refusing mid-token overlaps (the name `fix-ci` never fires inside the
-    // unrelated word `prefix-ci`, whose own trigger must survive).
+    // Anchoring is SEGMENT-aligned, not token-aligned: the name must not butt
+    // directly against a letter/digit, but MAY butt against segment glue (-/_).
+    // Stricter (?<![\w-]) anchors would refuse to strip the name out of longer
+    // compounds — a pasted `acme-xyz-billing-worker` container name would
+    // survive intact, and because \b fires at every internal hyphen, the
+    // skill's own trigger would still match inside it: the exact class this
+    // function exists to kill. Alignment on segment edges strips those
+    // compounds while still refusing mid-token overlaps (the name `fix-ci`
+    // never fires inside the unrelated word `prefix-ci`, whose own trigger
+    // must survive).
     if (name.length < 3 || name.length > 128 || !/[a-z0-9]/i.test(name)) continue;
     if (!/[-_]/.test(name)) continue;
     try {
@@ -621,20 +615,17 @@ export async function resolvePromptRouting(
   };
 }
 
-/**
- * Free tier resolves to an empty set portal-side, so adding prompt-matched
- * skills locally would hand out an entitlement the portal just withheld.
- * Older portals omit `tier`; fall back to "did we get anything at all".
- */
-function isPaid(resp: PortalResp): boolean {
-  return resp.tier ? resp.tier === 'paid' : resp.loaded.length > 0;
+/** Prompt-matched skills only where the portal's resolve answer grants them: adding them locally otherwise would hand out an
+ *  entitlement the portal withheld. */
+function promptSkillsPermitted(resp: PortalResp): boolean {
+  return resp.prompt_skills === true;
 }
 
 async function toResolvedSkillsWithPrompt(
   resp: PortalResp, prompt: string | undefined, isOffline: boolean,
 ): Promise<ResolvedSkills> {
   let skills = toResolvedSkills(resp);
-  if (prompt && isPaid(resp)) {
+  if (prompt && promptSkillsPermitted(resp)) {
     const kw = await fetchKeywordTable(resp.routing_version);
     if (kw) {
       if (typeof resp.routing_version === 'number' && kw.version !== resp.routing_version) {

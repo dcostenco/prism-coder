@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { reloadThinPolicies } from "../fixtures/thinPolicySynthetic.js";
 const observed = vi.hoisted(() => ({ provider: vi.fn(() => { throw new Error("provider must not be entered"); }) }));
 vi.mock("../../src/utils/llm/factory.js", () => ({ getLLMProvider: observed.provider }));
-beforeEach(() => { vi.resetModules(); vi.stubEnv("PRISM_HOST_TASKS", "required"); observed.provider.mockClear(); });
+beforeEach(async () => { vi.resetModules(); vi.stubEnv("PRISM_HOST_TASKS", "required"); observed.provider.mockClear(); await reloadThinPolicies(); });
 afterEach(() => vi.unstubAllEnvs());
 describe("host task caller boundaries", () => {
     it("automatic routing retains bounded work in the host instead of starting an incompatible pipeline", async () => {

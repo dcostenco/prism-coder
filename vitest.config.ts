@@ -13,6 +13,11 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // Tests pin the thin-client kinds to the synthetic artifacts through tests/fixtures/testPolicyPins.ts.
+  // Only the product's .js specifiers of the pin module match.
+  resolve: {
+    alias: [{ find: /^(?:\.{1,2}\/)+(?:src\/)?(?:utils\/)?policyPins\.js$/, replacement: new URL("./tests/fixtures/testPolicyPins.ts", import.meta.url).pathname }],
+  },
   test: {
     // ─── Test Discovery ───────────────────────────────────────────
     // Look for *.test.ts files in the tests/ directory and src/**/__tests__/

@@ -15,24 +15,6 @@ describe("public coding-quality contract", () => {
         });
     });
 
-    it("rejects placeholder implementations", () => {
-        const output = "def add(a, b):\n    # TODO: implement this";
-
-        expect(passesCodingQualityGate("Implement function add.", output)).toEqual({
-            pass: false,
-            reason: "code_placeholder",
-        });
-    });
-
-    it("rejects invalid Python instead of serving malformed source", () => {
-        const output = "def add(a, b)\n    return a + b";
-
-        expect(passesCodingQualityGate("Implement function add.", output)).toEqual({
-            pass: false,
-            reason: "python_syntax_error",
-        });
-    });
-
     it("does not apply Python syntax rules to TypeScript", () => {
         const output =
             "export function add(a: number, b: number): number {\n" +

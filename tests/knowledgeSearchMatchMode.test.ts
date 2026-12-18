@@ -2,21 +2,16 @@
  * knowledge_search match_mode contract + presentation
  *
  * WHY THIS EXISTS:
- *   The portal's ranked knowledge_search (migration 20260728000000) falls
- *   back to a widened OR match when no entry matches every query term, and
- *   reports which happened via `match_mode`. Two defects were found on the
- *   client side of that wire:
+ *   The portal's ranked knowledge_search falls back to a widened OR match when
+ *   no entry matches every query term, and reports which happened via
+ *   `match_mode`. The client side of that wire must:
  *
- *     D1 — synalux.ts returned only {count, results}, so `match_mode` was
- *          dropped and a widened guess reached the agent worded exactly
- *          like an exact hit.
- *     D2 — KnowledgeSearchResponseSchema existed but was imported nowhere.
- *          Only the REQUEST was validated, so a portal-side response change
- *          would have gone unnoticed on both sides — the same class as the
- *          2026-05-24 queryText/query incident that portalContracts.ts was
- *          created to prevent.
- *
- * These tests fail against the pre-fix implementation.
+ *     D1 — return `match_mode` (not only {count, results}), so a widened
+ *          guess is not worded exactly like an exact hit.
+ *     D2 — validate the RESPONSE with KnowledgeSearchResponseSchema, not only
+ *          the REQUEST, so a portal-side response change is noticed on both
+ *          sides — the same class of drift portalContracts.ts exists to
+ *          prevent.
  */
 import { describe, it, expect } from "vitest";
 import { KnowledgeSearchResponseSchema } from "../src/storage/portalContracts.js";

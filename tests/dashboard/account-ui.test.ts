@@ -28,7 +28,7 @@ function fixture(plan = "free", overrides: Partial<AccountFixture> = {}): Accoun
   return {
     signed_in: true,
     configured: true,
-    name: "Dmitri Costenco",
+    name: "Avery Example",
     role_key: "BCBA",
     plan,
     subscription_plan: plan === "free" ? null : plan,
@@ -123,10 +123,10 @@ describe("dashboard Account & Subscription UX", () => {
 
   it("shows the authenticated user, role, Free plan, upgrade action, and sign out", async () => {
     const { doc } = await openDashboard(fixture("free"));
-    expect(doc.getElementById("identityChip")?.textContent).toContain("Dmitri Costenco");
+    expect(doc.getElementById("identityChip")?.textContent).toContain("Avery Example");
     expect(doc.getElementById("identityChip")?.textContent).toContain("Free");
     const accountText = doc.getElementById("accountPanel")?.textContent || "";
-    expect(accountText).toContain("Dmitri Costenco");
+    expect(accountText).toContain("Avery Example");
     expect(accountText).toContain("BCBA");
     expect(accountText).toContain("Start 14-day trial");
     expect(accountText).toContain("Sign out");
@@ -136,7 +136,7 @@ describe("dashboard Account & Subscription UX", () => {
     const { doc } = await openDashboard(fixture(plan));
     const text = doc.getElementById("accountPanel")?.textContent || "";
     expect(text).toContain(plan[0].toUpperCase() + plan.slice(1));
-    expect(text).toContain("Dmitri Costenco");
+    expect(text).toContain("Avery Example");
     expect(text).toContain("Manage subscription");
     expect(doc.querySelector(`.plan-step.current strong`)?.textContent?.toLowerCase()).toBe(plan);
   });

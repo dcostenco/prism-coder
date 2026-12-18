@@ -104,7 +104,8 @@ echo -n "ev6 (layer1 latency)... "
 node -e "
 const { callLayer1 } = require('./dist/utils/layer1.js');
 (async () => {
-  const model = 'dcostenco/prism-coder:4b';
+  const model = process.env.PRISM_EVIDENCE_CLASSIFIER_MODEL;
+  if (!model) { console.error('set PRISM_EVIDENCE_CLASSIFIER_MODEL to the installed classifier tag'); process.exit(2); }
   const url = 'http://localhost:11434';
   const prompt = 'write a Python hello world script';
   const t1 = Date.now();

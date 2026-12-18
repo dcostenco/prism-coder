@@ -11,7 +11,7 @@ const id = "fixture-text-model", credential = randomUUID();
 const options = { basePath: "/fixture-only", env: {} };
 const text = { id, engine_type: "batched", model_type: "llm", loaded: false, is_loading: false,
     estimated_size: 9990258624, max_context_window: 32768, model_path: "/fixture/models/fixture-text-model",
-    distributed: false, source_type: "local", config_model_type: "qwen3_5" };
+    distributed: false, source_type: "local", config_model_type: "fixture_arch" };
 function fetcher(models: unknown[]) {
     return vi.fn(async (url: string | URL | Request, _init?: RequestInit) => Response.json(
         String(url).endsWith("/models/status") ? { models } : { data: [{ id }] }));

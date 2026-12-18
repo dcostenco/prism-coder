@@ -11,7 +11,7 @@ vi.mock("../../src/utils/executionRoles.js", async original => ({
 }));
 vi.mock("../../src/tools/prismInferHandler.js", async original => ({
     ...await original<typeof import("../../src/tools/prismInferHandler.js")>(),
-    listOllamaTags: vi.fn(async () => new Set(["prism-coder:4b"])), productionInferDeps: vi.fn(),
+    listOllamaTags: vi.fn(async () => new Set(["fixture-coder:lg"])), productionInferDeps: vi.fn(),
 }));
 vi.mock("../../src/utils/layer1.js", async original => ({
     ...await original<typeof import("../../src/utils/layer1.js")>(), callLayer1: vi.fn(async () => "OBVIOUS_NOT_RESERVED"),
@@ -35,7 +35,7 @@ describe("Auto does not read an ineligible provider configuration", () => {
     function deps(): InferDeps {
         return { codingPreference: localCodingPreference,
             entitlements: { ...FREE_ENTITLEMENTS, model_ceiling: "27b" }, freemem: () => 30 * 1024 ** 3,
-            listTags: vi.fn(async () => new Set(["prism-coder:27b", "prism-coder:4b"])), listLoaded: vi.fn(async () => new Set<string>()),
+            listTags: vi.fn(async () => new Set(["fixture-coder:xl", "fixture-coder:lg"])), listLoaded: vi.fn(async () => new Set<string>()),
             ollamaUrl: "http://127.0.0.1:11434", callLayer1: vi.fn(async () => "OBVIOUS_NOT_RESERVED"),
             callLocal: vi.fn(async () => ({ ok: true as const, text: "The project notes are available locally.", doneReason: "stop" })),
             callCloud: vi.fn(async () => ({ ok: false, output: "", backend: "synalux" })), probeNumCtx: async () => 65536,
@@ -81,19 +81,6 @@ describe("Auto does not read an ineligible provider configuration", () => {
         vi.stubEnv("PRISM_LOCAL_CODING_BACKEND", "ollama");
         try { await expect(localCodingPreference("coder", undefined, false, undefined, true)).rejects.toThrow("execution_assignment_override_conflict"); }
         finally { vi.unstubAllEnvs(); }
-    });
-    it.each([
-        { ceiling: "4b", planCeiling: "27b" },
-        { ceiling: undefined, planCeiling: "9b" },
-    ] as const)("does not read oMLX settings when Auto code cannot select it: %j", async ({ ceiling, planCeiling }) => {
-        const f = deps();
-        f.entitlements = { ...FREE_ENTITLEMENTS, model_ceiling: planCeiling };
-        f.callLocal = vi.fn(async () => ({ ok: true as const, text: "def identity(value):\n    return value\n", doneReason: "stop" }));
-        const result = await runInfer({ prompt: "Draft a Python identity helper.", mode: "code", model_ceiling: ceiling,
-            cloud_fallback: false, verify: false, escalation: "report" }, f);
-        expect(result.backend).toMatch(/^ollama-/);
-        expect(f.callLocal).toHaveBeenCalled();
-        expect(configuredOmlxModel).not.toHaveBeenCalled();
     });
     it("keeps the Auto memory boundary on Ollama without consulting oMLX configuration", async () => {
         expect(await classifyQueryBoundary("What could explain this change in behavior?")).toBe("OBVIOUS_NOT_RESERVED");

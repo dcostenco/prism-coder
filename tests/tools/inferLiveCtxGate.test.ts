@@ -6,22 +6,16 @@ import { _setCacheForTest, _resetEntitlementsForTest, type PrismEntitlements } f
  * The ctx gate must believe the MODEL, not the table — but only when the model
  * actually says something.
  *
- * MODEL_TIERS.ctxTokens mirrors each Modelfile's num_ctx, and that mirror went
- * stale: the 2026-08-14 vision push republished prism-coder:9b with no PARAMETER
- * lines, so the table kept declaring 4_096 while Ollama granted more. Measured
- * through the real MCP path, a ~6k-token prompt produced:
- *
- *   attempts=[{27b, ctx_insufficient}, {9b, ctx_insufficient}] -> backend=ollama-4b
- *
- * The two best tiers refused work they could do, on a prompt the 9b answers at
- * 18,575 tokens without truncation. That is the entire reason the local path
- * under-performed on large inputs.
+ * MODEL_TIERS().ctxTokens mirrors each Modelfile's num_ctx, and a mirror goes
+ * stale: a republished tag leaves the table declaring a different window than
+ * the one Ollama grants. A tier would then refuse work it could do, or be sent
+ * a prompt it would cut short.
  *
  * The fix reads num_ctx live. The asymmetry is the point and is what these tests
  * pin: a pinned value is trusted in BOTH directions, and an absent one falls
  * back to the table rather than to the architecture maximum. Absent means "this
  * tag's packaging is broken" — which is exactly when guessing high would
- * silently truncate a prompt, the failure §5.4 exists to prevent.
+ * silently cut a prompt short, the failure the ctx gate exists to prevent.
  */
 
 const GB = 1024 ** 3;
@@ -45,8 +39,10 @@ const ENT: PrismEntitlements = {
 beforeEach(() => _setCacheForTest(ENT, 60_000));
 afterAll(() => _resetEntitlementsForTest());
 
-/** ~6k tokens: far above the table's 4_096 for the 9b, far below a pinned 32_768. */
-const BIG_PROMPT = "x".repeat(24_000);
+/** Far above the synthetic table's largest window (65_536 tokens), far below a pinned 262_144. */
+const HUGE_PROMPT = "x".repeat(300_000);
+/** Fits the synthetic 2b row (16_384), not a live 2_048. */
+const SMALL_PROMPT = "x".repeat(12_000);
 
 function makeDeps(
     served: string[],
@@ -68,51 +64,49 @@ function makeDeps(
     };
 }
 
-const args = (): PrismInferArgs => ({ prompt: BIG_PROMPT, mode: "code", escalation: "report" });
+const args = (prompt = HUGE_PROMPT): PrismInferArgs => ({ prompt, mode: "code", escalation: "report" });
 
 describe("the ctx gate prefers the live num_ctx over the table", () => {
-    it("a tier whose Modelfile PINS a large ctx is used, even though the table says 4_096", async () => {
+    it("a tier whose Modelfile PINS a larger ctx than the table is used for a prompt the table would refuse", async () => {
         const served: string[] = [];
-        // 9b reports 32_768 — what scripts/prism-coder-9b.Modelfile pins.
-        await runInfer(args(), makeDeps(served, () => 32_768, ["prism-coder:9b", "prism-coder:4b"]));
+        await runInfer(args(), makeDeps(served, () => 262_144, ["fixture-coder:lg", "fixture-coder:md"]));
 
-        expect(served[0], "the 9b was skipped despite reporting a 32k window").toBe("prism-coder:9b");
+        expect(served[0], "the tier was skipped despite reporting a larger window").toBe("fixture-coder:lg");
     });
 
     it("a tier reporting NOTHING keeps the table's conservative value and is skipped", async () => {
         const served: string[] = [];
-        // This is prism-coder:9b as currently published: parameters absent.
-        const r = await runInfer(args(), makeDeps(served, () => null, ["prism-coder:9b", "prism-coder:4b"]));
+        const err = await runInfer(args(), makeDeps(served, () => null, ["fixture-coder:lg", "fixture-coder:md"])).then(() => null, e => e as Error);
 
-        expect(served[0], "an unpinned tier was trusted with an oversize prompt").toBe("prism-coder:4b");
-        expect(r.attempts.some(a => a.tier.includes("9b") && a.reason.startsWith("ctx_insufficient"))).toBe(true);
+        expect(served, "an unpinned tier was trusted with an oversize prompt").toEqual([]);
+        expect(err?.message).toContain('{"tier":"fixture-coder:lg","reason":"ctx_insufficient"}');
     });
 
     it("a live value SMALLER than the table also wins — the model is authoritative both ways", async () => {
         const served: string[] = [];
-        // 4b's table row says 32_768; pretend its Modelfile was republished at 2_048.
         const r = await runInfer(
-            args(),
-            makeDeps(served, (m) => (m.includes("4b") ? 2_048 : null), ["prism-coder:4b", "prism-coder:2b"]),
+            args(SMALL_PROMPT),
+            makeDeps(served, (m) => (m.includes(":md") ? 2_048 : null), ["fixture-coder:md", "fixture-coder:sm"]),
         );
 
-        expect(served[0], "trusted the table over a smaller pinned value — would truncate").toBe("prism-coder:2b");
+        expect(served[0], "trusted the table over a smaller pinned value: the prompt would be cut short").toBe("fixture-coder:sm");
         expect(
-            r.attempts.some(a => a.tier.includes("4b") && a.reason === "ctx_insufficient:live_2048"),
+            r.attempts.some(a => a.tier.includes(":md") && a.reason === "ctx_insufficient:live_2048"),
             "the reason should name the live value, so a stale table is visible in the trace",
         ).toBe(true);
     });
 
     it("a probe that throws is treated as absent, not as permission", async () => {
         const served: string[] = [];
-        await runInfer(
+        const err = await runInfer(
             args(),
             {
-                ...makeDeps(served, () => null, ["prism-coder:9b", "prism-coder:4b"]),
+                ...makeDeps(served, () => null, ["fixture-coder:lg", "fixture-coder:md"]),
                 probeNumCtx: async () => { throw new Error("ollama unreachable"); },
             },
-        );
+        ).then(() => null, e => e as Error);
 
-        expect(served[0], "a failed probe must not unlock an under-declared tier").toBe("prism-coder:4b");
+        expect(served, "a failed probe must not unlock a tier the table refuses").toEqual([]);
+        expect(err?.message).toContain('{"tier":"fixture-coder:lg","reason":"ctx_insufficient"}');
     });
 });

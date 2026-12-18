@@ -11,12 +11,17 @@ import { mkdirUsable } from "./usableDirectory.js";
 import { acquireOmlxLease, inspectOmlx, OmlxError } from "./omlxProvider.js";
 import { beginLocalAiMaintenance, checkLocalAiMaintenance } from "./localAiMaintenance.js";
 import { OMLX_SETUP_WORKER_SOURCE } from "./omlxSetupWorker.js";
+import { OMLX_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
+import { modelCatalogue, type OmlxSetupModel } from "./ollamaCatalogue.js";
 
 export const OMLX_SETUP_COMMIT = "620ad94a0aa5f5e315fa20e66ac289ff95a531d0";
-export const OMLX_SETUP_MODELS = Object.freeze([
-    { id: "prism-coder-9b-mlx-8bit", repo: "dcostenco/prism-coder-9b-mlx-8bit", revision: "923f646aca17cfce6b96084ab1608e1c142655a1", label: "Prism 9B classifier", approximateGB: 9 },
-    { id: "Qwen3.8-27B-oQ4e-mtp", repo: "Jundot/Qwen3.8-27B-oQ4e-mtp", revision: "49c1d60367d976a730a725ea3bbed32a8e94b878", label: "Qwen3.8 27B coder", approximateGB: 16 },
-]);
+/** The oMLX downloads the installer offers: served (model-catalogue omlx.models); empty without a verified catalogue. */
+export const OMLX_SETUP_MODELS = (): ReadonlyArray<OmlxSetupModel> => modelCatalogue()?.omlx.models ?? [];
+/** The classifier entries of the installer's download list. The list only says what "install a model" can download:
+ * it decides no role. Which model is the safety classifier (or a coder, reviewer or fallback) is chosen from the models
+ * the server has registered; a fresh managed install selects only what it has just downloaded, and only when nothing
+ * was chosen. */
+export const OMLX_CLASSIFIER_CATALOGUE = (): ReadonlyArray<OmlxSetupModel> => OMLX_SETUP_MODELS().filter(model => model.role === "classifier");
 const GIB = 1024 ** 3, MIN_RAM = 32 * GIB;
 export const OMLX_SETUP_SOURCE_URL = "https://github.com/dcostenco/omlx/commit/" + OMLX_SETUP_COMMIT;
 export const OMLX_UPSTREAM_RELEASES_URL = "https://github.com/jundot/omlx/releases";
@@ -196,7 +201,7 @@ export class OmlxSetupManager {
         const disk = await (this.options.freeDisk?.() ?? statfs(this.options.home ?? homedir()).then(stat => stat.bavail * stat.bsize));
         const marker = await readJson(join(this.root, "runtime.json"));
         const installed = marker?.commit === OMLX_SETUP_COMMIT && await exists(join(this.runtime, "bin", "omlx"));
-        const models = await Promise.all(OMLX_SETUP_MODELS.map(async model => {
+        const models = await Promise.all(OMLX_SETUP_MODELS().map(async model => {
             const record = await readJson(join(this.root, model.id + ".json"));
             const ready = record?.revision === model.revision && await modelFilesPresent(join(this.basePath, "models", model.id));
             return { ...model, downloaded: Boolean(ready) };
@@ -250,6 +255,12 @@ export class OmlxSetupManager {
     async install(options: { models?: boolean } = {}) {
         const withModels = options.models !== false;
         if (this.running) throw new OmlxSetupError("oMLX setup is already running.");
+        if (withModels) {
+            // The model pack is the served catalogue's; a CLI process has not loaded it yet.
+            const { getThinSafetyPolicy } = await import("./inferencePolicy.js");
+            await getThinSafetyPolicy("model_catalogue").catch(() => null);
+            if (!modelCatalogue()) throw new OmlxSetupError("The model list comes from Synalux and is not available. Sign in to Synalux in the Prism dashboard (`prism dashboard`, Account), then retry.");
+        }
         const releaseLease = await this.acquire();
         try {
             const state = await this.status();
@@ -326,7 +337,7 @@ export class OmlxSetupManager {
             cache: { ssd_cache_max_size: "10GB", hot_cache_max_size: "0" },
             idle_timeout: { idle_timeout_seconds: 300 },
             memory: { prefill_memory_guard: true, memory_guard_tier: "balanced" } };
-        const profiles = withModels ? Object.fromEntries(OMLX_SETUP_MODELS.map((model, index) => [model.id, {
+        const profiles = withModels ? Object.fromEntries(OMLX_SETUP_MODELS().map((model, index) => [model.id, {
             max_context_window: 32768, max_tokens: 4096, is_default: index === 1, is_pinned: false,
             enable_thinking: index === 1, thinking_budget_enabled: index === 1, thinking_budget_tokens: 2048,
             mtp_enabled: false, vlm_mtp_enabled: false, dflash_enabled: false, specprefill_enabled: false,
@@ -348,6 +359,16 @@ export class OmlxSetupManager {
             const temporary = join(this.basePath, "model-settings-" + randomUUID() + ".tmp");
             await writeFile(temporary, JSON.stringify({ ...(previous ?? {}), version: 1, models: merged }, null, 2), { flag: "wx", mode: 0o600 });
             await rename(temporary, profilesPath);
+        }
+        // A fresh managed install with its classifier downloaded selects it, once:
+        // compare-and-set, so a choice already made is never overwritten.
+        if (withModels) {
+            const classifier = OMLX_CLASSIFIER_CATALOGUE().find(model => model.role === "classifier");
+            if (classifier && await modelFilesPresent(join(this.basePath, "models", classifier.id))) {
+                // Loaded here, not at import: the catalogue must stay importable without storage.
+                const { compareAndSetSetting } = await import("../storage/configStorage.js");
+                await compareAndSetSetting(OMLX_CLASSIFIER_MODEL_KEY, classifier.id, { [OMLX_CLASSIFIER_MODEL_KEY]: null });
+            }
         }
         await this.saveJob({ ...job, state: "complete", stage: withModels ? "Server and recommended models installed" : "Server installed; add models separately" });
     }

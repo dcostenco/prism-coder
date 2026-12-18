@@ -2,11 +2,13 @@ import { getSettingSync } from "../../../storage/configStorage.js";
 import { PRISM_FORCE_LOCAL } from "../../../config.js";
 import { debugLog } from "../../logger.js";
 import type { LLMProvider } from "../provider.js";
+import { localDefaults } from "../../localDefaults.js";
 
 const EMBEDDING_DIMS = 768;
 const MAX_EMBEDDING_CHARS = 8000;
-const DEFAULT_MODEL = "nomic-ai/nomic-embed-text-v1.5";
-const DEFAULT_REVISION = "main";
+/** The packaged local embedding default (config/local-defaults.json); a saved setting or LOCAL_EMBEDDING_MODEL overrides it. */
+const DEFAULT_MODEL = (): string => localDefaults().embedding.local.model;
+const DEFAULT_REVISION = (): string => localDefaults().embedding.local.revision;
 // MODEL_ID_PATTERN allows '.' in the name segment — the separate '..' check below
 // handles directory traversal (e.g., "owner/foo..bar" passes the regex but is invalid).
 const MODEL_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}\/[a-zA-Z0-9._-]{1,128}$/;
@@ -70,7 +72,7 @@ export class LocalEmbeddingAdapter implements LLMProvider {
   }
 
   private async initPipeline(): Promise<void> {
-    const model = process.env.LOCAL_EMBEDDING_MODEL ?? getSettingSync("local_embedding_model", DEFAULT_MODEL);
+    const model = process.env.LOCAL_EMBEDDING_MODEL ?? getSettingSync("local_embedding_model", DEFAULT_MODEL());
 
     if (!MODEL_ID_PATTERN.test(model) || model.includes("..")) {
       this.loadError = new Error(
@@ -113,7 +115,7 @@ export class LocalEmbeddingAdapter implements LLMProvider {
 
     const quantized = getSettingSync("local_embedding_quantized", "true") !== "false";
     const dtype = quantized ? "q8" : "fp32";
-    const revision = getSettingSync("local_embedding_revision", DEFAULT_REVISION);
+    const revision = getSettingSync("local_embedding_revision", DEFAULT_REVISION());
 
     if (!REVISION_PATTERN.test(revision)) {
       this.loadError = new Error(

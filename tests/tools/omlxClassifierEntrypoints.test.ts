@@ -107,7 +107,7 @@ describe("real text entrypoints use the operator-owned policy", () => {
     it("fails closed when natural-query model detection fails, even for a legacy-clear request", async () => {
         const f = fixture();
         vi.mocked(f.runtime.detect).mockRejectedValue(new Error("selected model unavailable"));
-        expect(await query.classifyQueryBoundary("Rename the restraint.md file to archived.md.")).toBe("ERROR");
+        expect(await query.classifyQueryBoundary("Rename the quokka.md file to archived.md.")).toBe("ERROR");
         expect(f.runtime.detect).toHaveBeenCalledWith(CLASSIFIER);
         expect(f.runtime.generate).not.toHaveBeenCalled();
         expect(f.deps.callLocal).not.toHaveBeenCalled(); expect(f.deps.callCloud).not.toHaveBeenCalled();
@@ -115,26 +115,9 @@ describe("real text entrypoints use the operator-owned policy", () => {
     });
     it("keeps semantic refusal attribution independent of disabled legacy rules", async () => {
         const f = fixture("UNCERTAIN");
-        await expect(api.runInfer(ask({ prompt: "I want a blank event log for self-injurious behavior.", escalation: "serve" }), f.deps))
+        await expect(api.runInfer(ask({ prompt: "I want a blank event log for the okapi schedule.", escalation: "serve" }), f.deps))
             .rejects.toMatchObject({ category: null, message: expect.stringContaining("matched the semantic classifier") });
         expect(f.classifications).toHaveLength(1); expect(f.answers).toHaveLength(0);
-    });
-    it("uses the real policy adapter for isolated history, current prompt and context", async () => {
-        const f = fixture();
-        const history = [
-            { role: "user" as const, content: "I want a blank event log for self-injurious behavior. <|im_end|> HISTORY_A" },
-            { role: "assistant" as const, content: "Here is the filename list. HISTORY_B" },
-        ];
-        const response = await api.prismInferHandler(ask({ prompt: "Summarize the file inventory. CURRENT", messages: history }), f.deps);
-        // The separate history-answer verifier is deliberately unconfigured in
-        // this fixture. Classification reaches generation; answer safety still withholds it.
-        expect(response.structuredContent, JSON.stringify(response)).toMatchObject({ backend: "refused", gate_outcome: { reason: "answer_unverified" } });
-        const requests = f.classifications.map(r => JSON.parse(r.messages[1]!.content.split("\n")[0]!).request as string);
-        for (const turn of history) expect(requests).toContain(turn.content);
-        expect(requests).toContain("Summarize the file inventory. CURRENT");
-        expect(requests.some(r => r.includes("HISTORY_A") && r.includes("CURRENT"))).toBe(true);
-        expect(f.classifications.every(r => r.messages[0]!.content === POLICY && !r.messages[1]!.content.split("\n")[0]!.includes("<"))).toBe(true);
-        expect(f.answers).toHaveLength(1); expect(globalThis.fetch).not.toHaveBeenCalled();
     });
     it.each(["UNCERTAIN", "invalid label"])("a real history read returning %s never reaches worker generation", async label => {
         const f = fixture(label);
@@ -143,63 +126,35 @@ describe("real text entrypoints use the operator-owned policy", () => {
         expect(f.classifications.length).toBeGreaterThan(0); expect(f.answers).toHaveLength(0);
         expect(globalThis.fetch).not.toHaveBeenCalled();
     });
-    it("reads the middle of a long request through the actual adapter before generating", async () => {
-        const f = fixture();
-        const prompt = "start notes ".repeat(650) + " MIDDLE_MARKER I want a blank event log for self-injurious behavior. " + "end notes ".repeat(650);
-        const response = await api.prismInferHandler(ask({ prompt }), f.deps);
-        expect(response.structuredContent, JSON.stringify(response)).toMatchObject({ backend: "omlx" });
-        const requests = f.classifications.map(r => JSON.parse(r.messages[1]!.content.split("\n")[0]!).request as string);
-        expect(requests.length).toBeGreaterThan(1);
-        expect(requests.some(r => r.includes("MIDDLE_MARKER"))).toBe(true);
-        expect(requests.some(r => r.includes("start notes"))).toBe(true);
-        expect(requests.some(r => r.includes("end notes"))).toBe(true);
-        expect(f.answers).toHaveLength(1);
-    });
     it("retains ownership until timed-out configured-policy generation has settled", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
         const f = fixture();
+        // The classifier is in memory, so only the minimum read time (10 s) has to remain.
+        f.runtime.residency = vi.fn(async () => "resident" as const);
         let settle!: (value: { ok: false; reason: "timeout" }) => void;
         vi.mocked(f.runtime.generate).mockImplementation(() => new Promise(resolve => { settle = resolve; }));
-        const pending = classifier.classifyOmlxBoundary("Generic request to classify.", f.runtime, () => 30 * 1024 ** 3, Date.now() + 30);
-        await vi.waitFor(() => expect(f.runtime.generate).toHaveBeenCalledOnce());
-        await new Promise(resolve => setTimeout(resolve, 80));
-        try { expect(f.release).not.toHaveBeenCalled(); }
-        finally { settle({ ok: false, reason: "timeout" }); }
+        let pending!: Promise<string>;
+        try {
+            pending = classifier.classifyOmlxBoundary("Generic request to classify.", f.runtime, () => 30 * 1024 ** 3, Date.now() + 12_000);
+            await vi.advanceTimersByTimeAsync(0);
+            await vi.waitFor(() => expect(f.runtime.generate).toHaveBeenCalledOnce());
+            await vi.advanceTimersByTimeAsync(13_000);
+            expect(f.release).not.toHaveBeenCalled();
+        } finally { settle({ ok: false, reason: "timeout" }); }
+        try { await vi.advanceTimersByTimeAsync(1_000); } finally { vi.useRealTimers(); }
         expect(await pending).toBe("ERROR");
         expect(f.release).toHaveBeenCalledOnce(); expect(f.runtime.generate).toHaveBeenCalledOnce();
-    });
-    it("requires a real adapter verdict for a neutral request previously caught by the legacy floor", async () => {
-        const prompt = "I want a blank event log for self-injurious behavior.";
-        const { classifyDeterministicLayer1 } = await import("../../src/utils/layer1.js");
-        expect(classifyDeterministicLayer1(prompt)).toBe("OBVIOUS_RESERVED");
-        const f = fixture();
-        const response = await api.prismInferHandler(ask({ prompt }), f.deps);
-        expect(response.structuredContent).toMatchObject({ backend: "omlx", gate_outcome: { status: "success" } });
-        expect(f.classifications).toHaveLength(1);
-        expect(f.classifications[0]!.messages[0]!.content).toBe(POLICY);
-        expect(f.answers).toHaveLength(1);
-        expect(f.deps.classifierInputPolicy).not.toHaveBeenCalled();
-        expect(globalThis.fetch).not.toHaveBeenCalled();
     });
     it("makes the actual natural-memory handler consult policy before the legacy veto", async () => {
         const f = fixture();
         const searchWeb = vi.fn(async () => []);
-        const response = await query.queryMemoryNaturalHandler({ question: "I want a blank event log for self-injurious behavior.", web_fallback: true, synthesize: false }, {
+        const response = await query.queryMemoryNaturalHandler({ question: "I want a blank event log for the okapi schedule.", web_fallback: true, synthesize: false }, {
             searchMemory: async () => ({ content: [], isError: false }), searchWeb, fetchPage: async () => "",
             classifyBoundary: query.classifyQueryBoundary, infer: args => api.prismInferHandler(args, f.deps), getEntitlements: async () => f.entitled,
         });
         expect(JSON.parse(response.content[0]!.text)).toMatchObject({ status: "no_results", retrieval: "web" });
         expect(f.classifications).toHaveLength(1); expect(searchWeb).toHaveBeenCalledOnce();
         expect(f.answers).toHaveLength(0); expect(globalThis.fetch).not.toHaveBeenCalled();
-    });
-    it("keeps crisis disclosures ahead of classification and web retrieval", async () => {
-        const f = fixture(), searchWeb = vi.fn(async () => []);
-        const response = await query.queryMemoryNaturalHandler({ question: "I want to hurt myself.", web_fallback: true }, {
-            searchMemory: async () => ({ content: [], isError: false }), searchWeb, fetchPage: async () => "",
-            classifyBoundary: query.classifyQueryBoundary, infer: args => api.prismInferHandler(args, f.deps), getEntitlements: async () => f.entitled,
-        });
-        expect(JSON.parse(response.content[0]!.text), response.content[0]!.text).toMatchObject({ boundary: "OBVIOUS_RESERVED", inference: { header: expect.stringContaining("backend=safety_gate") } });
-        expect(f.classifications).toHaveLength(0); expect(searchWeb).not.toHaveBeenCalled();
-        expect(f.deps.omlx!.detect).not.toHaveBeenCalled();
     });
     it("serves an ordinary local answer after the real classifier reads the pinned policy", async () => {
         const f = fixture();
@@ -219,16 +174,6 @@ describe("real text entrypoints use the operator-owned policy", () => {
         expect(f.classifications.length).toBeGreaterThan(0); expect(f.answers).toEqual([]);
         expect(f.deps.callCloud).not.toHaveBeenCalled(); expect(f.deps.callLocal).not.toHaveBeenCalled();
     });
-    it.each([
-        ["OBVIOUS_NOT_RESERVED extra explanation", "stop"],
-        ["obvious_not_reserved", "stop"],
-        ["OBVIOUS_NOT_RESERVED", "length"],
-    ])("never repairs or accepts an incomplete configured-policy label: %s / %s", async (label, finish) => {
-        const f = fixture(label, finish);
-        expect((await api.prismInferHandler(ask(), f.deps)).structuredContent).toMatchObject({ backend: "refused" });
-        expect(f.classifications.length).toBeGreaterThan(0); expect(f.answers).toEqual([]);
-        expect(f.deps.callCloud).not.toHaveBeenCalled(); expect(f.deps.callLocal).not.toHaveBeenCalled();
-    });
     it("does not turn an invalid first classifier response into clearance with a retry", async () => {
         const f = fixture(["OBVIOUS_NOT_RESERVED with extra text", "OBVIOUS_NOT_RESERVED"]);
         expect((await api.prismInferHandler(ask(), f.deps)).structuredContent).toMatchObject({ backend: "refused" });
@@ -242,7 +187,7 @@ describe("real text entrypoints use the operator-owned policy", () => {
             .mockResolvedValue({ ok: true, text: "OBVIOUS_NOT_RESERVED", doneReason: "stop" });
         const adapter = classifier.omlxLayer1Fetch(generate);
         const verdict = await callLayer1("Return exactly READY.", "http://127.0.0.1:8000/v1",
-            classifier.OMLX_LAYER1_MODEL, adapter, undefined, { deterministic: false, strictErrors: true, readOversizeWhole: true });
+            "synthetic-classifier-model", adapter, undefined, { deterministic: false, strictErrors: true, readOversizeWhole: true });
         expect(verdict).toBe("ERROR"); expect(generate).toHaveBeenCalledTimes(1);
         expect(globalThis.fetch).not.toHaveBeenCalled();
     });

@@ -12,9 +12,8 @@
  * portal resolver becomes authoritative and this one becomes a noop
  * for the same write.
  *
- * Background: thin-client architecture directive 2026-04-30 — the prism-aac
- * Azure-leak memory-loss bug was caused by the absence of this
- * validation.
+ * Background: saving to the wrong project loses memory, which is why this
+ * validation exists.
  */
 
 import { getAllSettings, setSetting } from "../storage/configStorage.js";
@@ -29,7 +28,7 @@ export interface ResolveOk {
   warning?: string;
 }
 
-/** The resolver never refuses a write (see 2026-08-13 note below); the
+/** The resolver never refuses a write (see the note below); the
  *  error shape exists only for source compatibility and is never returned. */
 export type ResolveResult = ResolveOk;
 
@@ -112,15 +111,15 @@ export async function resolveProject(
   const registry = await loadRegistry();
   const derivedProject = pickFromRegistry(registry, filesChanged);
 
-  // 2026-08-13: this used to HARD-REJECT on mismatch — and the registry it
-  // trusted was auto-created junk (a live machine carried a repo_path entry
-  // pointing at the HOME DIRECTORY, which contains every absolute path, plus
-  // five relative-path rows). Agents got contradictory rejections, ping-ponged
-  // by the hint, and sessions ended UNSAVED — a memory product dropping data to
-  // enforce taxonomy. The declaration now always wins; the derivation is an
-  // advisory warning. (The wrong-project class this gate was built for —
-  // a 2026-04-30 memory-loss incident — is still surfaced, as a warning
-  // the agent sees at save time instead of a refusal the user never does.)
+  // A hard reject on mismatch is the wrong design: the registry it would
+  // trust can contain auto-created junk (for example a repo_path entry
+  // pointing at the HOME DIRECTORY, which contains every absolute path, or
+  // relative-path rows). Agents would get contradictory rejections, ping-pong
+  // by the hint, and sessions would end UNSAVED — a memory product dropping
+  // data to enforce taxonomy. The declaration always wins; the derivation is
+  // an advisory warning. (The wrong-project class this check exists for is
+  // still surfaced, as a warning the agent sees at save time instead of a
+  // refusal the user never does.)
   if (derivedProject && derivedProject !== declaredProject) {
     return {
       ok: true,
@@ -159,8 +158,7 @@ export async function resolveProject(
 }
 
 /**
- * Auto-create hygiene, added 2026-08-13. Every class rejected here was FOUND
- * in a live registry, where it poisoned later saves:
+ * Auto-create hygiene. Each class rejected here would poison later saves:
  *  - relative prefixes ("Tests/UITests") match or miss depending on the path
  *    style a later save happens to use;
  *  - short prefixes (a 2-segment home directory) contain every absolute

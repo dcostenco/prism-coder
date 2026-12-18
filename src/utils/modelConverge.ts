@@ -1,14 +1,13 @@
+import { OLLAMA_CATALOGUE, OLLAMA_LOCAL_FAMILY, OLLAMA_REGISTRY_NAMESPACE } from "./ollamaCatalogue.js";
+import { ollamaSizeClasses, type OllamaSizeClass } from "./ollamaSizeClasses.js";
+import { DecisionModuleUnavailable } from "./decisionModule.js";
 /**
  * Model convergence for `prism connect` — the missing half of self-update.
  *
- * selfUpdate.ts converges the PACKAGE; nothing converged the MODELS. The gap
- * was measured on 2026-08-18: the vision-restored artifacts had been on the
- * Ollama registry for four days while a laptop that pulled earlier kept
- * refusing image requests (layer1_classifier_no_vision) — and on the machine
- * where this was written, the `prism-coder:2b` alias pointed at different
- * bytes than `dcostenco/prism-coder:2b`, because `ollama cp` makes a
- * SNAPSHOT: a re-pull updates the source name and silently leaves every
- * alias behind.
+ * selfUpdate.ts converges the PACKAGE; nothing converged the MODELS. A machine
+ * that pulled a model earlier keeps serving the old artifact after the
+ * registry has moved on, and `ollama cp` makes a SNAPSHOT: a re-pull updates
+ * the source name and silently leaves every alias behind.
  *
  * Design decisions, in order of importance:
  *
@@ -31,10 +30,28 @@
  *    one tier failing — report and continue. A machine with stale models
  *    and fresh config beats a machine with neither.
  */
-
-export const MODEL_NAMESPACE = "dcostenco/prism-coder";
-export const LOCAL_PREFIX = "prism-coder";
-export const CONVERGE_TIERS = ["2b", "4b", "9b", "27b"] as const;
+/** Served (model-catalogue); "" without a verified catalogue, when nothing is converged. */
+export const MODEL_NAMESPACE = (): string => OLLAMA_REGISTRY_NAMESPACE();
+export const LOCAL_PREFIX = (): string => OLLAMA_LOCAL_FAMILY();
+/** The size classes to converge, smallest first; none without the decision module (models never break connect). */
+export function convergeTiers(): readonly OllamaSizeClass[] {
+    return convergeTiersOrUnavailable() ?? [];
+}
+/** As convergeTiers, but null when the decision is not available or fails (a caller that reports it, never an empty convergence). */
+export function convergeTiersOrUnavailable(): readonly OllamaSizeClass[] | null {
+    try { return [...ollamaSizeClasses()].map(spec => spec.sizeClass).reverse(); } catch (e) {
+        if (e instanceof DecisionModuleUnavailable) return null;
+        throw e;
+    }
+}
+/** The registry source and the local alias of a size class's shipped tier: the served catalogue's tag for that class is the alias, and the
+ *  source is that tag under the registry namespace. Null without a catalogue entry for the class (nothing to converge). */
+export function convergeNames(tier: OllamaSizeClass): { source: string; alias: string } | null {
+    const entry = OLLAMA_CATALOGUE().find(e => e.sizeClass === tier && e.roles.includes("tier"));
+    const family = LOCAL_PREFIX(), namespace = MODEL_NAMESPACE();
+    if (!entry || !family || !namespace || !entry.tag.startsWith(family + ":")) return null;
+    return { source: namespace + entry.tag.slice(family.length), alias: entry.tag };
+}
 
 export interface TagInfo {
     name: string;
@@ -42,7 +59,7 @@ export interface TagInfo {
 }
 
 /** What /api/show says about a tag: the weights blob it is built FROM and
- *  whether a local Modelfile pinned num_ctx on it (scripts/*.Modelfile). */
+ *  whether a local Modelfile pinned num_ctx on it. */
 export interface TagFacts {
     weightsBlob: string;
     pinnedNumCtx: number | null;
@@ -81,15 +98,16 @@ export async function convergeModels(deps: ModelConvergeDeps): Promise<TierOutco
         tags = await deps.listTags();
     } catch (err) {
         deps.log(`− model convergence skipped: Ollama unreachable (${err instanceof Error ? err.message : String(err)})`);
-        return CONVERGE_TIERS.map((tier) => ({ tier, action: "failed" as const, detail: "ollama_unreachable" }));
+        return convergeTiers().map((tier) => ({ tier, action: "failed" as const, detail: "ollama_unreachable" }));
     }
 
     const byName = new Map(tags.map((t) => [t.name, t]));
     const outcomes: TierOutcome[] = [];
 
-    for (const tier of CONVERGE_TIERS) {
-        const source = `${MODEL_NAMESPACE}:${tier}`;
-        const alias = `${LOCAL_PREFIX}:${tier}`;
+    for (const tier of convergeTiers()) {
+        const names = convergeNames(tier);
+        if (!names) { outcomes.push({ tier, action: "skipped_not_installed" }); continue; }
+        const { source, alias } = names;
         const hadSource = byName.has(source);
         const hadAlias = byName.has(alias);
 
@@ -125,13 +143,13 @@ export async function convergeModels(deps: ModelConvergeDeps): Promise<TierOutco
             const pulledNewBytes = digestBefore !== undefined && digestBefore !== sourceNow.digest;
             let aliasStale = !aliasNow || aliasNow.digest !== sourceNow.digest;
 
-            // A digest mismatch is not always stale bytes. Adopting
-            // scripts/prism-coder-9b.Modelfile rebuilds the alias FROM the same
-            // weights with `PARAMETER num_ctx 32768`, which changes the manifest
-            // digest and nothing else — and this branch would have cp'd the
-            // unpinned upstream straight over it on the next converge, silently
-            // undoing the pin (found 2026-09-15 before it happened). Stale means
-            // OLD WEIGHTS: compare the blobs the two tags are built from.
+            // A digest mismatch is not always stale bytes. Adopting a local
+            // Modelfile rebuilds the alias FROM the same weights with
+            // `PARAMETER num_ctx 32768`, which changes the manifest digest and
+            // nothing else — and this branch would cp the unpinned upstream
+            // straight over it on the next converge, silently undoing the pin.
+            // Stale means OLD WEIGHTS: compare the blobs the two tags are built
+            // from.
             let pinnedSameWeights = false;
             let droppedPin: number | null = null;
             if (aliasStale && aliasNow && deps.tagFacts) {
@@ -146,8 +164,8 @@ export async function convergeModels(deps: ModelConvergeDeps): Promise<TierOutco
                 } else {
                     // /api/show failed or had no FROM line: a local pin cannot
                     // be detected, so do NOT overwrite — a digest mismatch may
-                    // be nothing but the pin (review 2026-09-16). Hosts without
-                    // tagFacts (older callers) keep the digest rule.
+                    // be nothing but the pin. Hosts without tagFacts (older
+                    // callers) keep the digest rule.
                     outcomes.push({ tier, action: "failed", detail: "tag_facts_unavailable_pin_unknown" });
                     deps.log(`? ${alias}: /api/show facts unavailable — left alone (a local num_ctx pin cannot be told from stale weights). Re-run when Ollama answers /api/show, or rebuild deliberately with: ollama cp ${source} ${alias}`);
                     continue;
@@ -161,7 +179,7 @@ export async function convergeModels(deps: ModelConvergeDeps): Promise<TierOutco
                 await deps.copy(source, alias);
                 if (droppedPin !== null) {
                     outcomes.push({ tier, action: pulledNewBytes || !hadSource ? "pulled_and_aliased" : "aliased_only", detail: "pin_dropped_readopt" });
-                    deps.log(`⚠ ${alias} rebuilt on new weights; its num_ctx ${droppedPin} pin is GONE — re-adopt with: ollama create ${alias} -f scripts/${alias.replace(":", "-")}.Modelfile`);
+                    deps.log(`⚠ ${alias} rebuilt on new weights; its num_ctx ${droppedPin} pin is GONE — re-adopt it: ollama create ${alias} -f <the Modelfile that pinned it>`);
                     continue;
                 }
                 const action = pulledNewBytes || !hadSource ? "pulled_and_aliased" : "aliased_only";

@@ -189,7 +189,7 @@ async function exercise(host) {
   const work = join(home, 'workspace');
   await mkdir(work, { recursive: true });
   const prompt = `Generate an image of a blue ceramic cup on a white table. Fixture ${runId} for ${host}.`;
-  const hostModel = { codex: 'fixture', gemini: 'gemini-3.1-pro-preview', claude: 'claude-sonnet-4-6' }[host];
+  const hostModel = { codex: 'fixture', gemini: 'fixture-gemini-host-model', claude: 'fixture-claude-host-model' }[host];   // reported back verbatim; any id
   const imageTool = { codex: 'image_gen', gemini: 'mcp_nanobanana_generate_image', claude: 'mcp__nanobanana__generate_image' }[host];
   const capabilities = { available_tools: [imageTool], host_model: hostModel };
   const args = { prompt, loaded: [], image_generation: capabilities };

@@ -73,10 +73,10 @@ describe("self-healing startup blocks", () => {
     }
 
     // Claude and Gemini serialize the SAME ownership marker, and a single-file
-    // setup symlinks GEMINI.md to CLAUDE.md. Before the real-path de-duplication
-    // every start rewrote that one file twice and never converged: two
+    // setup symlinks GEMINI.md to CLAUDE.md. Without real-path de-duplication
+    // every start would rewrite that one file twice and never converge: two
     // "refreshed" lines on every start, forever, with the loser's flavour
-    // winning. Measured 2026-09-16.
+    // winning.
     it("two hosts sharing one file are reported, never healed: no content satisfies both", () => {
         writeFileSync(claudeFile(), "# Shared\n");
         configureClaudeNativeStartup(home, false);

@@ -1,6 +1,7 @@
 import type { LLMProvider } from "../provider.js";
 import { getSettingSync } from "../../../storage/configStorage.js";
 import { debugLog } from "../../logger.js";
+import { localDefaults } from "../../localDefaults.js";
 
 const EMBEDDING_DIMS = 768;
 const MAX_EMBEDDING_CHARS = 120_000;
@@ -31,7 +32,7 @@ export class VoyageEmbeddingAdapter implements LLMProvider {
     }
 
     const input = trimmed.length > MAX_EMBEDDING_CHARS ? trimmed.slice(0, MAX_EMBEDDING_CHARS) : trimmed;
-    const model = getSettingSync("voyage_model", "voyage-3.5");
+    const model = getSettingSync("voyage_model", localDefaults().embedding.voyage);
 
     const response = await fetch(API_URL, {
       method: "POST",

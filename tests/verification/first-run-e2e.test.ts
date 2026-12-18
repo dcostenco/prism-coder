@@ -7,18 +7,17 @@
  * wiring — the layers where "it works in the test" stops meaning "it works in
  * the product".
  *
- * Why this exists (2026-08-05): a scrubbed-environment probe found the free
- * tier greeting a first-time user with "Welcome back", three "Not loaded"
- * rows, and three statements of what they lacked — no next step, no price, no
- * dashboard, and the tool the greeting pointed at rejected its own documented
- * bare call. Every assertion below is one of those defects. They were fixed in
- * 20.7.0 and verified against the published tarball; this test keeps them fixed.
+ * Why this exists: a first-time free-tier user must not be greeted with
+ * "Welcome back", three "Not loaded" rows, and three statements of what they
+ * lack — no next step, no price, no dashboard, and a tool the greeting points
+ * at that rejects its own documented bare call. Every assertion below is one
+ * of those defects; this test keeps them fixed.
  *
  * Determinism: a scrubbed HOME (no config, no memory, no marker), skill sync
  * disabled (no network), and a bound foreign HTTP server for the dashboard
  * probe. It deliberately does NOT assume a port is closed — "nothing listens
- * on port 1" held on macOS and was FALSE on the Windows runner, where
- * something answered 200 and the greeting advertised http://localhost:1.
+ * on port 1" can hold on one platform and be FALSE on another, where something
+ * answers 200 and the greeting would advertise http://localhost:1.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";

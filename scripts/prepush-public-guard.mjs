@@ -2,18 +2,13 @@
 /**
  * Pre-push guard for a PUBLIC repository.
  *
- * Gap this closes (2026-08-26): check-no-private-content.mjs runs at
- * prepublish and in CI — both AFTER a push is already public. Nothing ran at
- * push time, and nothing anywhere scanned outgoing COMMIT MESSAGES, which the
- * tracked-tree guard structurally cannot see. A leak caught in CI is a leak
- * that already shipped; this hook is the only link that can refuse before
- * bytes leave the machine.
+ * A leak caught in CI is a leak that already shipped; this hook refuses before
+ * bytes leave the machine, and it scans outgoing COMMIT MESSAGES too. The
+ * private-content checks (which would publish what they guard) are not in this
+ * public repository: they run in the owner's private release check.
  *
  * What it does, per outgoing ref (pre-push stdin protocol):
- *   1. Runs scripts/check-no-private-content.mjs (the tracked-tree guard) and
- *      scripts/private-identifier-scan.mjs (private names, written out or
- *      assembled from pieces).
- *   2. Scans the outgoing RANGE — every commit's diff AND message — for:
+ *   Scans the outgoing RANGE — every commit's diff AND message — for:
  *      a. generic secret shapes (private key blocks, JWTs, hex/base64 key
  *         assignments, cloud tokens), and context that should never appear in
  *         a public repo (home-directory paths, infrastructure project refs).
@@ -29,10 +24,10 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { GENERIC, localMarkers } from "./public-guard-patterns.mjs";
 
 if (process.env.PRISM_PUBLIC_GUARD === "off") {
     console.error("[public-guard] PRISM_PUBLIC_GUARD=off — refusals disabled FOR THIS PUSH.");
@@ -46,30 +41,7 @@ function git(...args) {
     return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
-// ── Generic patterns: safe to publish, catch the classes that matter ─────────
-const GENERIC = [
-    { re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, why: "private key block" },
-    { re: /eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, why: "JWT-shaped token" },
-    { re: /\b(sk|rk|pk)-[A-Za-z0-9]{20,}\b/, why: "API-key-shaped token" },
-    { re: /\bsynalux_sk_[A-Za-z0-9]+/, why: "Synalux API token" },
-    { re: /\b(api[_-]?key|secret|password|access[_-]?token)\b['"]?\s*[:=]\s*['"][^'"\n]{12,}['"]/i,
-      why: "credential assignment with a literal value" },
-    { re: /\/Users\/[a-z0-9_-]+\//i, why: "home-directory path (machine/context disclosure)" },
-    { re: /\bsupabase\.co\/(project|dashboard)\/[a-z]{20}\b/, why: "infrastructure project reference" },
-    { re: /https?:\/\/[a-z]{20}\.supabase\.co/, why: "infrastructure project URL" },
-];
-
-// ── Machine-local markers: the terms too sensitive to commit here ────────────
-function localMarkers() {
-    const path = process.env.PRISM_PRIVATE_MARKERS_FILE ?? join(homedir(), ".prism-mcp", "private-markers.txt");
-    if (!existsSync(path)) return { path, markers: [] };
-    const markers = readFileSync(path, "utf8")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith("#"));
-    return { path, markers };
-}
-
+// ── Generic patterns and machine-local markers: shared, see public-guard-patterns.mjs
 function scanText(text, label, findings) {
     for (const { re, why } of GENERIC) {
         const m = text.match(re);
@@ -87,29 +59,6 @@ function scanText(text, label, findings) {
 const MARKERS = localMarkers();
 if (MARKERS.markers.length === 0) {
     console.error(`[public-guard] note: no machine-local markers at ${MARKERS.path} — running generic patterns only.`);
-}
-
-// ── 1. Tracked-tree guard ────────────────────────────────────────────────────
-try {
-    execFileSync(process.execPath, [join(repoRoot, "scripts", "check-no-private-content.mjs")], {
-        cwd: repoRoot, stdio: ["ignore", "inherit", "inherit"],
-    });
-} catch {
-    console.error("[public-guard] BLOCKED: check-no-private-content failed on the tracked tree.");
-    process.exit(1);
-}
-
-// ── 1b. Private identifiers, written out or assembled from pieces ────────────
-// check-no-private-content covers paths and content rules, not identifiers.
-// The literal identifier guard runs in CI, after a push is already public, and
-// cannot see a name built at runtime. This scan runs before bytes leave.
-try {
-    execFileSync(process.execPath, [join(repoRoot, "scripts", "private-identifier-scan.mjs")], {
-        cwd: repoRoot, stdio: ["ignore", "inherit", "inherit"],
-    });
-} catch {
-    console.error("[public-guard] BLOCKED: private-identifier-scan failed on the tracked tree.");
-    process.exit(1);
 }
 
 // ── 2. Outgoing-range scan (diffs + commit messages) ─────────────────────────

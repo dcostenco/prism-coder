@@ -60,7 +60,7 @@ describe("detecting a Codex plugin that already provides prism-mcp", () => {
   });
 
   it("does NOT count a plugin whose cache lingers but is disabled or removed", () => {
-    // The adversarial-review finding: a disabled/half-removed plugin keeps its
+    // A disabled/half-removed plugin keeps its
     // cache .mcp.json on disk. If detection fired on file presence alone,
     // prism connect would skip its own registration for a plugin that is not
     // active — leaving the user with no prism-mcp server at all.

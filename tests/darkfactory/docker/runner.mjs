@@ -12,9 +12,9 @@ const { initConfigStorage, setSetting } = await import('/app/dist/storage/config
 await initConfigStorage();
 await setSetting('openai_api_key', 'local-e2e-key');
 await setSetting('openai_base_url', 'http://factory-model-proxy:11434/v1');
-await setSetting('openai_model', process.env.OPENAI_MODEL ?? 'prism-coder:4b');
+await setSetting('openai_model', process.env.OPENAI_MODEL ?? 'fixture-coder:md');
 await setSetting('text_provider', 'openai');
-const serverEnv = { ...process.env, OPENAI_API_KEY: 'local-e2e-key', PRISM_STORAGE: 'local', PRISM_FORCE_LOCAL: 'true', PRISM_CONFIG_PATH: process.env.PRISM_CONFIG_PATH, PRISM_DARK_FACTORY_POLL_MS: '2000', PRISM_TEXT_PROVIDER: 'openai', OPENAI_MODEL: 'prism-coder:4b' };
+const serverEnv = { ...process.env, OPENAI_API_KEY: 'local-e2e-key', PRISM_STORAGE: 'local', PRISM_FORCE_LOCAL: 'true', PRISM_CONFIG_PATH: process.env.PRISM_CONFIG_PATH, PRISM_DARK_FACTORY_POLL_MS: '2000', PRISM_TEXT_PROVIDER: 'openai', OPENAI_MODEL: 'fixture-coder:md' };
 delete serverEnv.PRISM_DARK_FACTORY_ENABLED;
 const client = new Client({ name: 'factory-e2e', version: '1.0.0' }, { capabilities: {} });
 const transport = new StdioClientTransport({
@@ -126,7 +126,7 @@ try {
   verificationDb.close();
   const verificationPersisted = verificationRuns.length >= 1 && verificationHarnesses.length === 1 && verificationHarnesses[0].project === 'factory-e2e' && verificationHarnesses[0].conversation_id === `dark-factory-${pipelineId}` && verificationRuns.every(run => run.passed === 1 && run.gate_action === 'continue' && run.project === 'factory-e2e' && run.rubric_hash === verificationHarnesses[0].rubric_hash && run.user_id === verificationHarnesses[0].user_id);
   await fs.writeFile(`${scratch}/verification-persistence.json`, JSON.stringify({ pipelineId, runs: verificationRuns, harness: verificationHarnesses }, null, 2));
-  const abortStart = await call('session_start_pipeline', { project: 'factory-e2e-abort', objective: 'Abort this controlled lifecycle probe before execution.', working_directory: scratch, max_iterations: 1, model_override: process.env.OPENAI_MODEL ?? 'prism-coder:4b' });
+  const abortStart = await call('session_start_pipeline', { project: 'factory-e2e-abort', objective: 'Abort this controlled lifecycle probe before execution.', working_directory: scratch, max_iterations: 1, model_override: process.env.OPENAI_MODEL ?? 'fixture-coder:md' });
   const abortId = text(abortStart).match(/Pipeline ID:\*\* `([^`]+)`/)?.[1];
   if (!abortId) throw new Error('abort probe did not return an id');
   const aborted = await call('session_abort_pipeline', { pipeline_id: abortId, project: 'factory-e2e-abort' });

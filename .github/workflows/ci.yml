@@ -50,9 +50,6 @@ jobs:
         with:
           node-version: 22.x
 
-      - name: Check for private content
-        run: node scripts/check-no-private-content.mjs
-
       # The npm version lives in the script, not here — one source of truth,
       # and the script asserts the pin actually took effect before comparing.
       - name: Check lock file drift
@@ -102,39 +99,6 @@ jobs:
       - name: Audit Dependencies
         run: npm audit --audit-level=high
 
-      - name: Private repo leak guard
-        shell: bash
-        run: |
-          # Scan every file git tracks — extension-based grep misses dotfiles,
-          # Dockerfiles, .gitignore, LICENSE, smithery.yaml, etc.
-          #
-          # 2026-08-02: this guard checked ONE term and stayed green while a
-          # private Vercel team slug and a private client project name shipped
-          # in the published npm package. One term is not a guard, it is a
-          # single tripwire — every class of private identifier needs one.
-          # The list lives in scripts/private-identifier-terms.mjs, not here.
-          # It was duplicated in scripts/local-ci.sh with one term missing, so a
-          # local run passed while this job failed. One source, no drift.
-          TERMS=()
-          while IFS= read -r line; do [ -n "$line" ] && TERMS+=("$line"); done \
-            < <(node scripts/private-identifier-terms.mjs)
-          if [ "${#TERMS[@]}" -eq 0 ]; then
-            echo "ERROR: no terms loaded — this guard would pass on anything"
-            exit 1
-          fi
-          FAILED=0
-          for TERM in "${TERMS[@]}"; do
-            HITS=$(git ls-files | xargs grep -ln "$TERM" 2>/dev/null \
-              | grep -v "package-lock.json" || true)
-            if [ -n "$HITS" ]; then
-              echo "ERROR: private identifier '$TERM' leaked in tracked files:"
-              git ls-files | xargs grep -n "$TERM" 2>/dev/null \
-                | grep -v "package-lock.json"
-              FAILED=1
-            fi
-          done
-          [ "$FAILED" -eq 0 ] || exit 1
-
       - name: Build TypeScript
         run: npm run build
 
@@ -148,6 +112,9 @@ jobs:
       - name: Run Unit Tests
         # Skip the heavyweight CLI integration tests to keep parallel load low
         run: npx vitest run --exclude tests/verification/cli-integration.test.ts
+        env:
+          # The leg that installs Chromium must not skip the live browser suites.
+          PRISM_REQUIRE_BROWSER_TESTS: ${{ runner.os == 'Linux' && matrix.node-version == '20.x' && '1' || '' }}
 
       - name: Process-Level CLI Tests
         run: npx vitest run tests/verification/cli-integration.test.ts

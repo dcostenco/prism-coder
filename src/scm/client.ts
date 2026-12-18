@@ -9,7 +9,7 @@
  *
  * Environment:
  *   SYNALUX_API_URL — Base URL (default: https://synalux.ai)
- *   SYNALUX_API_KEY — API key for authentication (required for paid tiers)
+ *   SYNALUX_API_KEY — API key for authentication (required when the account's plan includes it)
  */
 
 import type {

@@ -3,13 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// Prism Browser's pipe reader waited on select() for new pipe data while
-// readline() had already buffered the commands sent so far: those ran only
-// on the producer's next write, and never if the idle timeout came first. A
-// producer that pauses between blocks, waiting on a result those commands
-// would produce, stalled until the timeout (found by a POS e2e script,
-// 2026-10-16). The check also covers CRLF continuations, the stream's own
-// decoding, and a continued command left unfinished at the timeout.
+// Prism Browser's pipe reader must not wait on select() for new pipe data
+// while readline() has already buffered the commands sent so far: those would
+// run only on the producer's next write, and never if the idle timeout came
+// first. A producer that pauses between blocks, waiting on a result those
+// commands would produce, would stall until the timeout. The check also
+// covers CRLF continuations, the stream's own decoding, and a continued
+// command left unfinished at the timeout.
 const script = fileURLToPath(new URL('./pipe-reader-check.py', import.meta.url));
 
 // browse.py needs Python 3.9 (it uses `dict[str, dict]` annotations).

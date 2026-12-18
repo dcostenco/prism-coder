@@ -6,6 +6,7 @@ import { OmlxError } from "../../src/utils/omlxProvider.js";
 import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import { LocalAiConflict } from "../../src/dashboard/localAiActions.js";
+import { resolveLocalCodingTuning } from "../../src/utils/localCodingTuning.js";
 
 const servers: Server[] = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve())))); });
@@ -19,7 +20,7 @@ async function fixture(overrides = {}, handle = handleLocalCodingRoutes) {
             setup: { install, start, status: async () => ({ supported: true, installed: false, memoryGB: 48, freeDiskGB: 100,
                 requirements: { memoryGB: 32, freeDiskGB: 40 }, models: [], job: null, server: { connected: false, models: [] } }) },
             settings: async () => saved,
-            snapshot: async () => ({ settings: saved, assignments: {}, image: {}, expected: {}, revision }),
+            snapshot: async () => ({ settings: saved, assignments: {}, image: {}, fallbacks: {}, fallbacksInvalid: false, tuning: resolveLocalCodingTuning(), tuningInvalid: false, classifier: null, keepLoaded: {}, keepLoadedInvalid: false, expected: {}, revision }),
             hostProfiles: async () => [], cloudStatus: async () => "unknown",
             saveModels: async (value, expected) => {
                 if (expected !== revision) throw new LocalAiConflict("Preferences changed");
@@ -79,8 +80,8 @@ describe("dashboard local coding actions", () => {
         expect(data.status).toBe("blocked"); expect(data.reference).toBeUndefined(); expect(data.output).toBeUndefined();
     });
     it.each([
-        { role: "coder", model: "prism-coder:4b", reportedBackend: "ollama-4b" },
-        { role: "reviewer", model: "prism-coder:4b", reportedBackend: "ollama-4b" },
+        { role: "coder", model: "fixture-coder:md", reportedBackend: "ollama-4b" },
+        { role: "reviewer", model: "fixture-coder:md", reportedBackend: "ollama-4b" },
         { role: "coder", model: "vendor/future:tag", reportedBackend: "ollama-vendor/future:tag" },
         { role: "reviewer", model: "vendor/future:tag", reportedBackend: "ollama-vendor/future:tag" },
     ])("recognizes production Ollama diagnostic results: $role / $model", async ({ role, model, reportedBackend }) => {
@@ -138,18 +139,22 @@ describe("dashboard local coding actions", () => {
         expect((await f.post("/api/local-coding/test", { backend: "omlx", purpose: "image" }, "https://untrusted.invalid")).status).toBe(403);
         expect(infer).toHaveBeenCalledOnce();
     });
-    it("distinguishes missing coding safety dependency and unsupported Ollama images", async () => {
-        const infer = vi.fn();
+    it("distinguishes a missing coding safety dependency and runs the Ollama image test on the saved model", async () => {
+        const infer = vi.fn(async () => ({ structuredContent: { backend: "ollama-future:vision", model_picked: "future:vision", used_cloud: false,
+            output: "A red square.", gate_outcome: { status: "success" } } }));
         const f = await fixture({ infer, settings: async () => ({ backend: "omlx", source: "existing", models: { omlx: { coder: "future/coder" } } }),
             inspect: async () => ({ advertised_models: [] }), imageSettings: async () => ({ models: { ollama: "future:vision" } }) });
         expect(await (await f.post("/api/local-coding/test", { backend: "omlx", purpose: "coder" })).json()).toMatchObject({ status: "blocked", reason: "classifier_missing" });
-        expect(await (await f.post("/api/local-coding/test", { backend: "ollama", purpose: "image" })).json()).toMatchObject({ status: "blocked", reason: "local_image_backend_not_enabled" });
-        expect(infer).not.toHaveBeenCalled();
+        expect(await (await f.post("/api/local-coding/test", { backend: "ollama", purpose: "image" })).json()).toMatchObject({ status: "passed", backend: "ollama", model: "future:vision" });
+        expect(infer).toHaveBeenCalledOnce();
+        expect(infer.mock.calls[0][0]).toMatchObject({ image_backend: "ollama", image_model: "future:vision", cloud_fallback: false });
+        // The diagnostic uses the plan's ceiling, like every real request: an explicit "27b" capped the owner's larger model.
+        expect(infer.mock.calls[0][0]).not.toHaveProperty("model_ceiling");
     });
     it.each([
         { configured: "local/custom-safety", advertised: ["local/custom-safety"], required: "local/custom-safety", status: "passed", reason: undefined },
-        { configured: "local/custom-safety", advertised: ["prism-coder-9b-mlx-8bit"], required: "local/custom-safety", status: "blocked", reason: "classifier_missing" },
-        { configured: "invalid safety ID", advertised: ["prism-coder-9b-mlx-8bit"], required: null, status: "blocked", reason: "omlx_classifier_model_invalid" },
+        { configured: "local/custom-safety", advertised: ["fixture-classifier-weights"], required: "local/custom-safety", status: "blocked", reason: "classifier_missing" },
+        { configured: "invalid safety ID", advertised: ["fixture-classifier-weights"], required: null, status: "blocked", reason: "omlx_classifier_model_invalid" },
     ])("binds the oMLX dashboard and quick test to the host classifier: $configured with $advertised",
         async ({ configured, advertised, required, status, reason }) => {
             vi.resetModules();
@@ -192,7 +197,7 @@ describe("dashboard local coding actions", () => {
     });
     it("persists backend/models after reopening while source changes use activation", async () => {
         const f = await fixture();
-        const settings = { backend: "omlx", source: "existing", model: "Qwen3.8-27B-oQ4e-mtp" };
+        const settings = { backend: "omlx", source: "existing", model: "fixture-coder-weights" };
         expect((await f.post("/api/local-coding/preferences", { settings, revision: "a".repeat(64) })).status).toBe(200);
         const reopened = await (await fetch(f.base + "/api/local-coding")).json();
         expect(reopened.settings).toEqual(settings);

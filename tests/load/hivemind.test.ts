@@ -146,14 +146,12 @@ describe("Concurrent Ledger Writes", { timeout: 30_000 }, () => {
     const elapsed = Date.now() - startTime;
 
     // Assert what the test is NAMED for: every write landed and is readable.
-    // This previously asserted ONLY `elapsed < 10_000`, which is the wrong
-    // thing twice over. It failed CI on 2026-09-16 because a shared Windows
-    // runner was slow — 50 writes take 8ms here, so the budget had 1,250x
-    // headroom and the failure carried no information about the code. And it
-    // would have PASSED had all fifty writes silently failed, because nothing
+    // A wall-clock budget alone is the wrong assertion twice over: it fails on
+    // a slow shared runner while carrying no information about the code, and
+    // it would PASS had all fifty writes silently failed, because nothing
     // checked that any of them persisted. A hang is already covered by the
-    // 30s suite timeout, so the wall-clock assertion guarded nothing that
-    // remained unguarded.
+    // 30s suite timeout, so the wall-clock assertion guards nothing that
+    // remains unguarded.
     const entries = await storage.getLedgerEntries({
       project: `eq.${TEST_PROJECT}`,
       limit: String(BURST_SIZE + CONCURRENCY_LEVEL + 10),

@@ -142,7 +142,7 @@ export async function backfillEmbeddingsHandler(args: unknown) {
 
   // Find entries missing embeddings. Prefer the dedicated method: the old
   // PostgREST-param path below goes through getLedgerEntries, which
-  // SynaluxStorage inherits as a DIRECT Supabase read — paid-tier installs
+  // SynaluxStorage inherits as a DIRECT Supabase read — portal-backed installs
   // have no SUPABASE_URL, so that read dies with NXDOMAIN and this tool
   // could never see what it was supposed to repair.
   let entries: unknown[];

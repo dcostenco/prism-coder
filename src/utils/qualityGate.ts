@@ -26,6 +26,25 @@ export interface QualityGateResult {
 }
 
 /**
+ * Code mode's loop: the same block of non-blank lines 5 times in a row, with a line over 10
+ * characters in it. Lines compare exactly (trimmed), so copies that differ in any character,
+ * a comment or spacing included, are not a loop. Source code repeats lines across a file; a
+ * loop repeats them back to back.
+ */
+function codeRepeatsBackToBack(text: string): boolean {
+    const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
+    for (let size = 1; size * 5 <= lines.length; size++) {
+        // Five copies of a block of `size` lines = 4 * size lines in a row each equal to the line `size` later.
+        let run = 0;
+        for (let i = 0; i + size < lines.length; i++) {
+            run = lines[i] === lines[i + size] ? run + 1 : 0;
+            if (run === 4 * size && lines.slice(i + 1 - run, i + 1 - run + size).some(line => line.length > 10)) return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Signal 5 — Tool-call bleed: pipe-delimited format leaking into non-tool turns.
  * Matches <|tool_call|> and <|tool_call_end|> only — NOT angle-bracket <tool_call> variants
  * (those are normalized by normalizeToolCallFormat, not gated as failures).
@@ -55,10 +74,9 @@ export function passesQualityGate(
     // Signal 2: Mode-aware empty floor.
     // Route legitimately returns 1–4 char labels ("P1", "YES", "CO4", "FIXED").
     // Chat answers can be one short value: a follow-up asking "what is x times
-    // 6?" is correctly answered "42". Measured 2026-09-24: under the old <5
-    // floor, correct chat answers "16" and "36" failed here and, on a paid
-    // plan, were thrown away and re-asked of the cloud. So chat is empty only
-    // when it has no letter or digit at all.
+    // 6?" is correctly answered "42". A length floor would throw correct short
+    // chat answers away and, when cloud is allowed, re-ask them of the cloud. So chat
+    // is empty only when it has no letter or digit at all.
     // Code keeps <5: a 1–4 char code answer ("Hi", "DONE") is not an answer.
     const trimmed = stripped.trim();
     const empty =
@@ -121,7 +139,7 @@ export function passesQualityGate(
     // Plain source code often repeats structural lines across methods. In code
     // mode those are not prose loops, and splitting on "." corrupts member
     // access (`node = self.root` becomes `node = self`). Pass B below still
-    // catches egregious repetition at the higher threshold.
+    // catches egregious repetition: back to back in code mode.
     if (mode !== "code" && proseSentences.length >= 6) {
         const counts = new Map<string, number>();
         for (const s of proseSentences) {
@@ -135,20 +153,26 @@ export function passesQualityGate(
 
     // Pass B (full text, threshold ≥5): catches egregious loops hidden
     // inside fake code blocks or other structural elements. Higher
-    // threshold avoids false positives on legitimate code patterns
-    // (e.g. `node = self.root` × 4 is fine, × 5 is suspicious).
+    // threshold avoids false positives on legitimate prose patterns.
     // In code mode, periods are member-access operators, not sentence
     // boundaries. Splitting `input.length` at "." made several different
     // loops share the fragment `while (i < input` and falsely counted it as
-    // repeated output. Full-line matching still catches genuinely duplicated
-    // source while preserving valid repeated control-flow shapes.
+    // repeated output; code mode compares whole lines, back to back.
     const fullTextUnits = mode === "code"
         ? stripped.split(/\n+/)
         : stripped.split(/[.!?\n]+/);
     const allSentences = fullTextUnits
         .map(s => s.trim())
         .filter(s => s.length > 10);
-    if (allSentences.length >= 10) {
+    // Code repeats lines across a file by design: the same setup line in several
+    // tests, a column in several tables, the "file" key of several edits. Counting
+    // them anywhere would fail correct multi-edit answers, so code mode counts
+    // only repetition back to back.
+    if (mode === "code") {
+        if (allSentences.length >= 10 && codeRepeatsBackToBack(stripped)) {
+            return { pass: false, reason: "loop_detected" };
+        }
+    } else if (allSentences.length >= 10) {
         const counts = new Map<string, number>();
         for (const s of allSentences) {
             const key = s.toLowerCase();

@@ -1,7 +1,7 @@
 /**
  * Think-Strip — remove <think>...</think> blocks from model output.
  *
- * Qwen3.5 uses <think> blocks for chain-of-thought reasoning.
+ * Reasoning models use <think> blocks for chain-of-thought reasoning.
  * These must be stripped before serving to the user or passing
  * to the grounding verifier (which would try to ground reasoning text).
  *

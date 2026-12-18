@@ -751,12 +751,9 @@ describe("prism connect", () => {
     expect(claude.env).toMatchObject({ KEEP: "yes", CLAUDE_CODE_SUBAGENT_MODEL: "sonnet" });
     expect(claude.theme).toBe("dark");
     const gemini = readConfig(geminiPath);
-    // Flipped 2026-08-03. These pinned "subagents banned", which was stricter
-    // than the local-first policy Prism publishes — that allows one economy
-    // subagent, no nesting, and Claude was already configured that way. The
-    // stated reason for Gemini ("native/remote subagents") did not survive
-    // checking: its subagents run locally, in-process. Now every host permits
-    // one subagent pinned to its cheapest fast model.
+    // Every host permits one subagent pinned to its cheapest fast model: the
+    // local-first policy Prism publishes allows one economy subagent, no
+    // nesting.
     expect(gemini.experimental).toMatchObject({ worktrees: true, enableAgents: true });
     expect((gemini.agents as Record<string, any>).overrides.codebase_investigator.modelConfig)
       .toMatchObject({ model: "gemini-3.6-flash" });
@@ -1860,9 +1857,8 @@ describe("prism connect", () => {
 
   // 3 full CLI subprocess boots. Windows spawn is several times slower than
 // macOS/Linux, so vitest's 10s default is not a budget this test can meet on
-// that platform under CI load — it timed out there while passing everywhere
-// else (2 rerun cycles, 2026-08-11). The work is legitimate; the budget was
-// wrong. Timeout is per-test and explicit, not a global loosening.
+// that platform under CI load. Timeout is per-test and explicit, not a global
+// loosening.
 it("reports the Claude project migration on default and refresh dry runs only after registration can succeed", { timeout: 60_000 }, () => {
     const homeDir = makeHome();
     const cwd = join(homeDir, "work", "project");
@@ -2374,17 +2370,15 @@ it("reports the Claude project migration on default and refresh dry runs only af
   });
 });
 
-// ── Agent-policy regressions found in adversarial review, 2026-08-03 ─────────
+// ── Agent-policy regressions ─────────────────────────────────────────────
 describe("prism connect — economy subagent policy", () => {
-  it("pins Gemini to its speed tier", () => {
-    // An earlier revision "fixed" this to gemini-3-flash-preview because
-    // gemini-3.6-flash appears in none of gemini-cli 0.49.0's 116 files. That
-    // inference was wrong: the CLI does not validate Gemini model names — its
-    // only ALLOWED_MODELS list gates Whisper speech binaries — so names pass
-    // through to the API and bundle absence proves nothing. 3.6-flash is
-    // confirmed working in practice.
+  it("pins Gemini to its speed tier, from the packaged defaults", () => {
+    // gemini-cli passes model names through to the API (its ALLOWED_MODELS list only gates speech binaries), so a name's absence from
+    // the CLI bundle proves nothing; the packaged value is the confirmed one.
+    const defaults = JSON.parse(readFileSync(resolve(process.cwd(), "config/local-defaults.json"), "utf8"));
+    expect(defaults.managed_hosts.gemini_economy_subagent).toBe("gemini-3.6-flash");
     const src = readFileSync(resolve(process.cwd(), "src/connect.ts"), "utf8");
-    expect(src).toMatch(/GEMINI_ECONOMY_SUBAGENT_MODEL\s*=\s*"gemini-3\.6-flash"/);
+    expect(src).toMatch(/GEMINI_ECONOMY_SUBAGENT_MODEL\s*=\s*\(\): string => localDefaults\(\)\.managed_hosts\.gemini_economy_subagent/);
   });
 
   it("does not force subagents back on for a user who disabled them", () => {
@@ -2405,13 +2399,11 @@ describe("prism connect — economy subagent policy", () => {
   });
 
 
-  // ── Project-scoped Claude registrations (2026-08-14) ─────────────
-  // Found live: ~/.claude.json carried THREE prism-mcp registrations — the
-  // top-level one plus project-scoped entries under projects["<dir>"].
-  // `--refresh` converged only the top-level one, so sessions started in
-  // those directories kept launching a stale server path forever. Measured
-  // in an isolated HOME against a copy of the real config: top-level moved
-  // to the installed package, both project entries stayed on the old path.
+  // ── Project-scoped Claude registrations ─────────────────────────
+  // ~/.claude.json can carry several prism-mcp registrations — the top-level
+  // one plus project-scoped entries under projects["<dir>"]. `--refresh` must
+  // converge all of them, or sessions started in those directories keep
+  // launching a stale server path forever.
   describe("project-scoped Claude entries", () => {
     function seedThreeRegistrations(homeDir: string, stalePath: string) {
       const path = configPath(homeDir, "claude-code");
@@ -2512,7 +2504,7 @@ describe("prism connect — economy subagent policy", () => {
 
 
     it("converges project entries even when the TOP-LEVEL entry is hand-rolled", () => {
-      // Untested branch found in round-4 review: an operator who hand-edited
+      // An operator who hand-edited
       // the top-level entry (no PRISM_INSTANCE, so Prism must not touch it)
       // could still have Prism-created project entries pinned to a stale path.
       // Leaving those behind because the top-level is off-limits would strand

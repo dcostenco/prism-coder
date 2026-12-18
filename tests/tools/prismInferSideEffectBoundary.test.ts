@@ -13,11 +13,11 @@ import { PRISM_INFER_TOOL } from "../../src/tools/prismInferHandler.js";
  * reading no tool that keeps a log could ever be idempotent.
  *
  * That reading is only defensible while the side-effect boundary actually
- * holds. Measured 2026-08-16: three prism_infer calls appended exactly three
- * rows to infer_metrics and touched prism-config.db-wal, and nothing else on
- * disk — no working-directory writes, no user files. The handler itself
- * performs zero direct filesystem writes; its single write goes through
- * appendInferMetric into prism's own state directory.
+ * holds: a prism_infer call appends rows to infer_metrics and touches the
+ * config database, and nothing else on disk — no working-directory writes, no
+ * user files. The handler itself performs zero direct filesystem writes; its
+ * single write goes through appendInferMetric into prism's own state
+ * directory.
  *
  * A comment cannot enforce that. This test can. If someone adds a real
  * filesystem write to the handler, the annotation silently becomes a false

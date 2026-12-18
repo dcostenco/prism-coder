@@ -234,41 +234,4 @@ export interface ScmTierLimits {
     thin_client: boolean;
 }
 
-export const SCM_TIERS: Record<ScmTier, ScmTierLimits> = {
-    free: {
-        public_repos: 3, private_repos: 1, collaborators_per_repo: 2,
-        storage_bytes: 200 * 1024 * 1024, ai_reviews_per_month: 5,
-        api_calls_per_day: 100, ci_minutes_per_month: 50,
-        webhooks_per_repo: 2, ide_hours_per_day: 1,
-        stacked_prs: false, dora_metrics: 'none',
-        search_modes: ['exact'], hipaa_compliance: false, sso_saml: false,
-        vm_concurrent: 1, vm_import: false, custom_devices: false, deploys_per_day: 3, thin_client: false,
-    },
-    standard: {
-        public_repos: 20, private_repos: 10, collaborators_per_repo: 5,
-        storage_bytes: 2 * 1024 * 1024 * 1024, ai_reviews_per_month: 50,
-        api_calls_per_day: 2_000, ci_minutes_per_month: 500,
-        webhooks_per_repo: 10, ide_hours_per_day: 4,
-        stacked_prs: true, dora_metrics: 'basic',
-        search_modes: ['exact', 'regex', 'symbol'], hipaa_compliance: false, sso_saml: false,
-        vm_concurrent: 3, vm_import: true, custom_devices: true, deploys_per_day: 25, thin_client: true,
-    },
-    advanced: {
-        public_repos: Infinity, private_repos: 50, collaborators_per_repo: 25,
-        storage_bytes: 10 * 1024 * 1024 * 1024, ai_reviews_per_month: 500,
-        api_calls_per_day: 5_000, ci_minutes_per_month: 5_000,
-        webhooks_per_repo: 50, ide_hours_per_day: 12,
-        stacked_prs: true, dora_metrics: 'full',
-        search_modes: ['exact', 'regex', 'symbol', 'semantic'], hipaa_compliance: true, sso_saml: false,
-        vm_concurrent: 8, vm_import: true, custom_devices: true, deploys_per_day: 100, thin_client: true,
-    },
-    enterprise: {
-        public_repos: Infinity, private_repos: Infinity, collaborators_per_repo: Infinity,
-        storage_bytes: 100 * 1024 * 1024 * 1024, ai_reviews_per_month: Infinity,
-        api_calls_per_day: Infinity, ci_minutes_per_month: Infinity,
-        webhooks_per_repo: Infinity, ide_hours_per_day: Infinity,
-        stacked_prs: true, dora_metrics: 'custom',
-        search_modes: ['exact', 'regex', 'symbol', 'semantic'], hipaa_compliance: true, sso_saml: true,
-        vm_concurrent: Infinity, vm_import: true, custom_devices: true, deploys_per_day: Infinity, thin_client: true,
-    },
-};
+// Plan limits are served by Synalux; the SCM client does not decide them.

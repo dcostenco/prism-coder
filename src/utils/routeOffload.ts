@@ -2,13 +2,12 @@
  * Overflow sink for routed skill text that cannot fit an inline budget.
  *
  * Extracted from cli.ts (the UserPromptSubmit hook path) so the BOOTSTRAP path
- * can use the same mechanism. Before this was shared, bootstrap had no overflow
- * at all: it clipped a routed rule at SYMPTOM_SKILL_INLINE_MAX (1,800 chars)
- * and appended "… (rule truncated to fit the startup budget)". Every
- * super-skill is 8-15 KB, so a symptom-routed super-skill always arrived at
- * 12-23% of its text — while the same display told the agent to "follow them
- * before proposing any change". An agent cannot comply with a rule it can only
- * see a fifth of, and nothing pointed at the rest.
+ * can use the same mechanism. Without a shared overflow, bootstrap would clip a
+ * routed rule at the inline maximum and append "… (rule truncated to fit the
+ * startup budget)". A large super-skill would then arrive as a fragment — while
+ * the same display told the agent to "follow them before proposing any
+ * change". An agent cannot comply with a rule it can only see part of, and
+ * nothing pointed at the rest.
  */
 
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";

@@ -24,6 +24,7 @@
  */
 
 import { spawn } from "child_process";
+import { readFileSync } from "node:fs";
 import { createInterface } from "readline";
 import { fileURLToPath as _f } from "node:url";
 import { dirname as _d, resolve as _r } from "node:path";
@@ -36,7 +37,8 @@ if (!GEMINI_API_KEY) {
   process.exit(1);
 }
 
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
+const GEMINI_MODEL = process.env.GEMINI_MODEL || JSON.parse(readFileSync(new URL("../config/local-defaults.json", import.meta.url), "utf8")).text.gemini;
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
 
 // ─── Tool definitions for Gemini function-calling ───────────────────────────
 const TOOLS = [

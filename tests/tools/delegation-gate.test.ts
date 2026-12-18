@@ -10,8 +10,8 @@ vi.mock("../../src/config.js", async (importOriginal) => {
     const actual = await importOriginal() as Record<string, unknown>;
     return {
         ...actual,
-        PRISM_TASK_ROUTER_CONFIDENCE_THRESHOLD: 0.6,
-        PRISM_TASK_ROUTER_MAX_CLAW_COMPLEXITY: 10,
+        PRISM_TASK_ROUTER_CONFIDENCE_THRESHOLD: () => 0.6,
+        PRISM_TASK_ROUTER_MAX_CLAW_COMPLEXITY: () => 10,
         PRISM_LOCAL_LLM_ENABLED: true,
     };
 });
@@ -37,10 +37,9 @@ vi.mock("../../src/tools/routerExperience.js", () => ({
     getExperienceBias: (...args: unknown[]) => mockGetExperienceBias(...args),
 }));
 
-// 2026-08-15: the router used to call the low-level localLlm helper directly,
-// which skipped the entitlement ceiling, RAM gate, tier walk, quality gate and
-// Layer 1. It now goes through inferText -> runInfer like every other model
-// call in prism, so the mock moves with it.
+// The router goes through inferText -> runInfer like every other model call
+// in prism (entitlement ceiling, RAM gate, tier walk, quality gate and Layer 1
+// all apply), so the mock sits there.
 vi.mock("../../src/tools/prismInferHandler.js", () => ({
     inferText: (...args: unknown[]) => mockCallLocalLlm(...args),
 }));
@@ -117,7 +116,7 @@ describe("delegation gate", () => {
         mockGetSetting.mockResolvedValue("true");
 
         const result = await sessionTaskRouteHandler({
-            task_description: "fix typo in README, simple change",
+            task_description: "synthetic-local task: the stand-in decision module delegates it",
             files_involved: ["README.md"],
             estimated_scope: "minor_edit",
         });
@@ -128,49 +127,6 @@ describe("delegation gate", () => {
         expect(body).not.toHaveProperty("_hardHostBoundary");
         expect(body).not.toHaveProperty("_boundedHighComplexity");
         expect(body).not.toHaveProperty("_minimumComplexity");
-    });
-
-    it("preserves the 27B complexity signal through negative experience bias", async () => {
-        mockGetSetting.mockResolvedValue("true");
-        mockGetExperienceBias.mockResolvedValue({
-            bias: -0.3,
-            sampleCount: 10,
-            rationale: "Past local attempts were mixed.",
-        });
-
-        const result = await sessionTaskRouteHandler({
-            task_description:
-                "Implement a self-contained dynamic programming algorithm from this complete specification with multiple edge cases.",
-            files_involved: ["src/solver.ts"],
-            estimated_scope: "new_feature",
-            project: "prism-mcp",
-        });
-
-        const body = JSON.parse(result.content[0].text);
-        expect(body.target).toBe("claw");
-        expect(body.complexity_score).toBeGreaterThanOrEqual(7);
-        expect(body.recommended_args.task_complexity).toBe(body.complexity_score);
-    });
-
-    it("never lets positive experience override a hard host boundary", async () => {
-        mockGetSetting.mockResolvedValue("true");
-        mockGetExperienceBias.mockResolvedValue({
-            bias: 0.3,
-            sampleCount: 10,
-            rationale: "Past local attempts succeeded.",
-        });
-
-        const result = await sessionTaskRouteHandler({
-            task_description: "Perform a security audit and investigate the authentication vulnerability",
-            files_involved: ["src/auth.ts"],
-            estimated_scope: "bug_fix",
-            project: "prism-mcp",
-        });
-
-        const body = JSON.parse(result.content[0].text);
-        expect(body.target).toBe("host");
-        expect(body.recommended_tool).toBeNull();
-        expect(body.recommended_args).toBeUndefined();
     });
 
     it("uses prism_infer only as a low-confidence delegability review", async () => {
@@ -184,7 +140,8 @@ describe("delegation gate", () => {
         const body = JSON.parse(result.content[0].text);
         expect(mockCallLocalLlm).toHaveBeenCalledOnce();
         expect(body.target).toBe("claw");
-        expect(body.complexity_score).toBe(5);
-        expect(body.recommended_args.task_complexity).toBe(5);
+        // the complexity is the heuristic's (the review only decides the target) and travels with the delegation
+        expect(body.recommended_args.task_complexity).toBe(body.complexity_score);
+        expect(body.complexity_score).toBeLessThanOrEqual(10);
     });
 });

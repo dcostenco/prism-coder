@@ -4,22 +4,20 @@
  * ═══════════════════════════════════════════════════════════════════
  * SCOPE:
  *   Pins the contract that a tombstoned (deleted_at IS NOT NULL)
- *   ledger entry MUST NOT surface through any read path. The test
- *   audit on 2026-05-05 found three SQLite paths that didn't filter:
+ *   ledger entry MUST NOT surface through any read path, including:
  *     - getCompactionCandidates() count
  *     - getHealthStats() summaries (duplicate-detection feed)
  *     - getHealthStats() orphaned-handoff JOIN
  *   Plus one autoLinker temporal-link lookup.
  *
- *   These tests prevent regression of those fixes, AND act as a
- *   property-level guard: any new read path that bypasses the
- *   filter will eventually trigger one of these assertions.
+ *   These tests act as a property-level guard: any new read path that
+ *   bypasses the filter will eventually trigger one of these assertions.
  *
  * WHY THIS MATTERS:
  *   GDPR Article 17 (right to erasure) requires that data the user
  *   has asked to delete cannot resurface. A "soft-deleted entry
  *   appears in a duplicate-detection list" is technically still
- *   a leak — the audit found that exact path.
+ *   a leak.
  * ═══════════════════════════════════════════════════════════════════
  */
 

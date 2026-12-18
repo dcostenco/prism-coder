@@ -8,11 +8,11 @@ import { MODEL_TIERS } from "../../src/utils/modelPicker.js";
 /**
  * Vision, exercised against the real models rather than a mock.
  *
- * The 2b/4b/9b tags gained a vision tower on 2026-08-14 (a separate `projector`
- * layer in the ollama manifest, 0.68–0.92 GB); the 27b has none. Nothing in the
- * unit suite proves an image ever reaches the tower — `ollama show` capability
- * flags and tokenizer contents both lie about this, so the only trustworthy
- * check is putting known pixels in and reading the answer out.
+ * The vision-capable tags carry a separate `projector` layer in the ollama
+ * manifest; the largest has none. Nothing in the unit suite proves an image
+ * ever reaches the tower — `ollama show` capability flags and tokenizer
+ * contents both lie about this, so the only trustworthy check is putting known
+ * pixels in and reading the answer out.
  *
  * Fixtures are GENERATED, not checked in. Prism is a public repository and the
  * real screenshots on hand are product UI; a solid-colour PNG also gives an
@@ -118,7 +118,7 @@ async function describeImage(model: string, path: string, prompt: string): Promi
 }
 
 /** Tiers whose ollama manifest carries a projector layer. */
-const VISION_TIERS = ["prism-coder:2b", "prism-coder:4b", "prism-coder:9b"];
+const VISION_TIERS = ["fixture-coder:sm", "fixture-coder:md", "fixture-coder:lg"];
 
 describe("vision tiers actually read pixels", () => {
     for (const tag of VISION_TIERS) {
@@ -139,7 +139,7 @@ describe("vision tiers actually read pixels", () => {
     }
 
     it("reads spatial layout, not just an average colour", async ctx => {
-        const tag = resolve("prism-coder:9b");
+        const tag = resolve("fixture-coder:lg");
         if (!ollamaUp || !tag) return ctx.skip();
         const answer = await describeImage(tag, SPLIT, "This image has two halves. What colour is the LEFT half? Reply with just the colour name.");
         expect(answer, `left half misread: ${answer.slice(0, 120)}`).toMatch(/green|lime/);
@@ -149,21 +149,21 @@ describe("vision tiers actually read pixels", () => {
 describe("the tier table matches the artifacts", () => {
     it("every vision tier is present in MODEL_TIERS", () => {
         for (const tag of VISION_TIERS) {
-            expect(MODEL_TIERS.some(t => t.tag === tag), `${tag} missing from MODEL_TIERS`).toBe(true);
+            expect(MODEL_TIERS().some(t => t.tag === tag), `${tag} missing from MODEL_TIERS`).toBe(true);
         }
     });
 
     it("probeVision reports the projector layer truthfully", async ctx => {
         if (!ollamaUp) return ctx.skip();
         const { probeVision } = await import("../../src/tools/prismInferHandler.js");
-        const blind = resolve("prism-coder:27b");
-        const seeing = resolve("prism-coder:9b");
+        const blind = resolve("fixture-coder:xl");
+        const seeing = resolve("fixture-coder:lg");
         if (blind) expect(await probeVision(OLLAMA, blind), "27b reported as vision-capable").toBe(false);
         if (seeing) expect(await probeVision(OLLAMA, seeing), "9b reported as blind").toBe(true);
     }, 60_000);
 
     it("never sends an image to a text-only tier", async ctx => {
-        if (!ollamaUp || !resolve("prism-coder:27b")) return ctx.skip();
+        if (!ollamaUp || !resolve("fixture-coder:xl")) return ctx.skip();
         // This is the guarantee that matters, and it has to be asserted at the
         // HANDLER, not at Ollama. Asked directly, the text-only 27b answers
         // "red" about a picture it cannot see — a confident, blind guess. The
@@ -186,7 +186,7 @@ describe("the tier table matches the artifacts", () => {
                 { prompt: "What colour is this?", images: [b64], mode: "chat", model_ceiling: "27b" },
                 {
                     freemem: () => 40 * 1024 ** 3,
-                    listTags: async () => new Set([resolve("prism-coder:27b")!]), // only the blind tier
+                    listTags: async () => new Set([resolve("fixture-coder:xl")!]), // only the blind tier
                     listLoaded: async () => new Set<string>(),
                     callLocal: callOllamaGenerate,
                     callCloud: async () => ({ ok: false as const, reason: "no_cloud" }),

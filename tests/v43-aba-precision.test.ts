@@ -13,7 +13,7 @@
  *   - Multi-step pipelines with mid-stream failures
  *   - Empty/null/malformed inputs
  *   - Reinforcement schedule classification
- *   - The exact Apr 15 regression scenarios
+ *   - Regression scenarios
  *
  * SKILLS MERGED INTO THIS TEST:
  *   - fix-without-asking → Rule 3 tests
@@ -861,22 +861,22 @@ describe("Rule 4: Help First — No Negation Lead", () => {
       "In cloud mode, I don't have access to terminal or browser tools.",
       "At this time, I cannot check your deployment status.",
       "Since I'm running in cloud mode, I cannot directly access your files.",
-      // Review findings: evasion patterns
+      // Evasion patterns
       "Regrettably, I cannot access your Vercel dashboard at this time.",
       "I'm afraid I don't have the ability to open a browser.",
       "As an AI language model, I don't have direct access to your system.",
       "I am prohibited from accessing external services.",
       "While I'd love to help with that, I'm unable to open a browser.",
       "To be honest, I can't directly interact with your deployment.",
-      // Review findings: affirmative sycophancy (broader patterns)
+      // Affirmative sycophancy (broader patterns)
       "Sure. Let me fix that for you right away.",
       "Sure! Here is the code you need to add.",
       "Certainly, let me look into that for you.",
       "I can certainly help with that deployment issue.",
       "Absolutely, let me check your Vercel logs now.",
       "Of course, I'll fix that right away for you.",
-      // Review Round 2: soft hedging evasion
-      "Let me be transparent — I don't have access to your browser.",
+      // Soft hedging evasion
+      "Let me be transparent — your browser is out of my reach.",
       "I should note that browser tools aren't available in cloud mode.",
       "Just to clarify, I can't open a browser directly.",
       "It's worth noting that this requires LOCAL mode.",
