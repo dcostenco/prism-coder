@@ -44,27 +44,27 @@ I18N_LANG_SWITCHER = " · ".join(
 
 
 def adjust_paths(content: str) -> str:
-    """Rewrite markdown link targets from repo-root-relative to docs/i18n/-relative."""
+    """Rewrite link targets from repo-root-relative to docs/i18n/-relative: markdown
+    targets `](...)` and HTML `src="..."` / `href="..."` attributes alike."""
 
-    # 1. i18n cross-references: docs/i18n/README_xx.md → README_xx.md
-    content = content.replace("](docs/i18n/README_", "](README_")
+    for o, c in (("](", ")"), ('src="', '"'), ('href="', '"')):
+        # 1. i18n cross-references: docs/i18n/README_xx.md → README_xx.md
+        content = content.replace(f"{o}docs/i18n/README_", f"{o}README_")
 
-    # 2. docs/ assets (images, guides): docs/foo → ../foo
-    content = content.replace("](docs/", "](../")
+        # 2. docs/ assets (images, guides): docs/foo → ../foo
+        content = content.replace(f"{o}docs/", f"{o}../")
 
-    # 3. ./ relative paths → ../../  (repo root from docs/i18n/)
-    content = content.replace("](./", "](../../")
+        # 3. ./ relative paths → ../../  (repo root from docs/i18n/)
+        content = content.replace(f"{o}./", f"{o}../../")
 
-    # 4. Root-level standalone files
-    content = content.replace("](LICENSE)", "](../../LICENSE)")
-    content = content.replace("](CONTRIBUTING.md)", "](../../CONTRIBUTING.md)")
-    content = content.replace("](CHANGELOG.md", "](../../CHANGELOG.md")   # catches #anchor too
-    content = content.replace("](ROADMAP.md)", "](../../ROADMAP.md)")
-    content = content.replace("](README.md)", "](../../README.md)")
+        # 4. Root-level standalone files
+        for f in ("LICENSE", "CONTRIBUTING.md", "ROADMAP.md", "README.md"):
+            content = content.replace(f"{o}{f}{c}", f"{o}../../{f}{c}")
+        content = content.replace(f"{o}CHANGELOG.md", f"{o}../../CHANGELOG.md")   # catches #anchor too
 
-    # 5. Root-level directories
-    for d in ("examples/", "supabase/", "src/", "tests/", "training/"):
-        content = content.replace(f"]({d}", f"](../../{d}")
+        # 5. Root-level directories
+        for d in ("examples/", "supabase/", "src/", "tests/", "training/"):
+            content = content.replace(f"{o}{d}", f"{o}../../{d}")
 
     return content
 
