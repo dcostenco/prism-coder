@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.23.1 — 2026-12-19
+
+- Ollama: when a reasoning-only answer is retried with thinking off, the retry is recorded as a `think_only_retry`
+  attempt, and a cut-off answer from that retry is no longer sent a third time.
+- Repository: the vite override moves to 8.2.6 (GHSA-p4f5-76q4-ffq7) and semver to 7.8.6 (GHSA-rfgr-cjwv-66j6); both
+  are development dependencies and are not installed with Prism.
+
 ## 20.23.0 — 2026-12-15
 
 - Ollama: a coder or reviewer model you choose runs at any size when your plan's ceiling is the top size class (a lower plan

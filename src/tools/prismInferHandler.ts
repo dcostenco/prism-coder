@@ -4711,6 +4711,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             anyViable = true;
             const timeout = args.timeout_ms ?? (omlxTarget ? 300_000 : tierTimeoutMs(tier));
             const enableThink = omlxTarget ? args.think : resolveThinkingMode(args, mode, tier);
+            let thinkingOn = enableThink;
             // Reasoning must not crowd out the answer: a tier that thinks needs
             // its own floor, or the hard_truncation retry cuts the thinking back
             // off and lands on the configuration this tier is worst in.
@@ -4730,6 +4731,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             if (!omlxTarget && !result.ok && result.reason === "think_only" && enableThink) {
                 debugLog(`[prism_infer] ${tier.tag} returned think-only — retrying with think=false`);
                 recordThinkOnlyRetry();
+                attempts.push({ tier: tier.tag, reason: "think_only_retry" });
+                thinkingOn = false;
                 result = await callLocal(
                     deps.ollamaUrl, ollamaName, args.prompt, effectiveSystem, tierTokens, temperature, timeout, false, resolvedImages, ...historyArgs(args),
                 );
@@ -4829,7 +4832,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 // there); this is chat/code on a small budget. One shot only —
                 // think=false has no reasoning left to cut, so a second retry would
                 // be pure latency.
-                if (!omlxTarget && !gate.pass && gate.reason === "hard_truncation" && enableThink) {
+                if (!omlxTarget && !gate.pass && gate.reason === "hard_truncation" && thinkingOn) {
                     debugLog(`[prism_infer] ${tier.tag} truncated mid-answer — retrying with think=false`);
                     attempts.push({ tier: tier.tag, reason: "hard_truncation_retry" });
                     const retried = await callLocal(

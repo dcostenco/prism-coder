@@ -266,12 +266,12 @@ describe("what a caller may and may not send", () => {
         expect(infer).toHaveBeenCalledTimes(1);
     });
 
-    it("names, in the current changelog entry, every description it shortened to make room for the field", () => {
+    it("names, in the changelog entry that adds the field, every description it shortened to make room for it", () => {
         const changelog = readFileSync(new URL("../../CHANGELOG.md", import.meta.url), "utf8");
-        const top = changelog.indexOf("\n## "), unreleased = changelog.slice(top, changelog.indexOf("\n## ", top + 1));
-        for (const name of ["context_depth", "verify", "mode", "route_guard", "think", "strict_entitlements", "escalation"]) expect(unreleased, name).toContain(`\`${name}\``);
-        expect(unreleased).toContain("4,800-byte");
-        expect(unreleased).toContain("`context_files`");
+        // The entry that introduced context_files, wherever later releases have pushed it (not simply the top one).
+        const sections = changelog.split(/\n(?=## )/), entry = sections.find(section => section.includes("`context_files`") && section.includes("4,800-byte"));
+        expect(entry, "no changelog entry names `context_files` and the 4,800-byte budget").toBeDefined();
+        for (const name of ["context_depth", "verify", "mode", "route_guard", "think", "strict_entitlements", "escalation"]) expect(entry, name).toContain(`\`${name}\``);
     });
 
     it("advertises the field with a one-line description, and nothing about the split", () => {
