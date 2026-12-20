@@ -253,7 +253,8 @@ for (const [name, response, reason] of [
 for (const [name, options, reason] of [
   ["caller ceiling", { ceiling: "4b", ollamaParams: 27e9 }, /ollama_model_ceiling/],
   ["plan ceiling", { planCeiling: "4b", ollamaParams: 27e9 }, /ollama_model_ceiling/],
-  ["available RAM", { ollamaParams: 27e9, ollamaWeight: 12 * GiB }, /below the minimum for the selected Ollama model/],
+  // 15 GiB of weights + context cache + the 2 GiB reserve exceed the fixture's 16 GiB (the 1.5x weight rule is gone since 20.23.0).
+  ["available RAM", { ollamaParams: 27e9, ollamaWeight: 15 * GiB }, /below the minimum for the selected Ollama model/],
 ]) {
   test(`a saved Ollama model over the ${name} is refused before chat`, t => {
     const config = { ...ollama, models: { ollama: { coder: "fixture-27b" } } };
