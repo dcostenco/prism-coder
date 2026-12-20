@@ -1,5 +1,5 @@
-import * as cheerio from 'cheerio';
 import { JSDOM } from 'jsdom';
+import { parse as parseHtml, type DefaultTreeAdapterMap } from 'parse5';
 import { Readability } from '@mozilla/readability';
 import TurndownService from 'turndown';
 import { lookup as dnsLookupCb } from 'node:dns';
@@ -26,8 +26,62 @@ export interface LocalArticle {
     byline?: string;
 }
 
+type HtmlNode = DefaultTreeAdapterMap['node'];
+type HtmlElement = DefaultTreeAdapterMap['element'];
+
+// Result pages are read exactly as cheerio 1.x read them (Prism 20.23.0 and earlier), without its selector engine:
+// parse5 with scripting enabled, so <noscript> holds raw text. Measured against cheerio 1.2.0 (css-select): a
+// page-level search reaches into <template> contents; a search inside a result reaches into them only when the result
+// sits directly in a <template>'s contents (its parent is not an element), otherwise it stops at them; text includes
+// them. A <template> inside <svg> or MathML is an ordinary foreign element. A class matches as css-select matches it.
+const isElement = (node: HtmlNode): node is HtmlElement => 'tagName' in node;
+const childNodesOf = (node: HtmlNode): HtmlNode[] => ('childNodes' in node ? node.childNodes : []);
+const templateContentOf = (node: HtmlNode): HtmlNode[] | undefined =>
+    node.nodeName === 'template' && 'content' in node ? (node as DefaultTreeAdapterMap['template']).content.childNodes : undefined;
+
+/** Elements below `root` (never `root` itself), in document order. */
+function descendantElements(root: HtmlNode, intoTemplates: boolean): HtmlElement[] {
+    const found: HtmlElement[] = [];
+    const childrenOf = (node: HtmlNode) => (intoTemplates && templateContentOf(node)) || childNodesOf(node);
+    // Like cheerio's children(): a <template> result's own children are not its contents, so nothing lies below it.
+    const stack = childNodesOf(root).slice().reverse();
+    while (stack.length) {
+        const node = stack.pop()!;
+        if (!isElement(node)) continue;
+        found.push(node);
+        const children = childrenOf(node);
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
+    return found;
+}
+
+/** The text of `root` and everything below it. */
+function textOf(root: HtmlNode): string {
+    let text = '';
+    const stack: HtmlNode[] = [root];
+    while (stack.length) {
+        const node = stack.pop()!;
+        if (node.nodeName === '#text') { text += (node as DefaultTreeAdapterMap['textNode']).value; continue; }
+        if (node.nodeName === '#comment') continue;
+        const children = templateContentOf(node) ?? childNodesOf(node);
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
+    return text;
+}
+
+/** The last attribute with this name, as cheerio's tree keeps it (SVG and MathML can carry both href and xlink:href). */
+const attributeOf = (element: HtmlElement, name: string) => {
+    for (let i = element.attrs.length - 1; i >= 0; i--) if (element.attrs[i].name === name) return element.attrs[i].value;
+    return undefined;
+};
+const hasClass = (element: HtmlElement, name: string) => {
+    const value = attributeOf(element, 'class');
+    // css-select's (?:^|\s)name(?:$|\s): one of the pieces between whitespace characters is the name.
+    return value !== undefined && value.split(/\s/).includes(name);
+};
+
 /**
- * Searches Yahoo Web Search and parses the HTML results using Cheerio.
+ * Searches Yahoo Web Search and parses the HTML results.
  * Yahoo provides a reliable HTML fallback that does not block basic automated browser requests.
  */
 export async function searchYahooFree(query: string, limit: number = 5): Promise<FreeSearchResult[]> {
@@ -46,13 +100,15 @@ export async function searchYahooFree(query: string, limit: number = 5): Promise
     }
 
     const html = await response.text();
-    const $ = cheerio.load(html);
+    const document = parseHtml(html, { scriptingEnabled: true });
     const results: FreeSearchResult[] = [];
 
-    $('.algo').each((_, elem) => {
-        if (results.length >= limit) return false;
+    for (const elem of descendantElements(document, true).filter(element => hasClass(element, 'algo'))) {
+        if (results.length >= limit) break;
+        const inside = descendantElements(elem, !(elem.parentNode && isElement(elem.parentNode)));
 
-        const rawUrl = $(elem).find('a').attr('href') || '';
+        const link = inside.find(element => element.tagName === 'a');
+        const rawUrl = (link && attributeOf(link, 'href')) || '';
         let url = rawUrl;
         
         // Yahoo wraps outbound links in a redirector. Decode the actual target URL.
@@ -64,13 +120,13 @@ export async function searchYahooFree(query: string, limit: number = 5): Promise
             }
         }
 
-        const title = $(elem).find('h3').text().trim();
-        const snippet = $(elem).find('.compText').text().trim();
+        const title = inside.filter(element => element.tagName === 'h3').map(textOf).join('').trim();
+        const snippet = inside.filter(element => hasClass(element, 'compText')).map(textOf).join('').trim();
 
         if (url && title) {
             results.push({ title, url, snippet });
         }
-    });
+    }
 
     return results;
 }

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, it, expect, vi, beforeEach } from "vitest";
 import { createServer, type Server } from "node:http";
+import { readFileSync } from "node:fs";
 import { searchYahooFree, scrapeArticleLocal } from "../../src/scholar/freeSearch.js";
 
 // Mock the global fetch API
@@ -44,6 +45,77 @@ describe("Free Local Search & Scraping (Zero-Config Fallback)", () => {
       expect(results[0].url).toBe("https://example.com/result1");
       expect(results[0].title).toBe("Result 1 Title");
       expect(results[1].url).toBe("https://example.com/result2");
+    });
+
+    // Expected values below were measured with cheerio 1.2.0, the parser 20.23.0 used, on the same HTML.
+    const parse = async (html: string, limit = 5) => {
+      vi.spyOn(global, "fetch").mockResolvedValueOnce(new Response(html, { status: 200, statusText: "OK" }));
+      return (await searchYahooFree("q", limit)).map(result => [result.title, result.url, result.snippet]);
+    };
+    const result = (href: string, title: string, snippet = "") =>
+      `<div class="algo"><h3><a href="${href}">${title}</a></h3><div class="compText">${snippet}</div></div>`;
+
+    it("reads <noscript> as text, as 20.23.0 did: no help link, no fallback duplicate, its text kept", async () => {
+      expect(await parse(`<noscript>${result("https://e.com/x", "X")}</noscript>${result("https://e.com/a", "A", "a")}`))
+        .toEqual([["A", "https://e.com/a", "a"]]);
+      expect(await parse(`<body><div class="algo"><noscript><a href="https://help.e.com">help</a></noscript>
+        <noscript><a href="https://r.y.com/RU=%E0%A4%A/RK=0">bad</a></noscript><h3><a href="https://e.com/a">A</a></h3></div></body>`))
+        .toEqual([["A", "https://e.com/a", ""]]);
+      expect(await parse(`<body><div class="algo"><h3><a href="https://e.com/a"><noscript>A &amp; <b>B</b></noscript></a></h3></div></body>`))
+        .toEqual([["A &amp; <b>B</b>", "https://e.com/a", ""]]);
+    });
+
+    it("treats <template> as 20.23.0 did", async () => {
+      // A page-level search finds results inside a template.
+      expect(await parse(`<body><template>${result("https://e.com/t", "T")}</template>${result("https://e.com/a", "A")}</body>`))
+        .toEqual([["T", "https://e.com/t", ""], ["A", "https://e.com/a", ""]]);
+      // Inside an ordinary result, a template's link is not taken, but its text counts.
+      expect(await parse(`<body><div class="algo"><template><a href="https://e.com/t">t</a></template><h3><a href="https://e.com/a">A<template>B</template></a></h3></div></body>`))
+        .toEqual([["AB", "https://e.com/a", ""]]);
+      // A result sitting directly in a template's contents searches nested templates too.
+      expect(await parse(`<template><div class="algo"><h3><template>T <a href="https://e.com/n">`))
+        .toEqual([["T", "https://e.com/n", ""]]);
+      // A template inside SVG is an ordinary element.
+      expect(await parse(`<body><div class="algo"><svg><template><a href="https://e.com/s">S</a></template></svg><h3>Title</h3></div></body>`))
+        .toEqual([["Title", "https://e.com/s", ""]]);
+    });
+
+    it("takes the last of an SVG or MathML link's href attributes, as 20.23.0 did", async () => {
+      const after = result("https://e.com/b", "B");
+      expect(await parse(`<div class="algo"><svg><a href="https://e.com/H" xlink:href="https://e.com/X"></a></svg><h3>A</h3></div>${after}`, 2))
+        .toEqual([["A", "https://e.com/X", ""], ["B", "https://e.com/b", ""]]);
+      expect(await parse(`<div class="algo"><svg><a xlink:href="https://e.com/X" href="https://e.com/H"></a></svg><h3>A</h3></div>${after}`, 2))
+        .toEqual([["A", "https://e.com/H", ""], ["B", "https://e.com/b", ""]]);
+      expect(await parse(`<div class="algo"><svg><a href="" xlink:href="https://e.com/X"></a></svg><h3>A</h3></div>${after}`, 2))
+        .toEqual([["A", "https://e.com/X", ""], ["B", "https://e.com/b", ""]]);
+      expect(await parse(`<div class="algo"><svg><a href="https://r.y.com/RU=%E0%A4%A/RK=0" xlink:href="https://e.com/X"></a></svg><h3>A</h3></div>${after}`, 2))
+        .toEqual([["A", "https://e.com/X", ""], ["B", "https://e.com/b", ""]]);
+      expect(await parse(`<div class="algo"><math><a href="https://e.com/H" xlink:href="https://e.com/X"></a></math><h3>A</h3></div>${after}`, 2))
+        .toEqual([["A", "https://e.com/X", ""], ["B", "https://e.com/b", ""]]);
+    });
+
+    it("finds nothing inside a <template> that is itself a result, as 20.23.0 did", async () => {
+      expect(await parse(`<template><template class="algo"><h3><a href="https://e.com/N">N</a></h3></template></template>${result("https://e.com/b", "B")}`, 1))
+        .toEqual([["B", "https://e.com/b", ""]]);
+      expect(await parse(`<template><template class="algo"><h3><a href="https://r.y.com/RU=%E0%A4%A/RK=0">N</a></h3></template></template>${result("https://e.com/b", "B")}${result("https://e.com/c", "C")}`, 2))
+        .toEqual([["B", "https://e.com/b", ""], ["C", "https://e.com/c", ""]]);
+    });
+
+    it("keeps nested results, class matching and entities as 20.23.0 did", async () => {
+      expect(await parse(`<div class="algo"><h3><a href="https://e.com/o">O</a></h3><div class="algo"><h3><a href="https://e.com/i">I</a></h3></div></div>`))
+        .toEqual([["OI", "https://e.com/o", ""], ["I", "https://e.com/i", ""]]);
+      expect(await parse(`<div class="x\talgo"><h3><a href="https://e.com/tab">T</a></h3></div><div class="algo\u00a0x"><h3><a href="https://e.com/nbsp">N</a></h3></div><div class="ALGO"><h3><a href="https://e.com/up">U</a></h3></div><div class="algox"><h3><a href="https://e.com/no">no</a></h3></div>`))
+        .toEqual([["T", "https://e.com/tab", ""], ["N", "https://e.com/nbsp", ""]]);
+      expect(await parse(result("https://e.com/a?x=1&amp;y=2", "A &amp; B &lt;c&gt;", "s&eacute;")))
+        .toEqual([["A & B <c>", "https://e.com/a?x=1&y=2", "sé"]]);
+    });
+
+    it("no longer installs cheerio or css-what (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff)", () => {
+      const root = new URL("../../", import.meta.url);
+      const manifest = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
+      const lock = JSON.parse(readFileSync(new URL("package-lock.json", root), "utf8"));
+      expect(manifest.dependencies).not.toHaveProperty("cheerio");
+      expect(Object.keys(lock.packages).filter(path => /node_modules\/(cheerio|cheerio-select|css-what|css-select)$/.test(path))).toEqual([]);
     });
 
     it("should handle Yahoo redirect URLs and extract the clean destination URL", async () => {

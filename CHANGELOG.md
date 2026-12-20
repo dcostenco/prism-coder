@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.23.2 — 2026-12-20
+
+- Security: the free web search no longer uses cheerio, so css-what (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942,
+  GHSA-9j36-46c5-8qff) is no longer installed with Prism. Yahoo result pages are parsed with parse5, the parser
+  cheerio used, and read with the same rules, so search results are unchanged.
+
 ## 20.23.1 — 2026-12-19
 
 - Ollama: when a reasoning-only answer is retried with thinking off, the retry is recorded as a `think_only_retry`
