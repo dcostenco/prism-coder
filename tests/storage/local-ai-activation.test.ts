@@ -21,42 +21,46 @@ describe("connection activation preserves concurrent preferences", () => {
     it('non-code preference reads exclude saved execution roles without changing the saved backend', async () => {
         vi.stubEnv('PRISM_LOCAL_CODING_BACKEND',undefined);
         const start = await localAiSnapshot();
-        await saveExecutionRoles({coder:{runtime:'omlx',model:'fixture/code'}},start.revision);
+        await saveExecutionRoles({coder:{runtime:'omlx',model:'fixture/code'}},start.revisions.roles);
         expect((await localCodingPreference('coder',undefined,false)).effective).toBe('omlx');
         const plain = await localCodingPreference('coder',undefined,false,undefined,false);
         expect(plain).toMatchObject({saved:'auto',effective:'auto'});
         expect(plain.assignment).toBeUndefined();
     });
-    it('an image save returns only its own revision transition and preserves role/model choices', async () => {
+    it('an image save keeps every coding version and preserves role/model choices', async () => {
         const before = await localAiSnapshot();
-        const update = await saveLocalAiImages({backend:'omlx',models:{omlx:'fixture/vision'}});
-        expect(update.previousRevision).toBe(before.revision);
-        expect(update.revision).toBe((await localAiSnapshot()).revision);
-        await saveExecutionRoles({coder:{runtime:'synalux'}}, update.revision);
+        await saveLocalAiImages({backend:'omlx',models:{omlx:'fixture/vision'}});
+        expect((await localAiSnapshot()).revision).not.toBe(before.revision);
+        // An image save writes only its own record: every coding section keeps its version.
+        expect((await localAiSnapshot()).revisions).toEqual(before.revisions);
+        await saveExecutionRoles({coder:{runtime:'synalux'}}, before.revisions.roles);
         const after = await localAiSnapshot();
         expect(after.image).toEqual({backend:'omlx',models:{omlx:'fixture/vision'}});
         expect(after.assignments).toEqual({coder:{runtime:'synalux'}});
     });
-    it('an image-save revision does not authorize a model save over a later role change', async () => {
-        const update = await saveLocalAiImages({backend:'omlx'});
-        await saveExecutionRoles({reviewer:{runtime:'synalux'}},update.revision);
-        await expect(saveLocalAiModels({backend:'ollama',source:'existing'},update.revision)).rejects.toThrow('Preferences changed');
+    it('an image save never changes a coding version, but an older activation preview needs refreshing', async () => {
+        const preview = await localAiSnapshot();
+        await saveLocalAiImages({backend:'omlx'});
+        await saveExecutionRoles({reviewer:{runtime:'synalux'}},preview.revisions.roles);
+        await expect(activateLocalAiSource('managed', preview.revision)).rejects.toThrow('Preferences changed');
         expect((await localAiSnapshot()).assignments.reviewer).toEqual({runtime:'synalux'});
     });
     it("an older model form cannot undo a newer connection activation", async () => {
         await setSetting(LOCAL_CODING_SETTING_KEY, JSON.stringify({ backend: "auto", source: "managed" }));
         const snapshot = await localAiSnapshot();
-        await saveLocalAiModels({ backend: "omlx", source: "existing", models: { omlx: { coder: "new/build" } } }, snapshot.revision);
+        await saveLocalAiModels({ backend: "omlx", source: "existing", models: { omlx: { coder: "new/build" } } }, snapshot.revisions.models);
         expect((await localAiSnapshot()).settings).toEqual({ backend: "omlx", source: "managed", models: { omlx: { coder: "new/build" } } });
     });
-    it("rejects an older whole form and role form after another tab saves", async () => {
+    it("rejects an older form only after another tab saved that same form", async () => {
         const stale = await localAiSnapshot();
-        await saveLocalAiModels({ backend: "ollama", source: "existing" }, stale.revision);
-        await expect(saveLocalAiModels({ backend: "omlx", source: "existing" }, stale.revision)).rejects.toThrow("Preferences changed");
-        await expect(saveExecutionRoles({ reviewer: { runtime: "synalux" } }, stale.revision)).rejects.toThrow("Preferences changed");
+        await saveLocalAiModels({ backend: "ollama", source: "existing" }, stale.revisions.models);
+        await expect(saveLocalAiModels({ backend: "omlx", source: "existing" }, stale.revisions.models)).rejects.toThrow("Preferences changed");
+        // The role form's own record did not change, so it saves; a second older role save then conflicts.
+        await saveExecutionRoles({ reviewer: { runtime: "synalux" } }, stale.revisions.roles);
+        await expect(saveExecutionRoles({ coder: { runtime: "synalux" } }, stale.revisions.roles)).rejects.toThrow("Preferences changed");
         const fresh = await localAiSnapshot();
-        await saveExecutionRoles({ reviewer: { runtime: "synalux" } }, fresh.revision);
-        expect((await localAiSnapshot()).assignments).toEqual({ reviewer: { runtime: "synalux" } });
+        await saveExecutionRoles({ coder: { runtime: "synalux" } }, fresh.revisions.roles);
+        expect((await localAiSnapshot()).assignments).toEqual({ coder: { runtime: "synalux" } });
         expect((await localAiSnapshot()).settings.backend).toBe("ollama");
         await expect(activateLocalAiSource("managed", fresh.revision)).rejects.toThrow("Preferences changed");
     });

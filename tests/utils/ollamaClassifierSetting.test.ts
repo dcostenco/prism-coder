@@ -89,10 +89,10 @@ describe("the one-time choice", () => {
 describe("the dashboard save", () => {
     it("writes the key only when its value changes, so an unrelated save never moves a host task's binding", async () => {
         const inventory = [{ id: OTHER }, { id: SHIPPED }];
-        let revision = (await m.actions.localAiSnapshot()).revision;
+        let revision = (await m.actions.localAiSnapshot()).revisions.ollamaClassifier;
         await m.actions.saveLocalAiOllamaClassifier(OTHER, revision, inventory);
         const write = vi.spyOn(m.storage, "compareAndSetSetting");
-        revision = (await m.actions.localAiSnapshot()).revision;
+        revision = (await m.actions.localAiSnapshot()).revisions.ollamaClassifier;
         await m.actions.saveLocalAiOllamaClassifier(OTHER, revision, inventory);
         expect(write).not.toHaveBeenCalled();
         await m.actions.saveLocalAiOllamaClassifier(SHIPPED, revision, inventory);
@@ -101,10 +101,10 @@ describe("the dashboard save", () => {
     });
     it("accepts any installed model and refuses one Ollama does not list", async () => {
         const inventory = [{ id: OTHER }, { id: SHIPPED }];
-        let revision = (await m.actions.localAiSnapshot()).revision;
+        let revision = (await m.actions.localAiSnapshot()).revisions.ollamaClassifier;
         await m.actions.saveLocalAiOllamaClassifier(OTHER, revision, inventory);
         expect(await saved()).toBe(OTHER);
-        revision = (await m.actions.localAiSnapshot()).revision;
+        revision = (await m.actions.localAiSnapshot()).revisions.ollamaClassifier;
         for (const bad of ["synthetic-not-installed-1b", "bad id", "", 7, null]) await expect(m.actions.saveLocalAiOllamaClassifier(bad, revision, inventory)).rejects.toBeInstanceOf(m.actions.LocalAiInputError);
         expect(await saved()).toBe(OTHER);
         expect((await m.actions.localAiSnapshot()).ollamaClassifier).toBe(OTHER);

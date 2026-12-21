@@ -1,6 +1,7 @@
 import { OMLX_SETUP_MODELS, OMLX_SETUP_SOURCE_URL, OMLX_UPSTREAM_RELEASES_URL } from "../utils/omlxSetup.js";
 import { localImagePanelHTML, localImageScript } from "./localImageUI.js";
 import { localCodingFallbackPanelHTML, localCodingFallbackScript } from "./localCodingFallbackUI.js";
+import { localSectionScript } from "./localSectionLifecycle.js";
 const LOCAL_AI_RESULT_COPY = {
     reference: "Reference facts", observations: "AI observations",
     note: "AI output is not verified against the reference.", unavailable: "Reference information unavailable for this response.",
@@ -30,7 +31,7 @@ export function localCodingPanelHTML(): string {
       </details></section>
       <section aria-labelledby="local-ai-models-title"><h3 class="setting-section" id="local-ai-models-title" style="margin-top:24px">2. Models</h3>
       <p class="setting-desc">Models are detected from your servers. The same model may serve coder and reviewer. Unavailable IDs stay saved; explicit task choices take precedence. Ollama uses its configured local connection.</p>
-      <form onsubmit="saveExecutionRoles(event)" style="display:grid;gap:12px;margin-top:18px">
+      <form id="execution-role-form" onsubmit="saveExecutionRoles(event)" style="display:grid;gap:12px;margin-top:18px">
         ${["coder", "reviewer"].map(role => `<label class="setting-label" for="execution-role-${role}">${role === "coder" ? "Coder" : "Reviewer"} execution</label><select class="setting-select" id="execution-role-${role}" style="width:100%" onchange="renderExecutionRoleDetail('${role}')" disabled></select><p class="setting-desc" id="execution-role-${role}-detail" style="margin:0;overflow-wrap:anywhere" aria-live="polite" hidden></p>`).join("")}
         <p class="setting-desc">Auto follows the local preferences and plan fallback policy. Exact local choices never switch backend or cloud, and a task that names its own model never switches model. A saved oMLX role model may fall back to its listed fallback models, below, before any generation has started. Synalux-managed cloud uses your Synalux plan. Developer subscriptions do not supply API credits.</p>
         <button class="skill-save-btn" id="execution-role-save" type="submit" disabled>Save execution roles</button>
@@ -46,7 +47,8 @@ export function localCodingPanelHTML(): string {
           <p class="setting-desc" id="local-coding-${backend}-discovery" style="margin:0;overflow-wrap:anywhere" role="status"></p>
         </fieldset>`).join("")}
         <p class="setting-desc" id="local-coding-memory" style="margin:0"></p>
-        <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-coding-save" type="submit" disabled>Save coding preference</button><button class="skill-upload-btn" type="button" onclick="loadLocalCoding(false)">Check saved connection</button><button class="skill-upload-btn" id="local-coding-reload" type="button" title="Replace unsaved coding and role edits with the saved choices" onclick="loadLocalCoding(true)">Reload saved choices</button></div>
+        <div class="skill-actions" style="flex-wrap:wrap"><button class="skill-save-btn" id="local-coding-save" type="submit" disabled>Save coding preference</button><button class="skill-upload-btn" type="button" onclick="loadLocalCoding()">Check saved connection</button><button class="skill-upload-btn" id="local-coding-reload" type="button" title="Replace unsaved edits in all settings sections except Image model with the saved choices" onclick="loadLocalCoding('reload')">Reload saved choices</button></div>
+        <p class="setting-desc" id="local-coding-save-status" aria-live="polite"></p>
       </form>
       <p id="local-coding-saved" class="setting-desc" aria-live="polite"></p>
       ${localCodingFallbackPanelHTML()}
@@ -88,7 +90,7 @@ var localCodingDiscoveryErrors = {};
 var localCodingClassifier = '';
 var localCodingSavedSource = 'existing';
 var localAiPreview = null;
-var localCodingRevision = '';
+var localAiPreviewSequence = 0;
 function renderExecutionRoleDetail(role) {
     var select = document.getElementById('execution-role-' + role);
     var option = select.options[select.selectedIndex];
@@ -97,10 +99,76 @@ function renderExecutionRoleDetail(role) {
     detail.hidden = !showDetail;
     detail.textContent = showDetail ? option.textContent : '';
 }
-function renderExecutionRoles(data) {
+function localRoleShape(value) {
+    if (!value) return {runtime:'auto'};
+    var shape = {runtime:value.runtime};
+    if (value.model) shape.model = value.model;
+    if (value.profile) shape.profile = value.profile;
+    return shape;
+}
+function localRolesValue(coder, reviewer) {
+    return JSON.stringify([localRoleShape(coder), localRoleShape(reviewer)]);
+}
+function localRolesStored(data) {
+    var assignments = data.assignments || {};
+    return localRolesValue(assignments.coder, assignments.reviewer);
+}
+function controlsExecutionRoles() {
+    var disabled = localSectionDisabled('roles');
+    document.getElementById('execution-role-coder').disabled = disabled;
+    document.getElementById('execution-role-reviewer').disabled = disabled;
+    document.getElementById('execution-role-save').disabled = disabled;
+}
+function localModelsSaved(settings, backend, role) {
+    var saved = settings.models && settings.models[backend] && settings.models[backend][role];
+    if (!saved && backend === 'omlx' && role === 'coder') saved = settings.model;
+    return saved || '';
+}
+function localModelsStored(data) {
+    var s = data.settings;
+    return JSON.stringify([s.backend, localModelsSaved(s, 'omlx', 'coder'), localModelsSaved(s, 'omlx', 'reviewer'), localModelsSaved(s, 'ollama', 'coder'), localModelsSaved(s, 'ollama', 'reviewer')]);
+}
+function renderLocalCodingModels(data, held) {
+    var backendEl = document.getElementById('local-coding-backend');
+    if (!held) backendEl.value = data.settings.backend;
+    if (data.preference.envOverride !== null) backendEl.setAttribute('data-locked', '');
+    else backendEl.removeAttribute('data-locked');
+    ['omlx','ollama'].forEach(function(backend) {
+        ['coder','reviewer'].forEach(function(role) {
+            var select = document.getElementById('local-coding-' + backend + '-' + role);
+            var value = held ? select.value : localModelsSaved(data.settings, backend, role);
+            select.textContent = '';
+            var automatic = document.createElement('option'); automatic.value = ''; automatic.textContent = 'Use backend default'; select.appendChild(automatic);
+            localCodingModels[backend].forEach(function(model) { var option = document.createElement('option'); option.value = model.id; option.textContent = model.id; select.appendChild(option); });
+            if (value && !localCodingModels[backend].some(function(model) { return model.id === value; })) {
+                var unavailable = document.createElement('option'); unavailable.value = value; unavailable.textContent = (localCodingDiscoveryErrors[backend] ? 'Availability unknown: ' : 'Unavailable: ') + value; select.appendChild(unavailable);
+            }
+            select.value = value;
+        });
+        document.getElementById('local-coding-' + backend + '-discovery').textContent = data.discoveryErrors && data.discoveryErrors[backend] || localCodingModels[backend].length + ' models detected. Refresh checks inventory without loading models.';
+    });
+    renderLocalCodingMemory();
+}
+function controlsLocalCodingModels() {
+    var off = localSectionDisabled('models');
+    document.getElementById('local-coding-save').disabled = off;
+    ['omlx','ollama'].forEach(function(backend) {
+        ['coder','reviewer'].forEach(function(role) {
+            document.getElementById('local-coding-' + backend + '-' + role).disabled = off;
+        });
+    });
+    var backendEl = document.getElementById('local-coding-backend');
+    backendEl.disabled = off || backendEl.hasAttribute('data-locked');
+}
+function renderExecutionRoles(data, held) {
     var catalog = data.executionCatalog || {}, hosts = catalog.hosts || [];
     ['coder','reviewer'].forEach(function(role) {
         var select = document.getElementById('execution-role-' + role), assigned = data.assignments && data.assignments[role] || {runtime:'auto'};
+        var remembered = null;
+        if (held && select.selectedIndex >= 0) {
+            var current = select.options[select.selectedIndex];
+            remembered = {value:current.value, text:current.textContent, showDetail:current.hasAttribute('data-show-detail')};
+        }
         select.textContent = '';
         function add(value, label, showDetail) {
             var option = document.createElement('option');
@@ -113,23 +181,27 @@ function renderExecutionRoles(data) {
         ['omlx','ollama'].forEach(function(backend) { localCodingModels[backend].forEach(function(model) { add({runtime:backend,model:model.id}, backend + ' · ' + model.id); }); });
         add({runtime:'synalux'}, 'Synalux-managed cloud · ' + (catalog.cloud && catalog.cloud.status || 'unknown'));
         hosts.forEach(function(host) { add({runtime:'host',profile:host.id}, 'Host handoff · ' + host.provider + ' · ' + host.model + (host.effort ? ' · ' + host.effort : '') + ' · configured, execution unproved', true); });
-        var encoded = JSON.stringify(assigned);
-        if (!Array.prototype.some.call(select.options, function(option) { return option.value === encoded; })) add(assigned, 'Unavailable saved choice · ' + assigned.runtime + (assigned.model ? ' · ' + assigned.model : ''), true);
-        select.value = encoded; select.disabled = !data.canManage || localCodingBusy;
+        var encoded = held && remembered ? remembered.value : JSON.stringify(localRoleShape(assigned));
+        if (!Array.prototype.some.call(select.options, function(option) { return option.value === encoded; })) {
+            if (held && remembered) {
+                var opt = document.createElement('option');
+                opt.value = remembered.value;
+                opt.textContent = remembered.text;
+                if (remembered.showDetail) opt.setAttribute('data-show-detail', '');
+                select.appendChild(opt);
+            } else {
+                add(assigned, 'Unavailable saved choice · ' + assigned.runtime + (assigned.model ? ' · ' + assigned.model : ''), true);
+            }
+        }
+        select.value = encoded;
         renderExecutionRoleDetail(role);
     });
-    document.getElementById('execution-role-save').disabled = !data.canManage || localCodingBusy;
 }
 function saveExecutionRoles(event) {
     event.preventDefault();
     var assignments = {};
     ['coder','reviewer'].forEach(function(role) { assignments[role] = JSON.parse(document.getElementById('execution-role-' + role).value); });
-    document.getElementById('execution-role-save').disabled = true;
-    document.getElementById('execution-role-status').textContent = 'Saving…';
-    return localCodingRequest('/role-preferences', {assignments:assignments,revision:localCodingRevision}).then(function() {
-        document.getElementById('execution-role-status').textContent = 'Saved. No models were loaded or hosts executed.';
-        return loadLocalCoding(true);
-    }).catch(function(error) { document.getElementById('execution-role-status').textContent = error.message; document.getElementById('execution-role-save').disabled = false; });
+    return localSectionSave('roles', assignments, localRolesValue(assignments.coder, assignments.reviewer));
 }
 function localCodingGiB(bytes) { return (bytes / Math.pow(1024, 3)).toFixed(1) + ' GiB'; }
 function localAvailableRamText(bytes) {
@@ -167,31 +239,29 @@ function renderLocalCodingMemory() {
         });
     });
 }
-function localCodingRequest(path, body) {
-    return fetch('/api/local-coding' + path, body === undefined ? {cache:'no-store'} : {
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
-    }).then(function(response) { return response.json().then(function(data) {
-        if (!response.ok || data.error) throw new Error(data.error || 'Local coding request failed.');
-        return data;
-    }); });
-}
-function loadLocalCoding(reset) {
+function loadLocalCoding(origin) {
     clearTimeout(localCodingPoll);
     var sequence = ++localCodingReadSequence;
-    return localCodingRequest('').then(function(data) {
+    if (origin === 'reload') { localReloadAt = sequence; localCodingActionError = ''; }
+    return localCodingRequest('', undefined, localSettingsDeadlineMs).then(function(data) {
         if (sequence !== localCodingReadSequence) return data;
         var settings = data.settings;
+        var sourceSelect = document.getElementById('local-coding-source'), untouched = sourceSelect.value === localCodingSavedSource;
         localCodingSavedSource = settings.source;
-        if (reset || !localCodingLoaded) {
-            document.getElementById('local-coding-backend').value = settings.backend;
-            document.getElementById('local-coding-source').value = settings.source;
+        localCodingModels = data.discovered || {omlx:[],ollama:[]};
+        localCodingClassifier = data.requiredClassifier || '';
+        localCodingDiscoveryErrors = data.discoveryErrors || {};
+        if (!localCodingModels.omlx.length && data.connection.connected) localCodingModels.omlx = data.connection.models.map(function(id) { return {id:id}; });
+        var redrawSource = !localCodingLoaded || (localReloadAt !== null && sequence >= localReloadAt) || untouched;
+        if (redrawSource) {
+            // A preview, also one still being checked, belongs to the server the selector showed.
+            if (sourceSelect.value !== settings.source) {
+                sourceSelect.value = settings.source;
+                clearLocalAiPreview();
+            }
         }
-        ['backend','source','save'].forEach(function(name) { document.getElementById('local-coding-' + name).disabled = !data.canManage || localCodingBusy; });
-        document.getElementById('local-ai-preview-button').disabled = !data.canManage || localCodingBusy;
-        document.getElementById('local-ai-test').disabled = !data.canManage || localCodingBusy;
-        document.getElementById('local-coding-backend').disabled = data.preference.envOverride !== null || !data.canManage || localCodingBusy;
-        var override = data.preference.envOverride;
-        document.getElementById('local-coding-saved').textContent = 'Saved: ' + settings.backend + ' · ' + settings.source + (override ? ' · Environment override: ' + override : ' · Applies to new tasks without restarting');
+        localSectionsApply(data, sequence);
+        ['local-coding-source','local-ai-preview-button','local-ai-test'].forEach(function(id) { document.getElementById(id).disabled = !data.canManage || localCodingBusy; });
         var connection = data.connection;
         var classifierStatus = data.classifierError;
         if (!classifierStatus && connection.connected) {
@@ -201,36 +271,9 @@ function loadLocalCoding(reset) {
             'oMLX connected · ' + (connection.model || 'choose a coding model') + ' · ' + (connection.control ? 'Prism control available' : 'Prism control unavailable');
         if (classifierStatus) document.getElementById('local-coding-connection').textContent += ' · ' + classifierStatus;
         if (connection.error) document.getElementById('local-coding-connection').textContent += ' · ' + connection.error;
-        localCodingModels = data.discovered || {omlx:[],ollama:[]};
-        localCodingClassifier = data.requiredClassifier || '';
-        localCodingDiscoveryErrors = data.discoveryErrors || {};
-        // Older compatible servers may advertise IDs without memory metadata.
-        if (!localCodingModels.omlx.length && connection.connected) localCodingModels.omlx = connection.models.map(function(id) { return {id:id}; });
-        ['omlx','ollama'].forEach(function(backend) {
-            ['coder','reviewer'].forEach(function(role) {
-                var select = document.getElementById('local-coding-' + backend + '-' + role);
-                var saved = settings.models && settings.models[backend] && settings.models[backend][role];
-                if (!saved && backend === 'omlx' && role === 'coder') saved = settings.model;
-                var value = reset || !localCodingLoaded ? saved || '' : select.value;
-                select.textContent = '';
-                var automatic = document.createElement('option'); automatic.value = ''; automatic.textContent = 'Use backend default'; select.appendChild(automatic);
-                localCodingModels[backend].forEach(function(model) { var option = document.createElement('option'); option.value = model.id; option.textContent = model.id; select.appendChild(option); });
-                if (value && !localCodingModels[backend].some(function(model) { return model.id === value; })) {
-                    var unavailable = document.createElement('option'); unavailable.value = value; unavailable.textContent = (localCodingDiscoveryErrors[backend] ? 'Availability unknown: ' : 'Unavailable: ') + value; select.appendChild(unavailable);
-                }
-                select.value = value;
-                select.disabled = !data.canManage || localCodingBusy;
-            });
-            document.getElementById('local-coding-' + backend + '-discovery').textContent = data.discoveryErrors && data.discoveryErrors[backend] || localCodingModels[backend].length + ' models detected. Refresh checks inventory without loading models.';
-        });
-        if (reset || !localCodingLoaded) {
-            localCodingRevision = data.revision || '';
-            renderExecutionRoles(data);
-            renderLocalFallbackPanel(data);
-        }
+        document.getElementById('local-coding-saved').textContent = 'Saved: ' + settings.backend + ' · ' + settings.source + (data.preference.envOverride ? ' · Environment override: ' + data.preference.envOverride : ' · Applies to new tasks without restarting');
         localCodingLoaded = true;
         document.getElementById('local-coding-memory').textContent = 'Host RAM estimate: ' + localAvailableRamText(data.availableMemoryBytes) + '. Load and prefill peaks depend on the request and current model residency. Runtime admission checks still apply.';
-        renderLocalCodingMemory();
         var admin = document.getElementById('local-coding-admin');
         admin.style.display = connection.adminUrl ? 'inline' : 'none';
         if (connection.adminUrl) admin.href = connection.adminUrl;
@@ -249,19 +292,21 @@ function loadLocalCoding(reset) {
         if (!data.canManage) document.getElementById('local-coding-error').textContent = 'Open the dashboard on this Mac to manage local setup.';
         else document.getElementById('local-coding-error').textContent = localCodingActionError || data.preferenceError || (job && job.error) || '';
         if (state.server.connected) localCodingStartingUntil = 0;
-        if (running || localCodingBusy || Date.now() < localCodingStartingUntil) localCodingPoll = setTimeout(function() { loadLocalCoding(false); }, 4000);
+        if (running || localCodingBusy || Date.now() < localCodingStartingUntil) localCodingPoll = setTimeout(function() { loadLocalCoding(); }, 4000);
         return data;
     }).catch(function(error) {
         if (sequence !== localCodingReadSequence) return;
-        document.getElementById('local-coding-error').textContent = error.message;
-        ['save','install','install-server','start','restart'].forEach(function(name) { document.getElementById('local-coding-' + name).disabled = true; });
+        var reloadPending = localSectionsReadFailed(sequence);
+        document.getElementById('local-coding-error').textContent = reloadPending ? localSectionCopy.reloadFailed : error.message;
+        ['install','install-server','start','restart'].forEach(function(name) { document.getElementById('local-coding-' + name).disabled = true; });
         document.getElementById('local-ai-test').disabled = true;
-        clearLocalAiPreview();
+        // One still being checked reports its own result.
+        if (localAiPreview) clearLocalAiPreview();
     });
 }
 function saveLocalCoding(event) {
     event.preventDefault();
-    var settings = {backend:document.getElementById('local-coding-backend').value,source:localCodingSavedSource};
+    var settings = {backend:document.getElementById('local-coding-backend').value, source:localCodingSavedSource};
     settings.models = {};
     ['omlx','ollama'].forEach(function(backend) {
         settings.models[backend] = {};
@@ -270,20 +315,11 @@ function saveLocalCoding(event) {
             if (model) settings.models[backend][role] = model;
         });
     });
-    localCodingBusy = true;
-    localCodingActionError = '';
-    localCodingReadSequence++;
-    document.getElementById('local-coding-error').textContent = '';
-    document.getElementById('local-coding-save').disabled = true;
-    return localCodingRequest('/model-preferences', {settings:settings,revision:localCodingRevision}).then(function() {
-        localCodingBusy = false;
-        return loadLocalCoding(true);
-    }).catch(function(error) { localCodingBusy = false; document.getElementById('local-coding-error').textContent = error.message; document.getElementById('local-coding-save').disabled = false; });
+    return localSectionSave('models', settings, localModelsStored({settings:settings}));
 }
 function localCodingAction(action) {
     localCodingBusy = true;
     localCodingActionError = '';
-    localCodingReadSequence++;
     document.getElementById('local-coding-error').textContent = '';
     document.getElementById('local-coding-setup-state').textContent = action === 'start' ? 'Starting managed oMLX. Waiting for the server connection…' : 'Checking prerequisites before setup…';
     document.getElementById('local-coding-progress').style.display = 'block';
@@ -291,26 +327,28 @@ function localCodingAction(action) {
     return localCodingRequest('/' + action, {}).then(function() {
         localCodingBusy = false;
         if (action === 'start') localCodingStartingUntil = Date.now() + 90000;
-        return loadLocalCoding(false);
-    }).catch(function(error) { localCodingBusy = false; localCodingActionError = error.message; document.getElementById('local-coding-error').textContent = error.message; loadLocalCoding(false); });
+        return loadLocalCoding();
+    }).catch(function(error) { localCodingBusy = false; localCodingActionError = error.message; document.getElementById('local-coding-error').textContent = error.message; loadLocalCoding(); });
 }
 function clearLocalAiPreview() {
+    localAiPreviewSequence++;
     localAiPreview = null;
     document.getElementById('local-ai-activate').disabled = true;
     document.getElementById('local-ai-preview').textContent = 'Preview the effect on all oMLX purposes before switching.';
 }
 function previewLocalAiConnection() {
     clearLocalAiPreview();
+    var sequence = localAiPreviewSequence;
     var source = document.getElementById('local-coding-source').value;
     document.getElementById('local-ai-preview').textContent = 'Checking connection and saved assignments…';
     return localCodingRequest('/connection-preview?source=' + encodeURIComponent(source)).then(function(data) {
-        if (document.getElementById('local-coding-source').value !== source) return;
+        if (sequence !== localAiPreviewSequence) return;
         localAiPreview = data;
         var effects = data.assignments.map(function(item) { return item.purpose + ': ' + (item.model || 'no saved model') + (item.model ? item.available ? ' (available)' : ' (unavailable; kept saved)' : ''); }).join(' · ');
         var effective = data.effective || {};
         document.getElementById('local-ai-preview').textContent = data.sharedScope + ' ' + effects + ' · Effective coding backend: ' + (effective.codingBackend || 'unknown') + (effective.backendOverride ? ' (environment override)' : '') + ' · Image backend: ' + (effective.imageBackend || 'legacy') + (effective.existingEndpointOverride || effective.existingAuthOverride ? ' · Existing connection uses environment overrides; they are preserved.' : '') + (data.canActivate ? ' · Ready to use.' : ' · Not ready; check the server control API and managed ownership.');
         document.getElementById('local-ai-activate').disabled = !data.canActivate;
-    }).catch(function(error) { document.getElementById('local-ai-preview').textContent = error.message; });
+    }).catch(function(error) { if (sequence !== localAiPreviewSequence) return; document.getElementById('local-ai-preview').textContent = error.message; });
 }
 function activateLocalAiConnection() {
     if (!localAiPreview || !localAiPreview.canActivate) return;
@@ -318,8 +356,7 @@ function activateLocalAiConnection() {
     document.getElementById('local-ai-activate').disabled = true;
     return localCodingRequest('/activate-connection', {source:preview.source,revision:preview.revision}).then(function() {
         clearLocalAiPreview();
-        localCodingLoaded = false;
-        return Promise.all([loadLocalCoding(true),loadLocalImages(true)]);
+        return Promise.all([loadLocalCoding(),loadLocalImages(true)]);
     }).catch(function(error) { clearLocalAiPreview(); document.getElementById('local-ai-preview').textContent = error.message; });
 }
 function confirmLocalAiRestart() {
@@ -358,5 +395,5 @@ function testLocalAi() {
         } else if (data.output) result.textContent += localAiTestCopy.response + data.output;
     }).catch(function(error) { if (sequence === localAiTestSequence) { clearLocalAiImageResult(); result.textContent = localAiTestCopy.failed + error.message; } }).then(function() { button.disabled = false; });
 }
-` + localCodingFallbackScript() + localImageScript();
+` + localSectionScript() + localCodingFallbackScript() + localImageScript() + "localDefineSections();\n";
 }

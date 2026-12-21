@@ -301,8 +301,15 @@ Every local result needs review before use.
 
 ## Fallback models, tuning and the safety model
 
-All three live under **Settings → Local AI → Models** and change nothing until you
+These live under **Settings → Local AI → Models** and change nothing until you
 save. They apply to new requests without restarting Prism.
+
+Each section of the page saves on its own. In every section except Image model, an
+unsaved edit, or a message about a refused save, stays while the page refreshes and
+while other sections save. A save conflicts only when that section's stored choice, or a choice
+it was checked against, was changed meanwhile, for example in another window. Invalid
+values are refused too. **Reload saved choices** then shows the stored values and
+discards the edits made before you clicked it.
 
 ### Automatic fallback for a saved role
 
@@ -313,6 +320,10 @@ uses (the server's size, the context window, the memory available now and the
 reserve). They are inputs, not a promise that a model will fit.
 
 ![Fallback models for the coder and reviewer roles, each listed model with its server size, context window, memory available now and reserve](screenshots/local-coding-fallback-models.png)
+
+A list may not name the role's primary model (its oMLX execution assignment, or else
+its saved coding model): the save is refused and names the model to remove. Every
+request also skips the primary it selects.
 
 When a request uses the **saved** role model (no `local_model` on the call), and
 that model cannot start, Prism tries the listed models in order on the same
@@ -486,6 +497,22 @@ oMLX classifier read (an error refuses); it does not change any Ollama
 classifier budget. The load allowance is extra time added to that bound while
 the safety model is not known to be in memory. The two together may not exceed
 the call limit; that is checked when saving and again when reading.
+
+### Coder thinking
+
+**Coder thinking** sets whether the local coder reasons before it answers, on Ollama and
+on oMLX. It applies to coding calls (`mode: "code"`, the coder role) that do not pass
+`think` themselves:
+
+- **Auto** (the default) keeps each backend's own default: the served policy for an Ollama
+  model, the model's settings on oMLX;
+- **On** is slower and uses more tokens. On Ollama the model needs the thinking capability,
+  or Ollama refuses the call. On oMLX the model needs a thinking budget in its
+  oMLX settings, or an answer that is all reasoning is refused (`think_only`);
+- **Off** asks for a direct answer.
+
+An explicit `think`, the reviewer, image requests and the other modes are not affected. A
+host-reviewed task keeps the choice that was saved when it was prepared.
 
 ### The safety model
 

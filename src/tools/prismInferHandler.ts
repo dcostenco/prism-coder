@@ -93,6 +93,7 @@ import { isLocalCodingModelId, resolveLocalCodingModel, type LocalCodingRole } f
 import { readLocalImageSettings } from "../utils/localImageSettings.js";
 import { LOCAL_IMAGE_ERRORS, LOCAL_IMAGE_SELECTION_MS, localImageRequestProblem, resolveLocalImageSelection } from "../utils/localImageSelection.js";
 import { readOllamaFootprint, recordOllamaFootprint, selectedOllamaCodingModel } from "../utils/ollamaCodingModels.js";
+import { withSavedCoderThinking, type CoderThinking } from "../utils/localCodingThinking.js";
 import { LOCAL_CODING_SELECTION_MS, selectUnassignedCodingModel } from "../utils/localCodingModelSelection.js";
 import { configuredHostProfiles, type HostProfile } from "../utils/executionRoles.js";
 import { getDriftGeneration } from "../session/sessionContext.js";
@@ -839,7 +840,7 @@ export const PRISM_INFER_TOOL: Tool = {
             think: {
                 type: "boolean",
                 description:
-                    "Reasoning override; omitted: Ollama tier/mode defaults, oMLX local configuration.",
+                    "Reasoning override; omitted: saved coder choice, else Ollama tier/mode or oMLX config.",
             },
             strict_entitlements: {
                 type: "boolean",
@@ -1104,7 +1105,8 @@ async function pinHostTaskSelection(args: PrismInferArgs): Promise<{ args: Prism
     const [tuning, stored] = savedRole ? await Promise.all([readLocalCodingTuning(), readLocalCodingFallbacks()]) : [];
     const candidates = savedRole ? fallbackCandidates(stored!, args.local_role ?? "coder", model, tuning!.tuning.maxFallbacks) : undefined;
     const fallbacks = candidates?.models ?? [];
-    return { args: { ...pinned, local_backend: backend, local_model: model, ...(fallbacks.length ? { local_fallback_models: fallbacks } : {}) },
+    const frozen = await withSavedCoderThinking({ ...pinned, local_backend: backend, local_model: model }, undefined, { preparing: true });
+    return { args: { ...frozen, ...(fallbacks.length ? { local_fallback_models: fallbacks } : {}) },
         notes: candidates ? fallbackWalkNotes(candidates, tuning!.invalid) : [] };
 }
 
@@ -2367,6 +2369,8 @@ export interface InferDeps {
     /** Injectable reads of the fallback and tuning records, and of the safety
      *  classifier model; each is read once per request. Production reads storage. */
     localCodingFallbacks?: () => Promise<StoredLocalCodingFallbacks>;
+    /** The saved coder thinking choice (tests inject it; production reads the stored record). */
+    coderThinking?: () => Promise<CoderThinking>;
     localCodingTuning?: () => Promise<StoredLocalCodingTuning>;
     /** The record of models that stay loaded after a request they served; read once, after the request. */
     localCodingKeepLoaded?: () => Promise<StoredLocalCodingKeepLoaded>;
@@ -2817,6 +2821,9 @@ async function runInferScoped(args: PrismInferArgs, deps: InferDeps, context: In
             ram_free_mb: Math.round(deps.freemem() / 1024 ** 2), latency_ms: Date.now() - started,
             attempts: [{ tier: "transport", reason }], gate_outcome: { status: "refused", reason, served_anyway: false } };
     }
+    // A local coder call (Ollama or oMLX) that omits think gets the saved choice; explicit think, other roles, images and
+    // approved host executions (frozen at preparation) are left as they are. Auto keeps each backend's own default.
+    args = await withSavedCoderThinking(args, deps.coderThinking);
     if (args.local_role) {
         const defaults = roleDefaults(args.local_backend === "omlx" ? "omlx" : "ollama");
         args = { ...args, max_tokens: args.max_tokens ?? defaults.maxTokens, timeout_ms: args.timeout_ms ?? defaults.timeoutMs };

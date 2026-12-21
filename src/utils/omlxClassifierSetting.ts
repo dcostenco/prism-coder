@@ -5,10 +5,11 @@
  * omlx_classifier_not_advertised, the dashboard says so); it is never replaced by another one. */
 import { compareAndSetSetting, getSetting } from "../storage/configStorage.js";
 import { OMLX_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
-import { isLocalCodingModelId, readLocalCodingSettings } from "./localCodingSettings.js";
+import { LEGACY_LOCAL_CODING_SETTING_KEY, LOCAL_CODING_SETTING_KEY, isLocalCodingModelId, localCodingModelsDependency, localCodingSettingsFromDependency, omlxSourceBasePath,
+    readLocalCodingSettings } from "./localCodingSettings.js";
 import { inApprovedExecution } from "./approvedExecutionScope.js";
 import { omlxClassifierPolicyConfigured } from "./omlxClassifierPolicy.js";
-import { inspectOmlxCodingModels } from "./omlxProvider.js";
+import { inspectOmlxCodingModels, type OmlxConnectionOptions } from "./omlxProvider.js";
 import { OMLX_CLASSIFIER_CATALOGUE } from "./omlxSetup.js";
 
 export const OMLX_CLASSIFIER_NOT_CONFIGURED = "omlx_classifier_not_configured";
@@ -58,20 +59,28 @@ export function chooseRegisteredOmlxClassifier(models: readonly RegisteredOmlxMo
  * model the installer's data qualifies as a classifier (see chooseRegisteredOmlxClassifier). The list is read from the server, bounded and
  * read-only; an unreachable server chooses nothing. Compare-and-set: a chosen value is never overwritten. Never
  * persists an environment override and never runs inside an approved execution. Returns the saved value. */
-export async function migrateOmlxClassifierSetting(options: { registered?: () => Promise<readonly RegisteredOmlxModel[]> } = {}): Promise<string | null> {
+export async function migrateOmlxClassifierSetting(options: { registered?: RegisteredOmlxModels } = {}): Promise<string | null> {
     return (await chooseOmlxClassifierNow(options)).value;
 }
+/** The server's model list for one connection (the source the coding records named when the list was requested). */
+export type RegisteredOmlxModels = (options: OmlxConnectionOptions) => Promise<readonly RegisteredOmlxModel[]>;
 /** The same, and whether the server's model list could not be read at all (so the refusal can say to start the server). */
-async function chooseOmlxClassifierNow(options: { registered?: () => Promise<readonly RegisteredOmlxModel[]> }): Promise<{ value: string | null; serverUnreachable: boolean }> {
+async function chooseOmlxClassifierNow(options: { registered?: RegisteredOmlxModels }): Promise<{ value: string | null; serverUnreachable: boolean }> {
     const saved = await readSavedOmlxClassifier();
     if (saved !== null) return { value: saved, serverUnreachable: false };
     if (environmentOverride !== undefined || inApprovedExecution()) return { value: null, serverUnreachable: false };
+    // Discovery runs against the source the coding records name now; the write expects those records unchanged,
+    // so a connection switch during discovery stores nothing and the next fill runs against the new source.
+    const read = await Promise.all([LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY].map(key => getSetting(key, ABSENT, { fresh: true })));
+    const dependency = localCodingModelsDependency(key => { const value = read[key === LOCAL_CODING_SETTING_KEY ? 0 : 1]; return value === ABSENT ? null : value; });
     let models: readonly RegisteredOmlxModel[];
-    try { models = await (options.registered ?? (() => inspectOmlxCodingModels()))(); }
-    catch { return { value: null, serverUnreachable: true }; }
+    try {
+        const connection = { basePath: omlxSourceBasePath(localCodingSettingsFromDependency(dependency).source) };
+        models = await (options.registered ?? inspectOmlxCodingModels)(connection);
+    } catch { return { value: null, serverUnreachable: true }; }
     const chosen = chooseRegisteredOmlxClassifier(models);
     if (chosen === null) return { value: null, serverUnreachable: false };
-    await compareAndSetSetting(OMLX_CLASSIFIER_MODEL_KEY, chosen, { [OMLX_CLASSIFIER_MODEL_KEY]: null });
+    await compareAndSetSetting(OMLX_CLASSIFIER_MODEL_KEY, chosen, { [OMLX_CLASSIFIER_MODEL_KEY]: null, ...dependency });
     return { value: await readSavedOmlxClassifier(), serverUnreachable: false };
 }
 /** Nothing is chosen and nothing can be: no safety model is saved, and none qualified is registered (or the server cannot be reached). */
@@ -86,15 +95,14 @@ export async function omlxSourceIsManaged(): Promise<boolean> {
 /** The classifier model for one request (resolve once per request). The
  * environment override wins; an invalid one refuses and is never replaced by
  * the saved value. */
-export async function resolveOmlxClassifierModel(options: { migrate?: boolean } = {}): Promise<string> {
+export async function resolveOmlxClassifierModel(): Promise<string> {
     if (environmentOverride !== undefined) {
         if (!isLocalCodingModelId(environmentOverride)) throw new Error(OMLX_CLASSIFIER_MODEL_INVALID);
         return environmentOverride;
     }
     let saved = await readSavedOmlxClassifier();
     let serverUnreachable = false;
-    // A read-only caller (the dashboard page) passes migrate: false and never writes.
-    if (saved === null && options.migrate !== false) ({ value: saved, serverUnreachable } = await chooseOmlxClassifierNow({}));
+    if (saved === null) ({ value: saved, serverUnreachable } = await chooseOmlxClassifierNow({}));
     if (saved === null || !isLocalCodingModelId(saved)) throw new OmlxClassifierNotConfiguredError(serverUnreachable);
     return saved;
 }

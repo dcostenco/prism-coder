@@ -156,7 +156,9 @@ describe("failure contract — degraded path", () => {
             entitlements: FREE, // cloud_fallback: false
             callLocal: truncatedLocal(),
         });
-        const r = await runInfer(baseArgs, deps);
+        // think: false pins the first attempt to a non-thinking answer that is cut off (no think=false retry can follow).
+        const r = await runInfer({ ...baseArgs, think: false }, deps);
+        expect(vi.mocked(deps.callLocal).mock.calls.map(call => call[7])).toEqual([false]);
         expect(r.output).toContain("cut off");
         expect(r.quality_gate_failed).toBe(true);
         expect(r.gate_outcome).toEqual({

@@ -14,21 +14,23 @@ function fixture(availableMemoryBytes: number | null = 20 * 1024 ** 3) {
         if (init?.method === "POST") { const body = JSON.parse(init.body); posts.push(body);
             if (String(_url).endsWith('/image-preferences')) {
                 if (changeBeforeImageSave) { revision = 'c'.repeat(64); changeBeforeImageSave = false; }
-                const previousRevision = revision; imageSettings = body; revision = 'b'.repeat(64);
-                return { ok: true, json: async () => ({saved:true,previousRevision,revision}) } as Response;
+                // An image save writes only its own record: the coding versions do not move.
+                imageSettings = body;
+                return { ok: true, json: async () => ({saved:true}) } as Response;
             }
             if (body.revision !== revision) return { ok: false, json: async () => ({error:'Preferences changed. Refresh and retry.'}) } as Response;
             if (body.settings) settings = body.settings; if (body.assignments) assignments = body.assignments;
             return { ok: true, json: async () => ({ saved: true }) } as Response; }
         if (String(_url).startsWith('/api/local-coding/image-models')) return { ok:true,json:async()=>({settings:imageSettings,discovered:{omlx:[{id:'new/vision',capability:{vision:true,source:'omlx.engine_type'}}],ollama:[]},discoveryErrors:{},availableMemoryBytes,canManage:true}) } as Response;
-        return { ok: true, json: async () => ({ settings, assignments, revision, executionCatalog: { cloud: {status:'entitled'}, hosts: [{id:'b'.repeat(64),provider:'fixture',model:'host-model',effort:'high',status:'configured'}] }, preference: { envOverride: null }, canManage: true,
+        return { ok: true, json: async () => ({ settings, assignments, revision, revisions: Object.fromEntries(['models','roles','fallbacks','keepLoaded','tuning','classifier','ollamaClassifier'].map(key => [key, revision])), executionCatalog: { cloud: {status:'entitled'}, hosts: [{id:'b'.repeat(64),provider:'fixture',model:'host-model',effort:'high',status:'configured'}] }, preference: { envOverride: null }, canManage: true,
             connection: { connected: true, control: true, model: "new/build", models: inventory.map(m => m.id) },
             discovered: { omlx: inventory, ollama: [{ id: "next:tag", loaded: true }] }, discoveryErrors, availableMemoryBytes,
             managed: { supported: true, installed: true, models: [], freeDiskGB: 100, job: null, server: { connected: true } } }) } as Response;
     };
     dom.window.eval(localCodingScript());
     const field = (name: string) => dom.window.document.getElementById('local-coding-' + name) as HTMLSelectElement;
-    return { dom, posts, field, load: () => (dom.window as any).loadLocalCoding(false), save: () => (dom.window as any).saveLocalCoding({ preventDefault() {} }),
+    const edit = (name: string, value: string) => { field(name).value = value; field(name).dispatchEvent(new dom.window.Event('change', { bubbles: true })); };
+    return { dom, posts, field, edit, load: () => (dom.window as any).loadLocalCoding(), save: () => (dom.window as any).saveLocalCoding({ preventDefault() {} }),
         externalChange: () => { revision = 'c'.repeat(64); },
         changeBeforeImageSave: () => { changeBeforeImageSave = true; },
         loadImages: () => (dom.window as any).loadLocalImages(true),
@@ -92,31 +94,42 @@ describe("local model assignment controls", () => {
             }
         },
     );
-    it.each(['coding','roles'])('an image save advances only the same-tab revision for the next %s save', async kind => {
+    it.each(['coding','roles'])('an image save leaves the version of the next %s save alone', async kind => {
         const f = fixture(); await f.load(); await f.loadImages(); const w = f.dom.window as any;
-        f.field('omlx-coder').value = 'new/build';
+        f.edit('omlx-coder', 'new/build');
         const coder = f.dom.window.document.getElementById('execution-role-coder') as HTMLSelectElement;
-        coder.value = JSON.stringify({runtime:'synalux'});
+        coder.value = JSON.stringify({runtime:'synalux'}); coder.dispatchEvent(new w.Event('change', {bubbles:true}));
         await f.saveImage();
         expect(f.field('omlx-coder').value).toBe('new/build');
         expect(coder.value).toBe(JSON.stringify({runtime:'synalux'}));
         if (kind === 'coding') await f.save(); else await w.saveExecutionRoles({preventDefault(){}});
-        expect(f.posts[1].revision).toBe('b'.repeat(64));
-        expect(f.dom.window.document.getElementById(kind === 'coding' ? 'local-coding-error' : 'execution-role-status')!.textContent).not.toContain('Preferences changed');
+        expect(f.posts[1].revision).toBe('a'.repeat(64));
+        expect(f.dom.window.document.getElementById(kind === 'coding' ? 'local-coding-save-status' : 'execution-role-status')!.textContent).toContain('Saved');
     });
     it('an image save cannot lend a stale coding form another tab\'s revision', async () => {
         const f = fixture(); await f.load(); await f.loadImages(); f.changeBeforeImageSave();
         await f.saveImage(); await f.save();
         expect(f.posts[1].revision).toBe('a'.repeat(64));
-        expect(f.dom.window.document.getElementById('local-coding-error')!.textContent).toContain('Preferences changed');
+        expect(f.field('save-status').textContent).toContain('Preferences changed');
     });
+    it('an image inventory that never answers gives up, says so and leaves the image form usable', async () => {
+        const f = fixture(); await f.load(); await f.loadImages(); const w = f.dom.window as any, read = w.fetch;
+        w.localSettingsDeadlineMs = 20;
+        w.fetch = (url: string, init: any) => String(url).startsWith('/api/local-coding/image-models') ? new Promise(() => {}) : read(url, init);
+        await f.loadImages();
+        expect(f.dom.window.document.getElementById('local-image-error')!.textContent).toContain('did not answer in time');
+        expect(f.dom.window.document.getElementById('local-image-error')!.textContent).not.toContain('Reload saved choices');
+        const refresh = f.dom.window.document.getElementById('local-image-refresh')!.textContent!;
+        expect(f.dom.window.document.getElementById('local-image-error')!.textContent).toContain('Use ' + refresh);
+        expect((f.dom.window.document.getElementById('local-image-backend') as HTMLSelectElement).disabled).toBe(false);
+    }, 2000);
     it('reload saved choices provides an explicit recovery after a stale-save refusal', async () => {
         const f = fixture(); await f.load(); f.externalChange(); await f.save();
         const button = f.dom.window.document.getElementById('local-coding-reload'); expect(button).not.toBeNull();
         await (f.dom.window as any).eval(button!.getAttribute('onclick')!);
         await f.save();
         expect(f.posts[1].revision).toBe('c'.repeat(64));
-        expect(f.dom.window.document.getElementById('local-coding-error')!.textContent).not.toContain('Preferences changed');
+        expect(f.field('save-status').textContent).toContain('Saved');
     });
     it('discovers local/cloud/configured host role choices, saves and reloads without execution', async () => {
         const f = fixture(); await f.load(); const w = f.dom.window as any;
@@ -160,15 +173,15 @@ describe("local model assignment controls", () => {
 
         await (f.dom.window as any).saveExecutionRoles({ preventDefault() {} });
         f.removeModel();
-        await (f.dom.window as any).loadLocalCoding(true);
+        await f.load();
         expect(coder.value).toBe(local.value);
         expect(detail.textContent).toContain('Unavailable saved choice');
         expect(detail.hidden).toBe(false);
     });
     it('an inventory refresh cannot lend a stale edited form a newer revision', async () => {
-        const f = fixture(); await f.load(); f.externalChange(); await f.load(); await f.save();
+        const f = fixture(); await f.load(); f.edit('omlx-coder', 'new/build'); f.externalChange(); await f.load(); await f.save();
         expect(f.posts[0].revision).toBe('a'.repeat(64));
-        expect(f.dom.window.document.getElementById('local-coding-error')!.textContent).toContain('Preferences changed');
+        expect(f.field('save-status').textContent).toContain('Preferences changed');
     });
     const imageReply = { status: "passed", purpose: "image", message: "Execution complete.", output: "A blue circle <img src=x onerror=alert(1)>",
         reference: { source: "builtin-diagnostic", description: "Solid red square", width: 32, height: 32, format: "PNG", sha256: "a".repeat(64) } };
@@ -268,7 +281,7 @@ describe("local model assignment controls", () => {
         expect(f.field('ollama-reviewer-memory').textContent).toContain('Reported loaded memory: unknown');
     });
     it("preserves unsaved choices on refresh and shows a missing saved ID instead of replacing it", async () => {
-        const f = fixture(); await f.load(); f.field('omlx-reviewer').value = 'new/build'; await f.load();
+        const f = fixture(); await f.load(); f.edit('omlx-reviewer', 'new/build'); await f.load();
         expect(f.field('omlx-reviewer').value).toBe('new/build'); await f.save(); f.removeModel(); await f.load();
         expect(f.field('omlx-reviewer').value).toBe('new/build'); expect(f.field('omlx-reviewer').selectedOptions[0].textContent).toContain('Unavailable');
         expect(f.field('omlx-reviewer-memory').textContent).toContain('refused rather than replaced');
