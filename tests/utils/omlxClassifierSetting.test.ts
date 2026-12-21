@@ -81,30 +81,29 @@ describe("what counts as configured", () => {
 });
 
 describe("choosing the classifier from the registered models", () => {
-    // The fill expects the classifier absent and the coding records it discovered against unchanged (here both absent).
-    const keyed = () => ({ [m.keys.OMLX_CLASSIFIER_MODEL_KEY]: null, local_coding_config_v2: null, local_coding_config: null });
+    const keyed = () => ({ [m.keys.OMLX_CLASSIFIER_MODEL_KEY]: null });
     it("the dashboard writes the oMLX safety model only when its value changes", async () => {
         const inventory = [{ id: "synthetic-registered-large", loaded: false }, { id: "synthetic-registered-small", loaded: false }];
-        let revision = (await m.actions.localAiSnapshot()).revisions.classifier;
-        await m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, async () => inventory);
+        let revision = (await m.actions.localAiSnapshot()).revision;
+        await m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, inventory);
         const write = vi.spyOn(m.storage, "compareAndSetSetting");
-        revision = (await m.actions.localAiSnapshot()).revisions.classifier;
-        await m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, async () => inventory);
+        revision = (await m.actions.localAiSnapshot()).revision;
+        await m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, inventory);
         expect(write).not.toHaveBeenCalled();
-        await m.actions.saveLocalAiClassifier("synthetic-registered-small", revision, async () => inventory);
+        await m.actions.saveLocalAiClassifier("synthetic-registered-small", revision, inventory);
         expect(write).toHaveBeenCalledTimes(1);
     });
     it("the dashboard saves any model the server lists, and refuses one it does not", async () => {
         const inventory = [{ id: "synthetic-registered-large", loaded: false }, { id: "synthetic-registered-small", loaded: false }];
-        let revision = (await m.actions.localAiSnapshot()).revisions.classifier;
-        await m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, async () => inventory);
+        let revision = (await m.actions.localAiSnapshot()).revision;
+        await m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, inventory);
         expect(await saved()).toBe("synthetic-registered-large");
-        revision = (await m.actions.localAiSnapshot()).revisions.classifier;
+        revision = (await m.actions.localAiSnapshot()).revision;
         for (const bad of ["synthetic-never-registered", MALFORMED, "", 7, null]) {
-            await expect(m.actions.saveLocalAiClassifier(bad, revision, async () => inventory)).rejects.toBeInstanceOf(m.actions.LocalAiInputError);
+            await expect(m.actions.saveLocalAiClassifier(bad, revision, inventory)).rejects.toBeInstanceOf(m.actions.LocalAiInputError);
         }
         expect(await saved()).toBe("synthetic-registered-large");
-        await expect(m.actions.saveLocalAiClassifier("synthetic-registered-small", revision, async () => [])).rejects.toBeInstanceOf(m.actions.LocalAiInputError);
+        await expect(m.actions.saveLocalAiClassifier("synthetic-registered-small", revision, [])).rejects.toBeInstanceOf(m.actions.LocalAiInputError);
     });
     it("the automatic choice takes only a registered model that is qualified in data: size and name play no part", () => {
         const qualified = ["synthetic-qualified"];
@@ -150,10 +149,8 @@ describe("choosing the classifier from the registered models", () => {
         const qualified = m.setup.OMLX_CLASSIFIER_CATALOGUE()[0].id;
         expect(await m.setting.migrateOmlxClassifierSetting({ registered: async () => [{ id: "synthetic-from-caller", weightBytes: 2 * GIB }, { id: qualified }] })).toBe(qualified);
     });
-    it("a connection switch while the dashboard's choice is checked refuses it and stores nothing", async () => {
-        const revision = (await m.actions.localAiSnapshot()).revisions.classifier;
-        const during = async () => { await m.storage.setSetting("local_coding_config_v2", JSON.stringify({ backend: "omlx", source: "managed" })); return [{ id: "synthetic-registered-large", loaded: false }]; };
-        await expect(m.actions.saveLocalAiClassifier("synthetic-registered-large", revision, during)).rejects.toBeInstanceOf(m.actions.LocalAiConflict);
+    it("a read-only caller (the dashboard page) never writes", async () => {
+        await expect(m.setting.resolveOmlxClassifierModel({ migrate: false })).rejects.toThrow("omlx_classifier_not_configured");
         expect(await saved()).toBe("<absent>");
     });
     it("never overwrites a chosen value, even an empty or unusable one", async () => {
@@ -172,20 +169,6 @@ describe("choosing the classifier from the registered models", () => {
         expect(await m.setting.migrateOmlxClassifierSetting()).toBe("synthetic-concurrent-choice");
         expect(cas).toHaveBeenCalledWith(m.keys.OMLX_CLASSIFIER_MODEL_KEY, m.setup.OMLX_CLASSIFIER_CATALOGUE()[0].id, keyed());
         expect(await saved()).toBe("synthetic-concurrent-choice");
-    });
-    it("discovers against the saved connection source, and a source switch during discovery stores nothing", async () => {
-        const qualified = m.setup.OMLX_CLASSIFIER_CATALOGUE()[0].id, seen: unknown[] = [];
-        const switching = async (options: unknown) => {
-            seen.push(options);
-            await m.storage.setSetting("local_coding_config_v2", JSON.stringify({ backend: "omlx", source: "managed" }));
-            return [{ id: qualified }];
-        };
-        expect(await m.setting.migrateOmlxClassifierSetting({ registered: switching })).toBeNull();
-        expect(await saved()).toBe("<absent>");
-        expect(String((seen[0] as { basePath: string }).basePath)).toMatch(/[/\\]\.omlx$/);
-        // The next fill runs against the new source and may choose.
-        expect(await m.setting.migrateOmlxClassifierSetting({ registered: async options => { seen.push(options); return [{ id: qualified }]; } })).toBe(qualified);
-        expect(String((seen[1] as { basePath: string }).basePath)).toMatch(/omlx[/\\]server$/);
     });
     it("never runs inside an approved execution", async () => {
         server.models = [{ id: m.setup.OMLX_CLASSIFIER_CATALOGUE()[0].id }, ...REGISTERED];

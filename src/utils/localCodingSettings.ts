@@ -1,5 +1,3 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { getSetting, setSetting } from "../storage/configStorage.js";
 
 export const LOCAL_CODING_BACKENDS = ["auto", "omlx", "ollama"] as const;
@@ -52,21 +50,6 @@ export function parseLocalCodingSettings(value: unknown): LocalCodingSettings {
 export function resolveLocalCodingModel(settings: Pick<LocalCodingSettings, "model" | "models">,
     backend: "omlx" | "ollama", role: LocalCodingRole, explicitModel?: string): string | undefined {
     return explicitModel ?? settings.models?.[backend]?.[role] ?? (backend === "omlx" && role === "coder" ? settings.model : undefined);
-}
-/** The stored records a coding settings read depends on: the v2 record, plus the legacy record while the v2 record is
- *  absent or empty (the rule readLocalCodingSettings applies). `null` is an absent record. */
-export function localCodingModelsDependency(read: (key: string) => string | null): Record<string, string | null> {
-    const current = read(KEY);
-    return current ? { [KEY]: current } : { [KEY]: current, [LEGACY_KEY]: read(LEGACY_KEY) };
-}
-/** The settings a models dependency resolves to (an unreadable record throws, as a direct read does). */
-export function localCodingSettingsFromDependency(dependency: Record<string, string | null>): LocalCodingSettings {
-    const raw = dependency[KEY] || dependency[LEGACY_KEY] || "";
-    return raw ? parseLocalCodingSettings(JSON.parse(raw)) : { backend: "auto", source: "existing" };
-}
-/** The oMLX configuration directory for a saved connection source. */
-export function omlxSourceBasePath(source: OmlxSource, home = homedir()): string {
-    return source === "managed" ? join(home, ".prism-mcp", "omlx", "server") : join(home, ".omlx");
 }
 export async function readLocalCodingSettings(): Promise<LocalCodingSettings> {
     const raw = await getSetting(KEY, "", { fresh: true }) || await getSetting(LEGACY_KEY, "", { fresh: true });

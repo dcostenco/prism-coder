@@ -43,24 +43,6 @@ async function fixture(overrides = {}, handle = handleLocalCodingRoutes) {
 }
 
 describe("dashboard local coding actions", () => {
-    it("every oMLX lookup of the page, its preference and the safety model fill use the snapshot's connection and records", async () => {
-        const omlx = { basePath: "/synthetic/snapshot-source" }, seen: Record<string, unknown> = {};
-        const settings = { backend: "omlx" as const, source: "managed" as const }, assignments = { reviewer: { runtime: "auto" as const } };
-        const f = await fixture({
-            snapshot: async () => ({ settings, assignments, image: {}, fallbacks: {}, fallbacksInvalid: false, tuning: resolveLocalCodingTuning(), tuningInvalid: false, classifier: null, ollamaClassifier: null,
-                keepLoaded: {}, keepLoadedInvalid: false, thinking: {}, thinkingInvalid: false, expected: {}, revisions: {}, omlx, revision: "a".repeat(64) }),
-            omlxModels: async (options: unknown) => { seen.models = options; return []; },
-            inspect: async (options: unknown) => { seen.inspect = options; return { url: "http://127.0.0.1:8127/v1", advertised_models: [] }; },
-            connectionControl: async (options: unknown) => { seen.control = options; return true; },
-            configuredModel: async (_model: unknown, options: unknown) => { seen.configured = options; return undefined; },
-            preference: async (...args: unknown[]) => { seen.preference = args[5]; return { saved: "omlx", effective: "omlx", envOverride: null, configured: false }; },
-            migrateClassifier: async ({ registered }: { registered: (options: unknown) => Promise<unknown> }) => { await registered({ basePath: "/synthetic/fill-source" }); seen.fill = seen.models; return null; },
-        });
-        expect((await fetch(f.base + "/api/local-coding")).status).toBe(200);
-        expect(seen).toEqual({ models: omlx, inspect: omlx, control: omlx, configured: omlx, preference: { settings, assignments, omlx } });
-        expect((await f.post("/api/local-coding/model-preferences", { settings: { backend: "omlx", source: "existing" }, revision: "a".repeat(64) })).status).toBe(200);
-        expect(seen.fill).toEqual({ basePath: "/synthetic/fill-source" });
-    });
     it("reports required host review separately from model or memory failures", async () => {
         const f = await fixture({ imageSettings: async () => ({ models: { omlx: "future/vision" } }),
             infer: async () => ({ structuredContent: { status: "host_authorization_required", host_task: { private: "not for dashboard output" } } }) });

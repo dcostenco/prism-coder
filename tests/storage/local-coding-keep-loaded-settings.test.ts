@@ -32,7 +32,7 @@ const raw = (key: string) => storage.getSetting(key, "<absent>", { fresh: true }
 // The models the synthetic server lists.
 const listed = [ONE, TWO, THREE, ...Array.from({ length: 80 }, (_v, i) => "synthetic-model-" + i), ...Array.from({ length: 70 }, (_v, i) => "synthetic-other-" + i)]
     .map(id => ({ id, loaded: false }));
-const save = async (value: unknown, inventory = listed) => actions.saveLocalAiKeepLoaded(value, (await actions.localAiSnapshot()).revisions.keepLoaded, async () => inventory);
+const save = async (value: unknown, inventory = listed) => actions.saveLocalAiKeepLoaded(value, (await actions.localAiSnapshot()).revision, inventory);
 
 describe("the default", () => {
     it("is off: with nothing stored no model is kept, so every served model is unloaded", async () => {
@@ -124,7 +124,7 @@ describe("models are chosen from those the server lists", () => {
 
 describe("Ollama models, under their own namespace", () => {
     const installed = [{ id: "synthetic-ollama-a-7b" }, { id: "synthetic-ollama-b-7b" }];
-    const saveBoth = async (value: unknown, ollama = installed) => actions.saveLocalAiKeepLoaded(value, (await actions.localAiSnapshot()).revisions.keepLoaded, async () => listed, ollama);
+    const saveBoth = async (value: unknown, ollama = installed) => actions.saveLocalAiKeepLoaded(value, (await actions.localAiSnapshot()).revision, listed, ollama);
     it("keeps the two backends apart in one record, and a save of one never changes the other", async () => {
         await saveBoth({ omlx: { [ONE]: { keepLoaded: true } }, ollama: { "synthetic-ollama-a-7b": { keepLoaded: true } } });
         expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ omlx: { [ONE]: { keepLoaded: true } }, ollama: { "synthetic-ollama-a-7b": { keepLoaded: true } } });
@@ -166,7 +166,7 @@ describe("a stored value that cannot be read", () => {
         const stored = await records.readLocalCodingKeepLoaded();
         expect(stored.invalid).toBe(true);
         expect(records.keepsLoaded(stored, ONE)).toBe(false);
-        await actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, snapshot.revisions.keepLoaded, async () => listed);
+        await actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, snapshot.revision, listed);
         expect(await actions.localAiSnapshot()).toMatchObject({ keepLoadedInvalid: false, keepLoaded: { omlx: { [ONE]: { keepLoaded: true } } } });
     });
 });
@@ -175,43 +175,10 @@ describe("the revision covers the record", () => {
     it("a change of the record refuses a save made against the older revision", async () => {
         const stale = await actions.localAiSnapshot();
         await storage.setSetting(keys.LOCAL_CODING_KEEP_LOADED_KEY, '{"omlx":{"synthetic-other":{"keepLoaded":true}}}');
-        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, stale.revisions.keepLoaded, async () => listed)).rejects.toBeInstanceOf(actions.LocalAiConflict);
-        // Another section's record did not change, so its save made from the same page succeeds.
-        await expect(actions.saveLocalAiTuning({ maxFallbacks: 1 }, stale.revisions.tuning)).resolves.toBeUndefined();
+        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, stale.revision, listed)).rejects.toBeInstanceOf(actions.LocalAiConflict);
+        await expect(actions.saveLocalAiTuning({ maxFallbacks: 1 }, stale.revision)).rejects.toBeInstanceOf(actions.LocalAiConflict);
     });
     it("a save with no revision is refused", async () => {
-        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, undefined, async () => listed)).rejects.toBeInstanceOf(actions.LocalAiConflict);
-    });
-});
-
-describe("validation dependencies", () => {
-    it("ids that are also object property names are not treated as already kept", async () => {
-        for (const id of ["constructor", "toString", "hasOwnProperty"]) {
-            await expect(save({ omlx: { [id]: { keepLoaded: true } } })).rejects.toThrow("Choose models the oMLX server lists.");
-            await expect(save({ ollama: { [id]: { keepLoaded: true } } })).rejects.toThrow("Choose models Ollama lists as installed.");
-        }
-        expect(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).toBe("<absent>");
-    });
-    it("a connection switch while a newly kept oMLX model is checked refuses the save and stores nothing", async () => {
-        const start = await actions.localAiSnapshot();
-        const during = async () => { await storage.setSetting(LOCAL_CODING_SETTING_KEY, JSON.stringify({ backend: "omlx", source: "managed" })); return listed; };
-        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [TWO]: { keepLoaded: true } } }, start.revisions.keepLoaded, during as never))
-            .rejects.toBeInstanceOf(actions.LocalAiConflict);
-        expect(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY)).toBe("<absent>");
-    });
-    it("an Ollama-only or release-only save does not read the oMLX inventory, and a coding change before its write does not conflict", async () => {
-        await save({ omlx: { [ONE]: { keepLoaded: true } } });
-        const unread = async () => { throw new Error("the oMLX inventory was read"); }, write = storage.compareAndSetSetting;
-        let source = "existing";
-        const cas = vi.spyOn(storage, "compareAndSetSetting").mockImplementation(async (...args) => {
-            source = source === "existing" ? "managed" : "existing";
-            await storage.setSetting(LOCAL_CODING_SETTING_KEY, JSON.stringify({ backend: "omlx", source }));
-            return write(...args);
-        });
-        await actions.saveLocalAiKeepLoaded({ ollama: { "synthetic-ollama-a-7b": { keepLoaded: true } } }, (await actions.localAiSnapshot()).revisions.keepLoaded, unread, [{ id: "synthetic-ollama-a-7b" }]);
-        await actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: false } } }, (await actions.localAiSnapshot()).revisions.keepLoaded, unread);
-        expect(cas).toHaveBeenCalledTimes(2);
-        cas.mockRestore();
-        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ ollama: { "synthetic-ollama-a-7b": { keepLoaded: true } } });
+        await expect(actions.saveLocalAiKeepLoaded({ omlx: { [ONE]: { keepLoaded: true } } }, undefined, listed)).rejects.toBeInstanceOf(actions.LocalAiConflict);
     });
 });

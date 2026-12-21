@@ -868,8 +868,7 @@ prism_infer({
 | `code` | Code generation, debugging |
 
 Whether a model reasons before answering is decided per model by the policy
-Synalux serves. For local coding calls you can save a choice (Settings, Local AI,
-Coder thinking). Pass `think` explicitly to override either way; if you enable
+Synalux serves. Pass `think` explicitly to override either way; if you enable
 it, size `max_tokens` so reasoning cannot crowd out the answer.
 
 Full TypeScript signatures live in [`src/tools/`](src/tools/); architecture in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).

@@ -2,25 +2,6 @@
 
 All notable changes to this project will be documented in this file.
 
-## 20.24.0 — 2026-12-21
-
-- Settings, Local AI: a **Coder thinking** choice (Auto, On or Off) for local coding calls on Ollama and oMLX that do not
-  pass `think` themselves. Auto, the default, changes nothing. The reviewer, images and other modes are not affected, and a
-  host-reviewed task keeps the choice saved when it was prepared.
-- Settings, Local AI: every settings section except Image model now saves the same way. An unsaved edit or a refused
-  save stays while the page refreshes and other sections save, two sections can be saved one right after the other,
-  "Saved" is shown only for the value that is stored, and no section stays locked when a reply is lost. Reload saved
-  choices discards edits made before the click.
-- Fallback models: a list that names the role's primary model is refused with a message naming it, instead of being saved
-  without it.
-- Keep loaded: unticking a model the server no longer lists is now stored after other changes on the page too.
-- Safety model: an invalid `PRISM_OMLX_CLASSIFIER_MODEL` no longer shows the saved model as if it were in use, and the
-  automatic first choice is not stored when the connection is switched while Prism is choosing.
-- Security: parse5 moves to 8.1.1 (GHSA-wp8c-jm64-5g84), which also covers the copy jsdom uses. Web search results from
-  well-formed pages are unchanged.
-- The `prism-coder` wrapper package now needs Node 22.13 or later in the 22 line, or Node 24 and later, as its dependencies do.
-- After updating, refresh a dashboard page that was already open: a page from an earlier version cannot save these settings.
-
 ## 20.23.2 — 2026-12-20
 
 - Security: the free web search no longer uses cheerio, so css-what (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942,

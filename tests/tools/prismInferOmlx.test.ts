@@ -1377,20 +1377,6 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
             }
         }
     });
-    it("the saved coder thinking choice reaches an oMLX coder request; Auto leaves the oMLX server's settings", async () => {
-        for (const [choice, expected] of [["off", false], ["on", true], ["auto", undefined]] as const) {
-            const f = fixture();
-            (f.deps as { coderThinking?: () => Promise<string> }).coderThinking = async () => choice;
-            await runInfer(ask(), f.deps);
-            expect(vi.mocked(f.omlx.generate).mock.calls[0][1].think, choice).toBe(expected);
-        }
-        for (const extra of [{ think: true }, { local_role: "reviewer" as const }]) {
-            const f = fixture();
-            (f.deps as { coderThinking?: () => Promise<string> }).coderThinking = async () => "off";
-            await runInfer(ask(extra), f.deps);
-            expect(vi.mocked(f.omlx.generate).mock.calls[0][1].think, JSON.stringify(extra)).toBe("think" in extra ? true : undefined);
-        }
-    });
     it("never substitutes another backend after generation failure, regardless of cloud option", async () => {
         for (const cloud_fallback of [undefined, true, false]) {
             const f = fixture(); f.omlx.generate = vi.fn(async () => ({ ok: false, reason: "omlx_http_507" }));

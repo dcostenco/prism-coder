@@ -118,20 +118,6 @@ describe("Free Local Search & Scraping (Zero-Config Fallback)", () => {
       expect(Object.keys(lock.packages).filter(path => /node_modules\/(cheerio|cheerio-select|css-what|css-select)$/.test(path))).toEqual([]);
     });
 
-    it("installs one parse5, with the fix for GHSA-wp8c-jm64-5g84, and survives the input that crashed it", async () => {
-      const root = new URL("../../", import.meta.url);
-      const manifest = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
-      const lock = JSON.parse(readFileSync(new URL("package-lock.json", root), "utf8"));
-      expect(manifest.dependencies.parse5).toBe("^8.1.1");
-      const copies = Object.entries<{ version: string }>(lock.packages).filter(([path]) => /node_modules\/parse5$/.test(path));
-      expect(copies.map(([path]) => path)).toEqual(["node_modules/parse5"]);
-      const [major, minor, patch] = copies[0][1].version.split(".").map(Number);
-      expect(major * 1e6 + minor * 1e3 + patch).toBeGreaterThanOrEqual(8_001_001);
-      const html = "\uDC00\uDC00" + '<div class="algo"><h3><a href="https://example.com/1">Result</a></h3><div class="compText">Text</div></div>';
-      global.fetch = vi.fn().mockResolvedValue({ ok: true, text: async () => html });
-      expect(await searchYahooFree("q")).toEqual([{ title: "Result", url: "https://example.com/1", snippet: "Text" }]);
-    });
-
     it("should handle Yahoo redirect URLs and extract the clean destination URL", async () => {
       // Yahoo often wraps URLs in redirects like:
       // https://r.search.yahoo.com/_ylt=.../RU=https://real-site.com/article/RK=...

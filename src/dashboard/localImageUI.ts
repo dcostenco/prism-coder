@@ -96,7 +96,7 @@ function loadLocalImages(reset) {
     document.getElementById('local-image-error').textContent = '';
     var id = localImageLoaded ? document.getElementById('local-image-ollama-model').value : '';
     var omlxId = localImageLoaded ? document.getElementById('local-image-omlx-model').value : '';
-    return localCodingRequest('/image-models' + (localImageLoaded && !reset ? '?ollamaModel=' + encodeURIComponent(id) + '&omlxModel=' + encodeURIComponent(omlxId) : ''), undefined, localSettingsDeadlineMs, localSectionCopy.imageNoAnswer).then(function(data) {
+    return localCodingRequest('/image-models' + (localImageLoaded && !reset ? '?ollamaModel=' + encodeURIComponent(id) + '&omlxModel=' + encodeURIComponent(omlxId) : '')).then(function(data) {
         if (sequence !== localImageSequence) return;
         var settings = data.settings;
         if (reset || !localImageLoaded) document.getElementById('local-image-backend').value = settings.backend || '';
@@ -138,7 +138,10 @@ function saveLocalImages(event) {
     localImageBusy = true;
     localImageSequence++;
     imageFieldsDisabled();
-    return localCodingRequest('/image-preferences', settings, localSettingsDeadlineMs, localSectionCopy.imageNoAnswer).then(function() {
+    return localCodingRequest('/image-preferences', settings).then(function(data) {
+        // Only our own image change can advance the existing coding/role form.
+        // A newer snapshot from another tab must still require explicit reload.
+        if (data && typeof localCodingRevision === 'string' && data.previousRevision === localCodingRevision && typeof data.revision === 'string') localCodingRevision = data.revision;
         localImageBusy = false;
         return loadLocalImages(true);
     }).catch(function(error) {

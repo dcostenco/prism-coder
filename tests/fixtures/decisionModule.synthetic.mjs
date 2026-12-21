@@ -86,7 +86,7 @@ export const secondReadFinal = (stops, late) => stops[0] ?? (late ? "deadline" :
 // ── prism_infer's routing: made-up defaults; the caller's explicit choices are honoured; every mode but routing thinks ──
 export const inferRoleDefaults = (v, backend) => ({ maxTokens: v(`inference.budgets.role_max_tokens.${backend}`), timeoutMs: backend === "omlx" ? 700_000 : 400_000 });
 export const inferModelCeiling = (_v, args) => args.model_ceiling;
-export const inferThinking = (_v, args, mode, tier) => args.think ?? !(mode === "route" || tier?.prefersThinking === false);
+export const inferThinking = (_v, args, mode) => args.think ?? mode !== "route";
 export const inferThinkTokens = (_v, _think, _tier, localMaxTokens) => localMaxTokens;
 export const inferOmlxCeilingOk = () => true;
 
