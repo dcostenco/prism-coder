@@ -179,3 +179,13 @@ describe("Prism startup tool contract", () => {
     }
   });
 });
+
+it('server guidance advertises prism_app_check for trusted local HTTP mobile/desktop checks and compare_to for retests with normal approvals', () => {
+  expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/prism_app_check/);
+  expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/trusted/i);
+  expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/local\s+HTTP/i);
+  expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/mobile|desktop/i);
+  expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/compare_to/);
+  expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/retest/i);
+  expect(PRISM_SERVER_INSTRUCTIONS).toMatch(/normal\s+approval/i);
+});

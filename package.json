@@ -107,6 +107,7 @@
     "openai": "^6.32.0",
     "p-limit": "^7.3.0",
     "parse5": "^7.3.0",
+    "playwright-core": "1.66.0",
     "postcss": "8.5.23",
     "quickjs-emscripten": "^0.32.0",
     "smol-toml": "^1.7.1",

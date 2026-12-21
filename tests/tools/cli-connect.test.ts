@@ -2568,3 +2568,52 @@ describe("prism connect — economy subagent policy", () => {
     expect(src).toMatch(/Object\.entries\(CODEX_LOCAL_FIRST_POLICY\.features\)/);
   });
 });
+
+it.each([
+  ['codex'],
+  ['claude-code'],
+])('offline default local registration with %s', (host) => {
+  const home = makeHome();
+
+  // Create CODEX_HOME directory for codex host
+  if (host === 'codex') {
+    mkdirSync(join(home, '.codex'), { recursive: true });
+  }
+
+  const fetchBlocker = `data:text/javascript,${encodeURIComponent(
+    'globalThis.fetch=async()=>{throw new TypeError("fetch failed")}',
+  )}`;
+
+  const result = spawnSync(process.execPath, [
+    '--import', fetchBlocker,
+    resolve('dist/cli.js'),
+    'connect',
+    '--host', host,
+    '--no-self-update',
+    '--no-models',
+  ], {
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: home,
+      USERPROFILE: home,
+      CODEX_HOME: join(home, '.codex'),
+      PRISM_CONFIG_PATH: join(home, 'prism-config.json'),
+      PRISM_SKILL_SYNC_DISABLED: 'false',
+    },
+  });
+
+  expect(result.status).toBe(0);
+
+  const stderr = result.stderr.toString();
+  expect(stderr).toMatch(/local MCP registration/i);
+  expect(stderr).toMatch(/not updated/i);
+  const agentPath = host === 'codex' ? join(home, '.codex', 'AGENTS.md') : join(home, '.claude', 'CLAUDE.md');
+  expect(readFileSync(agentPath, 'utf-8')).toContain('prism_app_check');
+
+  // Verify the registration file was created
+  if (host === 'claude-code') {
+    expect(existsSync(join(home, '.claude.json'))).toBe(true);
+  } else {
+    expect(existsSync(join(home, '.codex', 'config.toml'))).toBe(true);
+  }
+});

@@ -462,6 +462,37 @@ program
         const { triggerSkillManifestSync } = await import('./skillManifestSync.js');
         const skillSync = await triggerSkillManifestSync();
         if (skillSync.status === 'failed' || skillSync.status === 'partial') {
+          const isDefaultTransport = process.env.PRISM_SYNALUX_BASE_URL === 'https://synalux.ai';
+          const allCompatible = summary.results.length > 0 && summary.results.every(r =>
+            (r.host === 'codex' || r.host === 'claude-code') && r.status !== 'error' && r.startupCompatible);
+          if (skillSync.status === 'failed' && skillSync.error === 'fetch failed' && isDefaultTransport && allCompatible && summary.usedApiKey === false) {
+            if (connectedCodex && !options.refresh) {
+              const result = configureCodexNativeStartup(undefined, false, undefined, process.env, false, true);
+              if (result.status === 'installed') {
+                console.log('Codex offline guidance was installed.');
+              }
+            }
+            if (connectedClaude && !options.refresh) {
+              const preview1 = migrateLegacyClaudeHooks(undefined, true);
+              const preview2 = migrateLegacyClaudeInstructions(undefined, true);
+              const preview3 = migrateLegacyClaudeManagedStartup(undefined, true);
+
+              if (
+                preview1.status !== 'would-remove' &&
+                preview2.status !== 'would-remove' &&
+                preview3.status !== 'would-remove'
+              ) {
+                const result = configureClaudeNativeStartup(undefined, false, undefined, false, true);
+                if (result.status === 'installed') {
+                  console.log('Claude Code offline guidance was installed.');
+                }
+              }
+            }
+            console.warn(
+              `Warning: Synalux service offline — local MCP registration succeeded but skills were not updated.`
+            );
+            return;
+          }
           throw new Error(`Synalux skill synchronization failed: ${skillSync.error || skillSync.status}`);
         }
         if (skillSync.status !== 'disabled') {

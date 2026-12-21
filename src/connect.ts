@@ -171,6 +171,7 @@ const CODEX_STARTUP_BODY = [
   ...FACTORY_HOST_POLICY_LINES,
   "",
   ...LOCAL_FIRST_POLICY_LINES,
+  "For mobile or desktop tests on a trusted local HTTP app, after startup prefer prism_app_check: when its schema has check_id send only origin (no path) and config, otherwise send origin, config and spec.steps starting with goto, then replay with compare_to for a retest under normal approvals.",
   "",
   ...EVIDENCE_WORKFLOW_POLICY_LINES,
   "",
@@ -766,6 +767,7 @@ function serializeClaudeStartupBlock(newline: string): string {
     ...FACTORY_HOST_POLICY_LINES,
     "",
     ...LOCAL_FIRST_POLICY_LINES,
+    "For mobile or desktop tests on a trusted local HTTP app, after startup prefer prism_app_check: when its schema has check_id send only origin (no path) and config, otherwise send origin, config and spec.steps starting with goto, then replay with compare_to for a retest under normal approvals.",
     "",
     ...EVIDENCE_WORKFLOW_POLICY_LINES,
     "",
@@ -786,6 +788,7 @@ export function configureClaudeNativeStartup(
    *  block — not through a marker that only appears in prose, and not through
    *  a marker removed between a caller's check and this read. */
   refreshOnly = false,
+  createOnly = false,
 ): NativeStartupConfiguration {
   const instructionPath = join(homeDir, ".claude", "CLAUDE.md");
   let writePath = instructionPath;
@@ -805,6 +808,7 @@ export function configureClaudeNativeStartup(
     }
   }
 
+  if (createOnly && originalText !== undefined) return { path: instructionPath, status: "unchanged" };
   const currentText = originalText ?? "";
   const newline = currentText.includes("\r\n") ? "\r\n" : "\n";
   const startRanges = findExactLineRanges(currentText, CLAUDE_STARTUP_MANAGED_START);
@@ -991,6 +995,7 @@ export function configureCodexNativeStartup(
   env: NodeJS.ProcessEnv = homeDir === undefined ? process.env : {},
   /** See configureClaudeNativeStartup. */
   refreshOnly = false,
+  createOnly = false,
 ): NativeStartupConfiguration {
   const userHome = homeDir ?? homedir();
   const configuredCodexHome = env.CODEX_HOME?.trim();
@@ -1013,6 +1018,7 @@ export function configureCodexNativeStartup(
     }
   }
 
+  if (createOnly && originalText !== undefined) return { path: instructionPath, status: "unchanged" };
   const currentText = originalText ?? "";
   const newline = currentText.includes("\r\n") ? "\r\n" : "\n";
   const startRanges = findExactLineRanges(currentText, CODEX_STARTUP_MANAGED_START);

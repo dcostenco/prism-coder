@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { projectCheck, projectTool } from "./tools/appCheckHandler.js";
 /**
  * MCP Server — Core Entry Point (v1.5.0)
  *
@@ -277,6 +278,8 @@ import {
   prismInferHandler,
   FILE_METADATA_TOOL,
   fileMetadataHandler,
+  APP_CHECK_TOOL,
+  appCheckHandler,
 } from "./tools/index.js";
 
 // ─── Security: Boundary Tags for Context Output ──────────────
@@ -302,6 +305,7 @@ const BASE_TOOLS: Tool[] = [
   RESEARCH_PAPER_ANALYSIS_TOOL,       // gemini_research_paper_analysis — paper analysis
   PRISM_INFER_TOOL,                   // prism_infer — local-first inference (token-saving cascade)
   FILE_METADATA_TOOL,
+  APP_CHECK_TOOL,                     // prism_app_check — local browser check of a loopback web app (pilot)
   // youcom_web_search — optional You.com web search, gated on YDC_API_KEY
   ...(YDC_API_KEY ? [YOUCOM_WEB_SEARCH_TOOL] : []),
 ];
@@ -501,6 +505,7 @@ export const PRISM_SERVER_INSTRUCTIONS =
   `reload, or as an older-server fallback. ` +
   `AFTER turn one, start new tasks, changed work, or reported defects with session_route_prompt. ` +
   `${HOST_IMAGE_ROUTING_GUIDANCE} ` +
+  "For mobile or desktop tests on a trusted local HTTP app, after startup prefer prism_app_check: when its schema has check_id send only origin (no path) and config, otherwise send origin, config and spec.steps starting with goto, then replay with compare_to for a retest under normal approvals. " +
   `When the startup display lists "Symptom-triggered skills", those skills matched the first message's ` +
   `trigger rules — read each before proposing any change. Surfacing a name is not loading it: hosts that ` +
   `do not auto-load skill files must fetch each body with knowledge_search, passing the skill name ` +
@@ -516,7 +521,9 @@ export const PRISM_SERVER_INSTRUCTIONS =
   `All cloud inference routes through the Synalux portal for billing, tier-gating, and audit.`;
 
 export function createServer() {
-  const ALL_TOOLS = getAvailableTools();
+  const ALL_TOOLS = getAvailableTools().map(tool => tool.name === APP_CHECK_TOOL.name ? projectTool(tool, projectCheck) : tool);
+  // One prism_app_check session per process; its acceptance criteria are read here, at startup, and frozen.
+  const appCheck = appCheckHandler();
 
   const server = new Server(
     {
@@ -894,6 +901,8 @@ export function createServer() {
         return (await server.listRoots({}, { timeout: 3000, maxTotalTimeout: 3000 })).roots;
       });
     }
+    // prism_app_check is local and deterministic: no inference, provider routing, invocation analytics or spans.
+    if (name === APP_CHECK_TOOL.name) return appCheck(args, extra.signal);
 
     // Start the root span for this MCP tool invocation.
     // All child spans (llm.generate_text, worker.vlm_caption, etc.) are
