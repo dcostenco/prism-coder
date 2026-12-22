@@ -1813,12 +1813,12 @@ function loadPipelines() {
             html += '<div style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:0.35rem">' + escapeHtml(objective) + '</div>';
             html += '<div style="display:flex;gap:1rem;font-size:0.72rem;color:var(--text-muted);flex-wrap:wrap">';
             html += '<span>📁 ' + escapeHtml(p.project || '?') + '</span>';
-            html += '<span>🔄 ' + p.iteration + ' / ' + maxIter + '</span>';
+            html += '<span>🔄 ' + escapeHtml(String(p.iteration)) + ' / ' + escapeHtml(String(maxIter)) + '</span>';
             html += '<span>📍 ' + escapeHtml(p.current_step || '?') + '</span>';
             html += '<span>🕐 ' + new Date(p.updated_at).toLocaleString() + '</span>';
             html += '</div>';
             if (p.error) {
-                html += '<div style="font-size:0.72rem;color:var(--accent-rose);margin-top:0.35rem;padding:0.3rem 0.5rem;background:rgba(244,63,94,0.08);border-radius:4px">⚠ ' + escapeHtml(p.error.slice(0, 200)) + '</div>';
+                html += '<div style="font-size:0.72rem;color:var(--accent-rose);margin-top:0.35rem;padding:0.3rem 0.5rem;background:rgba(244,63,94,0.08);border-radius:4px">⚠ ' + (isActive ? 'Last failure: ' : '') + escapeHtml(p.error.slice(0, 200)) + '</div>';
             }
             if (isActive) {
                 html += '<div style="margin-top:0.5rem"><button onclick="abortPipeline(this.dataset.id)" data-id="' + escapeHtml(p.id) + '" class="cleanup-btn" style="font-size:0.72rem">🛑 Abort Pipeline</button></div>';
@@ -2448,7 +2448,7 @@ function loadProject() {
                             var dateStr = v.timestamp ? v.timestamp.split('T')[0] : '';
                             return '<li><span class="visual-id">[' + escapeHtml(v.id) + ']</span> ' +
                                 escapeHtml(v.description) +
-                                '<span class="visual-date">' + dateStr + '</span></li>';
+                                '<span class="visual-date">' + escapeHtml(dateStr) + '</span></li>';
                         }).join('');
                         visualCard.style.display = 'block';
                     }
@@ -4321,7 +4321,7 @@ function loadTeam() {
                             return '<li class="team-item">' +
                                 '<span class="' + dotClass + '" style="background:' + dotColor + '"></span>' +
                                 '<span class="team-role">' + icon + ' ' + escapeHtml(a.role) + '</span>' +
-                                '<span class="team-status" title="' + (a.status || 'active') + '">' + statusIcon + '</span>' +
+                                '<span class="team-status" title="' + escapeHtml(a.status || 'active') + '">' + statusIcon + '</span>' +
                                 '<span class="team-task">' + escapeHtml(a.current_task || 'idle') + loopBadge + '</span>' +
                                 '<span class="team-heartbeat">' + ago + '</span></li>';
                         }).join('');

@@ -32,7 +32,7 @@ the agent resumes blind.
 ### How Prism solves it — the boot protocol
 
 Prism externalises all durable state into two persistent stores before context fills. On every
-new conversation (including after compaction), the agent's mandatory first action is:
+new conversation, the agent's mandatory first action is:
 
 ```
 session_bootstrap({})
@@ -56,16 +56,43 @@ never in the window — it is reconstructed from the store on the next
 `session_bootstrap`, and any host without hooks (Gemini, Cursor) still gets the
 digest on every startup.
 
-Verification status: the Claude Code payload shape (`hook_event_name:
-"SessionStart"`, `source: "compact"`) is pinned by test and the live check is
-part of the release procedure. **The Codex half is UNVERIFIED against a live
-compaction** — the entry is registered in `~/.codex/hooks.json` and its trust
-state is reported by connect, and the script accepts the event under
-`hook_event_name`/`hookEventName`/`event_name`/`eventName`/`event` and the trigger under
-`source`/`trigger`/`reason` (any value starting `compact`), but no Codex
-compaction has been observed end-to-end. On any SessionStart it does not
-recognise as a compaction the hook emits nothing, so the failure mode is a
-missing re-injection, never a wrong one. When the digest was rendered from a
+### The session keeps its project and conversation_id
+
+A compaction summary often leaves out the `conversation_id` that every later
+save needs. On Claude Code and Codex the same hook gives it back, on every plan.
+`prism connect` installs the hook; the plugin alone does not have it.
+
+1. After each accepted `session_bootstrap`, `session_load_context`,
+   `session_save_ledger` or `session_save_handoff` of the main session, a
+   `PostToolUse` entry stores the project and `conversation_id` in one small
+   file per host session, next to the hook script. The file stays on this
+   machine.
+2. After a compaction the hook names both values above the rules and asks the
+   model to go on with them, without a second `session_bootstrap`.
+
+An accepted save sets both values. `session_bootstrap` sets the id; when it
+could not load every project it reports an error, and on Claude Code, which runs
+no `PostToolUse` then, the id is set by the next accepted save. An accepted
+`session_load_context` fills in a missing id and leaves a known one as it is,
+because the call may be reading another project. A call or a compaction that
+the host marks with an `agent_id` belongs to a helper agent, which has a
+conversation of its own: it is neither stored nor given the main session's id.
+A session that has made no such call since the hook was installed, or since it
+was forked under a new session id, has no record, and then the hook adds
+nothing about it.
+
+Verification status: both payload shapes are pinned by tests. Checked live on
+2026-12-22 with Claude Code 2.1.354 and Codex 0.175.0: after a real compaction
+the next save used the id the hook had given back. Older Claude Code versions
+may not mark a compacted helper agent, so the text also says that it is meant
+for the main conversation. Where a host does not mark a helper agent's calls
+either, the helper's `session_bootstrap` replaces the stored id until the next
+accepted save of the main session sets it again. The script also accepts other spellings of the
+event (`hook_event_name`, `hookEventName`, `event_name`, `eventName`, `event`)
+and of the trigger (`source`, `trigger`, `reason`, any value starting
+`compact`). On any SessionStart it does not recognise as a compaction the hook
+emits nothing, so the failure mode is a missing re-injection, never a wrong
+one. When the digest was rendered from a
 generation whose files never finished reaching the skill roots, the hook
 payload carries the same `Skill files are STALE` warning the bootstrap shows.
 

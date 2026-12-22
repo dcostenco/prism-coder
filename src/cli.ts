@@ -476,7 +476,7 @@ program
             if (summary.results.some((r) => r.host === 'codex' && r.status !== 'error')) hookHosts.push('codex');
             if (hookHosts.length > 0) {
               try {
-                const { ensurePromptRouteHook } = await import('./promptRouteHostHook.js');
+                const { ensurePromptRouteHook, HOOK_TRUST_ENTRIES } = await import('./promptRouteHostHook.js');
                 for (const r of ensurePromptRouteHook({ hosts: hookHosts, mode: 'explicit' })) {
                   const state = r.script === 'unchanged' && r.config === 'unchanged' ? 'up to date' : 'installed';
                   if (r.config === 'skipped-unparseable') {
@@ -487,7 +487,7 @@ program
                   } else if (r.host === 'codex' && r.codexApproval === 'pending-or-unknown') {
                     // Codex silently skips untrusted hooks — a green "installed"
                     // here would be the "configured and inert" lie.
-                    console.log(`⚠ codex: prism-route hook ${state}, AWAITING TRUST — run codex, then /hooks, and trust BOTH entries ending prism-route/on_prompt.py (UserPromptSubmit and SessionStart)`);
+                    console.log(`⚠ codex: prism-route hook ${state}, AWAITING TRUST — run codex, then /hooks, and trust ${HOOK_TRUST_ENTRIES}`);
                   } else if (r.host === 'codex' && r.codexApproval === 'state-present-unverifiable') {
                     // Approvals are keyed by definition hash, whose algorithm is
                     // not public — once ANY trust state exists we cannot tell
@@ -496,7 +496,7 @@ program
                     // take", which is a false alarm against their own action.
                     console.log(`− codex: prism-route hook ${state}; trust state exists but is not verifiable from here — confirm once in /hooks`);
                   } else {
-                    console.log(`✓ ${r.host}: prism-route hooks ${state} — prompt routing + post-compaction floor (${r.scriptPath})`);
+                    console.log(`✓ ${r.host}: prism-route hooks ${state} — prompt routing + post-compaction floor and session id (${r.scriptPath})`);
                   }
                 }
               } catch {

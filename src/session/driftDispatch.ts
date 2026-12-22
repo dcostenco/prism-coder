@@ -1,6 +1,6 @@
 /**
- * The session_detect_drift dispatch step: runs the drift handler and records its effect on the hourly reminder for
- * the session that was live when the call started.
+ * The dispatcher's steps for the hourly drift reminder: it runs session_detect_drift and records its effect for the
+ * session that was live when the call started, and it places the one-line form of the reminder in an answer.
  */
 
 import {
@@ -14,6 +14,7 @@ export interface DriftHandlerResult {
   isError?: boolean;
   driftCredit?: boolean;
   driftPortalManaged?: boolean;
+  driftNoVerdict?: boolean;
   driftUnavailable?: boolean;
   driftProject?: string;
   [key: string]: unknown;
@@ -36,7 +37,7 @@ export async function dispatchDriftCheck(
     notePortalManagedDrift(cid, drift.driftProject, generation);
   }
   if (drift.driftCredit === true && !drift.isError && typeof cid === "string" && typeof drift.driftProject === "string") {
-    noteCompletedDriftCheck(cid, drift.driftProject, generation);
+    noteCompletedDriftCheck(cid, drift.driftProject, generation, drift.driftNoVerdict === true);
   }
   if (drift.driftUnavailable === true && typeof cid === "string" && typeof drift.driftProject === "string") {
     noteDriftRefusedByPlan(cid, drift.driftProject, generation);
@@ -44,8 +45,39 @@ export async function dispatchDriftCheck(
   delete drift.driftUnavailable;
   delete drift.driftCredit;
   delete drift.driftPortalManaged;
+  delete drift.driftNoVerdict;
   delete drift.driftProject;
   return drift;
+}
+
+/** The only tools whose answers carry the one-line reminder. Every other answer, the JSON ones among them, is left as it is. */
+export const DRIFT_LINE_TOOLS = new Set([
+  "session_save_ledger", "session_save_handoff", "session_load_context", "prism_infer", "session_route_prompt",
+]);
+
+/**
+ * Puts the line first in the answer's first text, and for a prism_infer inference result also as the first structured
+ * key, for a host that shows only that half. Returns whether it was added; every failure leaves the answer as it was.
+ * Call it after the output filter: joined before it, a tag-like name in the line could get text of the answer removed.
+ */
+export function addDriftLine(
+  tool: string,
+  result: { content?: Array<{ type: string; text?: string }>; structuredContent?: Record<string, unknown>; isError?: boolean } | undefined,
+  line: string,
+): boolean {
+  try {
+    if (!line || !result || result.isError || !DRIFT_LINE_TOOLS.has(tool)) return false;
+    const structured = result.structuredContent;
+    // Only a host-task packet has a `status`: the host approves it as it is, under a closed schema.
+    if (structured && "status" in structured) return false;
+    const first = result.content?.[0];
+    if (first?.type !== "text" || typeof first.text !== "string") return false;
+    first.text = `${line}\n${first.text}`;
+    if (structured) result.structuredContent = { drift_reminder: line, ...structured };
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Portal-managed credit is consulted on memory calls only and is never cached. */

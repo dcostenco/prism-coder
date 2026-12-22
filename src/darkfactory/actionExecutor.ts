@@ -1,9 +1,17 @@
 import { promises as fs, constants as fsConstants } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import type { ActionPayload, PipelineSpec } from "./schema.js";
+import { keepTail } from "./outputTail.js";
 
 const MAX_OUTPUT = 16_000;
+// What a RUN_TEST result carries. A failure has to fit whole into the pipeline's
+// `error` field with the harness checks after it (CHECKS_LIMIT in runner.ts), so
+// that neither stream's end is cut again later.
+const PASSED_OUTPUT = 12_000;
+const FAILED_OUTPUT = 3_200;
+const PIPE_CLOSE_GRACE_MS = 1_000;
 const MAX_FILE = 512_000;
 const COMMAND_LIVENESS_POLL_MS = 100;
 const COMMAND_STATUS_POLL_MS = 1_000;
@@ -11,7 +19,6 @@ const COMMAND_LIVENESS_TIMEOUT_MS = 5_000;
 const COMMAND_STOPPED = "Pipeline stopped during command execution";
 const COMMAND_LIVENESS_UNAVAILABLE = "Pipeline command liveness check timed out";
 const COMMAND_TIMED_OUT = "Pipeline command timed out";
-const COMMAND_OUTPUT_EXCEEDED = "Pipeline command output exceeded its limit";
 const WRITE_STAGE_PREFIX = '.prism-write-';
 const WRITE_STAGE_FILE = 'content';
 
@@ -39,7 +46,6 @@ async function runGuardedCommand(file: string, args: string[], cwd: string | und
     let cleanup: Promise<void> | undefined;
     let stdout = '';
     let stderr = '';
-    let outputBytes = 0;
     const child = spawn(file, args, {
       cwd, shell: false, detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH },
@@ -52,7 +58,7 @@ async function runGuardedCommand(file: string, args: string[], cwd: string | und
       clearTimeout(deadline);
       void (async () => {
         await terminateTree();
-        if (stopReason) throw stopReason;
+        if (stopReason) throw Object.assign(stopReason, { stdout, stderr });
         if (code !== 0) throw Object.assign(new Error(`Command exited with ${signal || code}`), { stdout, stderr });
         await assertCommandLive(stillRunning);
         resolveCommand({ stdout, stderr });
@@ -77,17 +83,25 @@ async function runGuardedCommand(file: string, args: string[], cwd: string | und
     function stop(error: Error) {
       stopReason ??= error;
       void terminateTree().catch(cleanupError => { stopReason = new Error(`${error.message}; process cleanup failed: ${String(cleanupError)}`); });
+      closePipesSoon();
     }
+    // A process that left the group can hold the pipes open. Once the command
+    // has failed, stop reading instead of waiting for that process.
+    function closePipesSoon() {
+      setTimeout(() => { child.stdout!.destroy(); child.stderr!.destroy(); }, PIPE_CLOSE_GRACE_MS).unref();
+    }
+    // Only the end of each stream is held, however much the command prints.
     const collect = (chunk: string, stream: 'stdout' | 'stderr') => {
-      outputBytes += Buffer.byteLength(chunk);
-      if (outputBytes > MAX_OUTPUT * 2) { stop(new Error(COMMAND_OUTPUT_EXCEEDED)); return; }
-      if (stream === 'stdout') stdout += chunk; else stderr += chunk;
+      if (stream === 'stdout') stdout = keepTail(stdout + chunk, MAX_OUTPUT); else stderr = keepTail(stderr + chunk, MAX_OUTPUT);
     };
     child.stdout!.setEncoding('utf8').on('data', chunk => collect(chunk, 'stdout'));
     child.stderr!.setEncoding('utf8').on('data', chunk => collect(chunk, 'stderr'));
     // Reap inherited descendants on parent exit as well as on cancellation.
     // Their output pipes must close before this command can settle.
-    child.once('exit', () => { void terminateTree().catch(error => { stopReason ??= error; }); });
+    child.once('exit', code => {
+      void terminateTree().catch(error => { stopReason ??= error; });
+      if (code !== 0) closePipesSoon();
+    });
     const deadline = setTimeout(() => stop(new Error(COMMAND_TIMED_OUT)), timeout);
     const monitor = setInterval(() => {
       if (finished || checking) return;
@@ -109,6 +123,13 @@ async function runGuardedCommand(file: string, args: string[], cwd: string | und
     monitor.unref();
     statusMonitor.unref();
   });
+}
+
+/** The end of both streams within `budget`; a short one leaves its share to the other. */
+function testOutput(stdout: string, stderr: string, budget: number): string {
+  const errors = keepTail(stderr, Math.max(budget / 2, budget - stdout.length));
+  const output = keepTail(stdout, budget - errors.length);
+  return [errors && `--- stderr ---\n${errors}`, output && `--- stdout ---\n${output}`].filter(Boolean).join('\n');
 }
 
 function contained(root: string, target: string): boolean {
@@ -157,6 +178,41 @@ async function commandArgs(command: string, spec: PipelineSpec): Promise<{ file:
   throw new Error("RUN_TEST must use node --test, npm test, pytest, go test, or cargo test");
 }
 
+/** The text of `target` before and after the patch. git works on a copy that has a temporary folder to itself, so a patch
+ *  can reach no other file whatever it says, and only the result goes back. */
+async function patchedContent({ patch, targetPath }: ActionPayload, target: string, stillRunning: () => Promise<boolean>, stillOwned: () => Promise<boolean>): Promise<{ before: Buffer; after: Buffer }> {
+  const singleFile = new Error("PATCH_FILE must be a single-file content patch");
+  const paths = patch!.match(/^diff --git a\/([^\n]+) b\/([^\n]+)\n(?:index [^\n]+\n)?--- a\/([^\n]+)\n\+\+\+ b\/([^\n]+)\n@@ -/)?.slice(1);
+  if (!paths || paths.some(path => path !== targetPath)) throw singleFile;
+  const before = await fs.readFile(target);
+  const stage = await fs.mkdtemp(resolve(tmpdir(), "prism-patch-"));
+  try {
+    const patchFile = resolve(stage, "change.diff");
+    const folder = resolve(stage, "work");
+    const copy = resolve(folder, targetPath);
+    if (!contained(folder, copy)) throw singleFile;
+    await fs.mkdir(dirname(copy), { recursive: true });
+    await fs.writeFile(copy, before);
+    // Models often leave out the final newline, which git requires.
+    await fs.writeFile(patchFile, patch!.endsWith("\n") ? patch! : `${patch}\n`);
+    // git sees only the system's settings here, not the project's, so the file itself decides its line endings.
+    const text = before.toString("latin1");
+    const crlf = text.includes("\r\n") && !/(^|[^\r])\n/.test(text);
+    // In a repository git would read the patch's paths from the repository's top.
+    const apply = (...args: string[]) => runGuardedCommand("git", ["-c", `core.autocrlf=${crlf}`, "--git-dir=/dev/null", "apply", "--whitespace=nowarn", ...args, patchFile], folder, 30_000, stillRunning, stillOwned).catch(error => {
+      // The evaluator reads this and tells the next attempt what to correct.
+      const reason = keepTail(String(error?.stderr ?? "").replaceAll(patchFile, "patch").trim(), 1_000);
+      throw reason ? new Error(`PATCH_FILE failed: ${error.message}\n${reason}`) : error;
+    });
+    // One line for each file the patch names: a second section needs no "diff --git" line.
+    if ((await apply("--numstat")).stdout.trim().split("\n").length !== 1) throw singleFile;
+    await apply();
+    const after = await fs.readFile(copy);
+    if (after.equals(before)) throw new Error("PATCH_FILE changed nothing");
+    return { before, after };
+  } finally { await fs.rm(stage, { recursive: true, force: true }); }
+}
+
 export async function executeActions(actions: ActionPayload[], spec: PipelineSpec, stillRunning: () => Promise<boolean>, stillOwned = stillRunning): Promise<string[]> {
   for (const action of actions) {
     if (!action || !["READ_FILE", "WRITE_FILE", "PATCH_FILE", "RUN_TEST"].includes(action.type) || !action.targetPath) throw new Error("Invalid action payload");
@@ -179,14 +235,16 @@ export async function executeActions(actions: ActionPayload[], spec: PipelineSpe
     if (action.type === "READ_FILE") {
       const content = await fs.readFile(target, "utf8");
       results.push(`READ_FILE ${action.targetPath}: ${content.slice(0, MAX_OUTPUT)}`);
-    } else if (action.type === "WRITE_FILE") {
-      if (typeof action.content !== "string" || action.content.length > MAX_FILE) throw new Error("WRITE_FILE content is invalid or too large");
+    } else if (write) {
+      const patched = action.type === "PATCH_FILE" ? await patchedContent(action, target, stillRunning, stillOwned) : undefined;
+      const content = patched ? patched.after : action.content;
+      if (content === undefined || (action.type === "WRITE_FILE" && content.length > MAX_FILE)) throw new Error("WRITE_FILE content is invalid or too large");
       if (!(await stillRunning())) throw new Error("Pipeline stopped before file mutation");
       const flags = fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW;
       let handle;
       try { handle = await fs.open(target, flags); }
       catch (error: any) {
-        if (error.code !== 'ENOENT') throw error;
+        if (error.code !== 'ENOENT' || patched) throw error;
         if (!(await stillRunning())) throw new Error("Pipeline stopped before file mutation");
         // Stage on the same filesystem, then publish a complete inode without
         // replacing an existing pathname. Cancellation never unlinks target.
@@ -196,7 +254,7 @@ export async function executeActions(actions: ActionPayload[], spec: PipelineSpe
           const stagedHandle = await fs.open(staged, flags | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
           try {
             if (!(await stillRunning())) throw new Error("Pipeline stopped before file mutation");
-            await stagedHandle.writeFile(action.content, "utf8");
+            await stagedHandle.writeFile(content, "utf8");
             if (!(await stillRunning())) throw new Error("Pipeline stopped before file mutation");
             await fs.link(staged, target);
           } finally { await stagedHandle.close(); }
@@ -204,37 +262,27 @@ export async function executeActions(actions: ActionPayload[], spec: PipelineSpe
           await fs.unlink(staged).catch((cleanupError: any) => { if (cleanupError.code !== 'ENOENT') throw cleanupError; });
           await fs.rmdir(stageDir);
         }
-        results.push(`WRITE_FILE ${action.targetPath}: ok`);
+        results.push(`${action.type} ${action.targetPath}: ok`);
         continue;
       }
       try {
         if (!(await stillRunning())) throw new Error("Pipeline stopped before file mutation");
+        // The whole file is written, so an edit saved since the patch read it would be lost.
+        if (patched && !patched.before.equals(await fs.readFile(target))) throw new Error("PATCH_FILE target changed while the patch was prepared");
         await handle.truncate(0);
-        await handle.writeFile(action.content, "utf8");
+        await handle.writeFile(content, "utf8");
       }
       finally { await handle.close(); }
-      results.push(`WRITE_FILE ${action.targetPath}: ok`);
-    } else if (action.type === "PATCH_FILE") {
-      const header = action.patch!.match(/^diff --git a\/([^\n]+) b\/([^\n]+)\n(?:index [^\n]+\n)?--- a\/([^\n]+)\n\+\+\+ b\/([^\n]+)\n/);
-      if (!header || header[1] !== action.targetPath || header[2] !== action.targetPath || header[3] !== action.targetPath || header[4] !== action.targetPath || action.patch!.includes("rename from") || action.patch!.includes("new file mode") || action.patch!.includes("old mode") || (action.patch!.match(/^diff --git /gm) || []).length !== 1) throw new Error("PATCH_FILE must be a single-file content patch");
-      const patchFile = resolve(spec.workingDirectory!, `.prism-patch-${process.pid}-${Date.now()}.diff`);
-      if (!(await stillRunning())) throw new Error("Pipeline stopped before patch mutation");
-      await fs.writeFile(patchFile, action.patch!, { mode: 0o600 });
-      try {
-        await runGuardedCommand("git", ["apply", "--check", "--whitespace=nowarn", patchFile], spec.workingDirectory, 30_000, stillRunning, stillOwned);
-        if (!(await stillRunning())) throw new Error("Pipeline stopped before patch mutation");
-        await runGuardedCommand("git", ["apply", "--whitespace=nowarn", patchFile], spec.workingDirectory, 30_000, stillRunning, stillOwned);
-      } finally { await fs.rm(patchFile, { force: true }); }
-      results.push(`PATCH_FILE ${action.targetPath}: ok`);
+      results.push(`${action.type} ${action.targetPath}: ok`);
     } else if (action.type === "RUN_TEST") {
       if (!spec.testCommand || action.command !== spec.testCommand) throw new Error("RUN_TEST must exactly match spec.testCommand");
       const parsed = await commandArgs(action.command, spec);
       try {
         const out = await runGuardedCommand(parsed.file, parsed.args, spec.workingDirectory, 120_000, stillRunning, stillOwned);
         if (!(await stillRunning())) throw new Error("Pipeline stopped during test execution");
-        results.push(`RUN_TEST ${action.command}: passed\n${String(out.stdout).slice(0, MAX_OUTPUT)}`);
+        results.push(`RUN_TEST ${action.command}: passed\n${testOutput(out.stdout, out.stderr, PASSED_OUTPUT)}`);
       } catch (error: any) {
-        throw new Error(`RUN_TEST failed: ${String(error?.stdout || error?.stderr || error).slice(0, MAX_OUTPUT)}`);
+        throw new Error(`RUN_TEST failed: ${String(error?.message ?? error)}\n${testOutput(error?.stdout ?? '', error?.stderr ?? '', FAILED_OUTPUT)}`);
       }
     }
   }

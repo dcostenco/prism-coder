@@ -1,6 +1,6 @@
 /**
- * prism-route — self-installing UserPromptSubmit + SessionStart(compact) hook
- * for Claude Code + Codex.
+ * prism-route — self-installing UserPromptSubmit + SessionStart(compact) +
+ * PostToolUse(Prism session calls) hook for Claude Code + Codex.
  *
  * WHY A HOST HOOK. An MCP server never sees the user's prompt; the protocol
  * carries only what a tool call carries. session_route_prompt (the MCP tool)
@@ -18,6 +18,17 @@
  * line per rule — so the model does not spend the rest of the session
  * re-reading SKILL.md files it can no longer see. Once per compaction, zero
  * per-prompt cost.
+ *
+ * WHY A THIRD EVENT. The same compaction also drops the conversation_id that
+ * every later save needs, unless the summary happens to repeat it; a session
+ * that lost it saves under another one, or is refused. The server cannot give
+ * it back: it is not told about the compaction, and it cannot tell a helper
+ * agent's call from the main session's. The hosts can: PostToolUse carries
+ * the call, its result and, for a helper agent, agent_id. So the script keeps
+ * the id of the main session's last accepted Prism call, and the compaction
+ * event returns it, except to a helper agent that is compacted itself: Claude
+ * Code runs the event there too, with the main session_id. The transcript is not read for this: neither host
+ * documents its format, and it can be gigabytes long.
  *
  * WHY SELF-INSTALLING. Hooks provisioned once by a bootstrap script and then
  * hand-maintained per machine are missing on every machine the script never
@@ -39,17 +50,30 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 /** Bump to force the on-disk script to be rewritten on the next ensure. */
-export const PROMPT_ROUTE_HOOK_VERSION = "5";
+export const PROMPT_ROUTE_HOOK_VERSION = "6";
 /** SessionStart matcher: only the post-compaction fire carries the digest.
  *  The script re-checks `source` itself, so a host that ignores matchers on
  *  this event still injects nothing at startup/resume. */
 const SESSION_START_MATCHER = "compact";
+/** PostToolUse matcher: the four calls that carry the session's identity. The
+ *  server name is left open because each host and kind of install names it
+ *  differently; the script checks the tool name again. */
+const POST_TOOL_USE_MATCHER = "mcp__.+__session_(bootstrap|load_context|save_ledger|save_handoff)$";
 
 const MARKER_FILE = ".prism-managed.json";
 const SCRIPT_FILE = "on_prompt.py";
 const HOOK_DIR = "prism-route";
 /** Substring that identifies our entry inside a host hooks config. */
 const COMMAND_SIGNATURE = `${HOOK_DIR}/${SCRIPT_FILE}`;
+/** One script, three events, each with the matcher it is registered under. */
+const HOOK_EVENTS = [
+  ["UserPromptSubmit", "*"],
+  ["SessionStart", SESSION_START_MATCHER],
+  ["PostToolUse", POST_TOOL_USE_MATCHER],
+] as const;
+/** What an operator has to trust in Codex, as connect and postinstall say it. */
+export const HOOK_TRUST_ENTRIES =
+  `ALL ${HOOK_EVENTS.length} entries ending ${COMMAND_SIGNATURE} (${HOOK_EVENTS.map(([event]) => event).join(", ")})`;
 /**
  * The command registered in the host config carries the version as an
  * argument. The script reads stdin for the hook payload and rejects a stale
@@ -86,7 +110,8 @@ Routes every user prompt through the on-device skill matcher via
 'prism route-prompt'. Injects newly matched skill bodies as context.
 On SessionStart with source "compact" (the host just discarded the
 transcript, bootstrap included) it re-injects the protected-floor digest
-via 'prism floor-digest' instead.
+via 'prism floor-digest' instead, below the project and conversation_id it
+kept from the session's last accepted Prism call (PostToolUse).
 Managed by prism; edits are overwritten on version bumps.
 """
 import json
@@ -100,6 +125,11 @@ INLINE_CONTEXT_CAP = 9800
 CLI_TIMEOUT_SECONDS = 6
 MAX_STATE_SKILLS = 500
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
+SESSION_TOOL_RE = re.compile(r"mcp__.+__session_(bootstrap|load_context|save_ledger|save_handoff)")
+SESSION_LINE_RE = re.compile(r'<prism_session\\b[^>]*?\\bconversation_id="([^"]*)"')
+CONVERSATION_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+# Repeated to the model between quotes, so nothing that could end the quote or the line.
+PROJECT_RE = re.compile(r'[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029"<>\\\\]{1,128}')
 TASK_CONTEXT_ANCHOR = (
     "[Context attached to the user's request above. Do not acknowledge this context separately. "
     "Execute the user's request now, applying the following task rules.]"
@@ -128,7 +158,8 @@ def run_cli_json(cli, args, stdin_text=""):
             [cli] + args,
             input=stdin_text,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=CLI_TIMEOUT_SECONDS,
         )
     except Exception:
@@ -188,17 +219,115 @@ def clean_names(values):
 
 
 def write_state(state_dir, state_path, generation, names):
+    write_json(state_dir, state_path, {"generation": generation, "names": names})
+
+
+def write_json(state_dir, state_path, value):
     temp_path = state_path + ".tmp-" + str(os.getpid())
     try:
         os.makedirs(state_dir, exist_ok=True)
         with open(temp_path, "w") as fh:
-            json.dump({"generation": generation, "names": names}, fh)
+            json.dump(value, fh)
         os.replace(temp_path, state_path)
     except Exception:
         try:
             os.remove(temp_path)
         except Exception:
             pass
+
+
+def identity_path(payload):
+    """Own file: tool calls run while a prompt may be updating the skill names.
+
+    None without a session id: a shared record would hand one session's id to
+    another."""
+    if not (payload.get("session_id") or payload.get("sessionId")):
+        return None, None
+    state_dir, state_path = session_state_path(payload)
+    return state_dir, state_path[:-len(".json")] + ".prism-session"
+
+
+def whole_match(pattern, value):
+    return value if isinstance(value, str) and pattern.fullmatch(value) else ""
+
+
+def read_identity(payload):
+    """(conversation_id, project) of this host session; "" for what is not known."""
+    _, path = identity_path(payload)
+    try:
+        with open(path) as fh:
+            value = json.load(fh)
+        conversation_id = whole_match(CONVERSATION_ID_RE, value.get("conversation_id"))
+        return conversation_id, whole_match(PROJECT_RE, value.get("project")) if conversation_id else ""
+    except Exception:
+        return "", ""
+
+
+def result_of(response):
+    """(failed, text) of an MCP result. Claude Code passes the content list and
+    runs this event only for success; Codex passes the whole result, errors too."""
+    failed = isinstance(response, dict) and response.get("isError") is True
+    if isinstance(response, dict):
+        response = response.get("content")
+    if isinstance(response, str):
+        return failed, response
+    parts = response if isinstance(response, list) else []
+    return failed, "\\n".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str))
+
+
+def on_post_tool_use(payload):
+    """Keep the id of the main session's accepted Prism calls. Prints nothing:
+    Codex reports output fields of the other events as an error here."""
+    match = SESSION_TOOL_RE.fullmatch(str(payload.get("tool_name") or ""))
+    # agent_id: a helper agent made this call, for a conversation of its own.
+    if not match or payload.get("agent_id"):
+        return
+    state_dir, path = identity_path(payload)
+    if not path:
+        return
+    tool = match.group(1)
+    failed, text = result_of(payload.get("tool_response"))
+    known_id, known_project = read_identity(payload)
+    if tool == "bootstrap":
+        # Also when it reports an error: one project did not load, the id is valid.
+        # The last line of its kind is the server's own; loaded memory comes before it.
+        lines = SESSION_LINE_RE.findall(text)
+        given = lines[-1] if lines else None
+        project = known_project if given == known_id else ""
+    else:
+        args = payload.get("tool_input")
+        args = args if isinstance(args, dict) else {}
+        given = args.get("conversation_id")
+        # Only a save says where the work belongs. A load may be reading
+        # another project, so it fills in a missing id and moves nothing.
+        if failed or (tool == "load_context" and known_id):
+            return
+        project = "" if tool == "load_context" else whole_match(PROJECT_RE, args.get("project"))
+    if not isinstance(given, str) or not given:
+        return
+    if not whole_match(CONVERSATION_ID_RE, given):
+        # Accepted, but not safe to repeat to the model: no line is better than the older id.
+        os.remove(path)
+    elif (given, project) != (known_id, known_project):
+        write_json(state_dir, path, {"conversation_id": given, "project": project})
+
+
+def identity_text(payload):
+    # A helper agent that is compacted has a conversation of its own. Older
+    # hosts do not mark it here, so the text says whose session this is.
+    if payload.get("agent_id"):
+        return ""
+    conversation_id, project = read_identity(payload)
+    if not conversation_id:
+        return ""
+    where = 'project "' + project + '", ' if project else ""
+    return (
+        "Prism session of the main conversation (if you are a helper agent working inside it, this is not your "
+        "session: ignore this paragraph): " + where + 'conversation_id "' + conversation_id + '". '
+        "It is still open: pass this conversation_id on every Prism call that takes one, even if the "
+        "summary names another or none, and do not call session_bootstrap again. If a save is refused with "
+        "context_not_loaded, call session_load_context with the same project and conversation_id, then retry the save once."
+    )
 
 
 def current_generation():
@@ -258,15 +387,17 @@ def on_session_start(payload):
     state_dir, state_path = session_state_path(payload)
     state = read_state(state_path)
     generation = current_generation()
+    # First in the text: a host that shortens it keeps the beginning.
+    identity = identity_text(payload)
     cli = find_cli()
     if not cli:
-        emit(event="SessionStart")
+        emit(identity, event="SessionStart")
         return
     data = run_cli_json(cli, ["floor-digest"])
     raw_floor_text = (data or {}).get("text") or ""
     floor_names = clean_names((data or {}).get("names") or [])
     floor_text = raw_floor_text if floor_names and isinstance(raw_floor_text, str) else ""
-    remaining = content_cap() - len(floor_text) - (2 if floor_text else 0)
+    remaining = content_cap() - sum(len(part) + 2 for part in (identity, floor_text) if part)
     restored = reinject(cli, state["names"], remaining)
     restored_names = clean_names(restored.get("names") or [])
     restored_text = restored.get("text") if isinstance(restored.get("text"), str) else ""
@@ -279,7 +410,7 @@ def on_session_start(payload):
         write_state(state_dir, state_path, "", state["names"])
     else:
         write_state(state_dir, state_path, generation, restored_names)
-    combined = "\\n\\n".join(part for part in (floor_text, restored_text if restored_names else "") if part)
+    combined = "\\n\\n".join(part for part in (identity, floor_text, restored_text if restored_names else "") if part)
     emit(combined[:content_cap()], event="SessionStart")
 
 
@@ -304,15 +435,23 @@ def find_cli():
 
 def main():
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8", "replace")
         payload = json.loads(raw) if raw.strip() else {}
     except Exception:
         payload = {}
     if not isinstance(payload, dict):
         payload = {}
 
-    if event_name(payload) == "sessionstart":
+    event = event_name(payload)
+    if event == "sessionstart":
         on_session_start(payload)
+        return
+    if event.startswith("posttooluse"):
+        if event == "posttooluse":
+            try:
+                on_post_tool_use(payload)
+            except Exception:
+                pass
         return
 
     prompt = str(
@@ -400,7 +539,7 @@ def main():
 
 if __name__ == "__main__":
     if "--v${PROMPT_ROUTE_HOOK_VERSION}" not in sys.argv[1:]:
-        print(json.dumps({"continue": True, "suppressOutput": True}))
+        # No output: right for every event, and the event is not known yet.
         sys.exit(0)
     try:
         main()
@@ -478,7 +617,7 @@ function hostSpecs(homeDir: string, env: NodeJS.ProcessEnv): HostSpec[] {
  * [hooks.state] table in config.toml keyed by definition hash; the hashing
  * algorithm is not public, so the only honest signal is the state section
  * naming the EXACT command we register — `… --v<version>` — once per event
- * (two hooks, two approvals). The version-agnostic path alone is not
+ * (three hooks, three approvals). The version-agnostic path alone is not
  * evidence: a v3 approval names the same script, and Codex will skip the
  * v4 definition it never saw. Matching the bare path let a stale approval
  * read as "detected" from the second `prism connect` after every hook
@@ -494,12 +633,12 @@ function detectCodexApproval(codexRoot: string, wantedCommand: string): "detecte
     if (!/\[hooks\.state/.test(toml)) return "pending-or-unknown";
     const wanted = wantedCommand.replace(/\\+/g, "/");
     const exact = toml.split(wanted).length - 1;
-    if (exact >= 2) return "detected";
+    if (exact >= HOOK_EVENTS.length) return "detected";
     // Our script is named, but not under the current definition: positive
     // evidence that the trust on file is for an OLDER hook version, which
     // Codex will not honour for this one.
     if (exact === 0 && toml.includes(COMMAND_SIGNATURE)) return "pending-or-unknown";
-    // Trust state exists (one of our two entries, or hash-only entries that
+    // Trust state exists (some of our entries, or hash-only entries that
     // never name a command) and we cannot distinguish ours from here.
     // Claiming AWAITING TRUST after the operator pressed t would be a false
     // alarm against their own action. Distinct state, distinct wording.
@@ -577,12 +716,10 @@ function ensureRegistered(configPath: string, scriptPath: string, host: "claude"
   const wanted = hookCommand(scriptPath);
   let updated = false;
   let registered = false;
-  // One script, two events. Each event is converged independently so a
-  // machine registered under an older release (UserPromptSubmit only) gains
-  // the SessionStart entry on refresh, and a hand-removed entry is not
-  // resurrected by the other event still being current — the disabled marker
-  // is the opt-out for both.
-  const converge = (event: "UserPromptSubmit" | "SessionStart", matcher: string) => {
+  // Each event is converged independently so a machine registered under an
+  // older release gains the entries it lacks on refresh. The disabled marker
+  // is the opt-out for all of them.
+  const converge = (event: string, matcher: string) => {
     const entries = Array.isArray(hooks[event]) ? (hooks[event] as unknown[]) : [];
     let found = false;
     for (const entry of entries) {
@@ -616,8 +753,7 @@ function ensureRegistered(configPath: string, scriptPath: string, host: "claude"
     }
     hooks[event] = entries;
   };
-  converge("UserPromptSubmit", "*");
-  converge("SessionStart", SESSION_START_MATCHER);
+  for (const [event, matcher] of HOOK_EVENTS) converge(event, matcher);
   if (!updated && !registered) return "unchanged";
   config.hooks = hooks;
   writeAtomically(configPath, `${JSON.stringify(config, null, 2)}\n`);

@@ -2178,7 +2178,9 @@ export const SESSION_DETECT_DRIFT_TOOL: Tool = {
         description:
           "Optional. Session key (same id used in session_load_context): scopes the check to this conversation. " +
           "Must be a non-blank string of at most 255 UTF-16 code units. A completed check for this conversation and its " +
-          "active project (the one named in the hourly reminder) resets that reminder. A receipt-backed save switches the active project " +
+          "active project (the one named in the hourly reminder) resets that reminder. The hour starts whatever the verdict (a plan " +
+          "refusal also waits an hour); after a check that gave none, the next reminder line says so. " +
+          "A receipt-backed save switches the active project " +
           "only if the resident session and active project still match at the receipt decision. " +
           "omit it for a project-wide check.",
       },

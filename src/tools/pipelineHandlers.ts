@@ -28,6 +28,7 @@ import {
 } from './pipelineDefinitions.js';
 import { debugLog } from '../utils/logger.js';
 import { registerPipelineAuthority } from '../darkfactory/executionAuthority.js';
+import { keepTail } from '../darkfactory/outputTail.js';
 import { wakeFactoryPolling } from '../storage/configStorage.js';
 
 // ─── Start Pipeline Handler ─────────────────────────────────
@@ -205,7 +206,10 @@ export async function sessionCheckPipelineStatusHandler(args: unknown) {
     ];
 
     if (pipeline.error) {
-      lines.push(`| **Error** | ${pipeline.error.slice(0, 500)} |`);
+      // A long test failure reports at its end. A running pipeline has not failed; this is what it is repairing.
+      const detail = pipeline.error.length <= 500 ? pipeline.error
+        : `${[...pipeline.error.split('\n', 1)[0]].slice(0, 120).join('')}\n${keepTail(pipeline.error, 380)}`;
+      lines.push(`| **${isTerminal ? 'Error' : 'Last failure'}** | ${detail.replaceAll('|', '\\|').replace(/\r\n?|\n/g, '<br>')} |`);
     }
 
     if (!isTerminal) {

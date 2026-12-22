@@ -42,7 +42,8 @@ import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dispatchDriftCheck, resolveDriftReminder, type DriftHandlerResult } from "./session/driftDispatch.js";
+import { addDriftLine, dispatchDriftCheck, resolveDriftReminder, DRIFT_LINE_TOOLS, type DriftHandlerResult } from "./session/driftDispatch.js";
+import { getDriftLine, noteDriftCall, noteUntrackedLineShown, UNTRACKED_DRIFT_LINE } from "./session/sessionContext.js";
 import { LANE_TOOLS, isUsableConversationId, laneCallContext, newLaneContext, prependLaneBlock, prependLaneBlockPart } from "./session/laneStatus.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -915,6 +916,9 @@ export function createServer() {
     const laneCtx = newLaneContext(args, name, server.getClientVersion?.()?.name);
     // A session_detect_drift answer the handler verified: its lane block goes in a separate text part.
     let verifiedDrift = false;
+    // The conversation this call names, for the drift reminder's untracked clock (an unknown id is not the same as none).
+    const namedId = (args as Record<string, unknown> | undefined)?.conversation_id;
+    const callConversationId = typeof namedId === "string" && namedId ? namedId : undefined;
     const invocationContext = rootSpan ? trace.setSpan(otelContext.active(), rootSpan) : otelContext.active();
     return laneCallContext.run(laneCtx, () => otelContext.with(invocationContext, async () => {
       const _ddStart = Date.now();
@@ -1289,11 +1293,17 @@ export function createServer() {
         // minutes old and hasn't run session_detect_drift in the last 60 min,
         // append a mandatory reminder. This replaces the guard_on_submit.py
         // hook dependency — works on any host, not just Claude Code.
+        // Every call moves the untracked clock, an error result too; a successful bootstrap or load clears it.
+        const untracked = noteDriftCall(callConversationId,
+          !result?.isError && (name === SESSION_BOOTSTRAP_TOOL.name || name === SESSION_LOAD_CONTEXT_TOOL.name));
+        // The one-line form, for the answers an agent reads: added first, once the output filter has run.
+        let driftLine = "";
         if (result && !result.isError && Array.isArray(result.content)) {
           const convId = (args as Record<string, unknown>)?.conversation_id as string | undefined;
           // Only a scope that can satisfy it gets the mandatory reminder: an id session_detect_drift accepts, and a
-          // storage that can run the check (local-only memory cannot).
-          if (isUsableConversationId(convId)) {
+          // storage that can run the check (local-only memory cannot). The untracked line needs the storage too.
+          const scopedId = isUsableConversationId(convId) ? convId : undefined;
+          if (scopedId || (untracked && DRIFT_LINE_TOOLS.has(name))) {
             try {
               const { getStorage } = await import("./storage/index.js");
               const storage = await getStorage();
@@ -1303,12 +1313,15 @@ export function createServer() {
               const { getDriftGoalState } = storage as typeof storage & {
                 getDriftGoalState?: (project: string, conversationId: string) => Promise<{ checkedAt: string | null }>;
               };
-              const reminder = await resolveDriftReminder(convId,
-                cloudMemoryCall ? getDriftGoalState?.bind(storage) : undefined);
+              const reminder = scopedId ? await resolveDriftReminder(scopedId,
+                cloudMemoryCall ? getDriftGoalState?.bind(storage) : undefined) : "";
               if (reminder) {
                 result.content.push({ type: "text" as const, text: reminder });
+                driftLine = getDriftLine(scopedId!);
+              } else if (untracked) {
+                driftLine = UNTRACKED_DRIFT_LINE;
               }
-            } catch { /* getDriftReminder is best-effort — never block tool responses */ }
+            } catch { /* the reminder is best-effort — never block tool responses */ }
           }
         }
 
@@ -1327,9 +1340,13 @@ export function createServer() {
           });
         }
 
+        // Only showing the untracked line restarts its clock: a JSON answer or a host-task packet does not use it up.
+        if (addDriftLine(name, result, driftLine) && untracked) noteUntrackedLineShown();
+
         return result;
 
       } catch (error) {
+        noteDriftCall(callConversationId); // a call that threw is still a call for the untracked clock
         const errMsg = error instanceof Error ? error.message : String(error);
         const _ddErrDuration = Date.now() - _ddStart;
         console.error(`Error in tool handler: ${sanitizeForLog(errMsg)}`);

@@ -26,12 +26,12 @@
  *
  * WHY npm 10 IS CANONICAL AND NOT npm 11
  *
- * ci.yml's matrix tests Node 20.x and 22.x, and `actions/setup-node` gives them
- * the bundled npm — 10.8.2 and 10.9.8 respectively. npm 10's output is the
+ * ci.yml's matrix tests Node 22.x and 24.x, and `actions/setup-node` gives them
+ * the bundled npm: 10 for Node 22, 11 for Node 24. npm 10's output is the
  * SUPERSET: it is accepted by 10.8.2, 10.9.8 and 11.6.2 alike (all three
  * verified). npm 11's output is a subset that npm 10 rejects. So pinning
- * forward to 11 would break every contributor on a Node-bundled npm, while
- * pinning to 10 costs nothing. Revisit when the matrix drops Node 20 and 22.
+ * forward to 11 would break every contributor on Node 22's bundled npm, while
+ * pinning to 10 costs nothing. Revisit when the matrix drops Node 22.
  *
  * WHY IT COMPARES SNAPSHOT-TO-RESULT, NOT TO GIT HEAD
  *
@@ -277,7 +277,7 @@ if (differs(before, after)) {
         + `\n    ${FIX_COMMAND}\n`
         + `\nDo NOT regenerate with a newer npm. npm 11 prunes optional peer entries`
         + `\nthat npm 10 requires, and npm 10 is what actions/setup-node bundles for`
-        + `\nthe Node 20.x and 22.x legs — the lock file it writes is the one every`
+        + `\nthe Node 22.x legs — the lock file it writes is the one every`
         + `\nsupported npm accepts.`,
     );
     process.exit(1);

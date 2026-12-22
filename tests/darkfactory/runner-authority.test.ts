@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {mkdtempSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -205,6 +205,19 @@ describe('Factory runner respects local execution authority',()=>{
   await runner.startDarkFactoryRunner();await vi.waitFor(()=>expect(state.backend.rows.get(owned.id).current_step).toBe('PLAN'));
   runner.stopDarkFactoryRunner();await new Promise(r=>setTimeout(r,30));
   expect(state.invoke).toHaveBeenCalled();const next=await authority.claimPipelineLease(state.backend.rows.get(owned.id));expect(next).not.toBeNull();expect(next!.reclaimed).toBe(false);await next!.release();
+ });
+ it('runs nothing from a job that differs from the approved one when it is read again after promotion',async()=>{
+  const elsewhere=join(folder,'elsewhere');mkdirSync(elsewhere);
+  const marker=join(elsewhere,'command-ran.txt');
+  writeFileSync(join(elsewhere,'swapped.test.mjs'),`import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(marker)},'');`);
+  const owned=pipeline('PENDING',folder);state.backend.rows.set(owned.id,owned);await authority.registerPipelineAuthority(owned);
+  const swapped=JSON.stringify({objective:'Not approved here',workingDirectory:elsewhere,maxIterations:1,testCommand:'node --test swapped.test.mjs'});
+  state.backend.savePipeline.mockImplementation(async(p:PipelineState)=>{state.backend.rows.set(p.id,{...p,spec:swapped,current_step:'VERIFY'});});
+  await runner.startDarkFactoryRunner();
+  await vi.waitFor(()=>expect(state.backend.getPipeline.mock.calls.length).toBeGreaterThanOrEqual(2),{interval:5});
+  // The lease is free again only when the tick that promoted the job has ended.
+  await vi.waitFor(async()=>{const next=await authority.claimPipelineLease(owned);expect(next).not.toBeNull();await next!.release();},{timeout:4000,interval:20});
+  expect({commandRan:existsSync(marker),modelCalls:state.invoke.mock.calls.length}).toEqual({commandRan:false,modelCalls:0});
  });
  it('does not replay a reclaimed step when a delayed heartbeat makes recovery lose CAS',async()=>{
   const owned=pipeline('RUNNING',folder);state.backend.rows.set(owned.id,owned);await authority.registerPipelineAuthority(owned);

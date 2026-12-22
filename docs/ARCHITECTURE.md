@@ -572,6 +572,8 @@ New files are written in a private staging directory on the target filesystem
 and published as complete inodes without overwriting an existing target.
 Cancellation removes staging files instead of deleting a workspace target.
 Existing files retain descriptor-based writes and the post-open authority check.
+A patch is applied to a copy of its file that has a temporary folder to itself,
+and only the result is written back through that same path.
 An authorized file operation already in flight may complete after a lease or
 status change. These checks do not provide an atomic transaction across the
 lease database and filesystem; the next action must pass a new check.
@@ -587,6 +589,19 @@ including children that ignore SIGTERM. Windows uses process-tree termination;
 its descendant cleanup has not been runtime-verified. Cancellation is bounded
 by those checks and applies to trusted repository commands; arbitrary test code
 does not run in an OS sandbox.
+
+A test command may print any amount: only the end of each stream is kept, and the
+command's deadline bounds its run time. When the command fails, the end of both
+streams is kept in the pipeline's `error` field (up to 4,000 characters), followed
+by up to three failed checks of a verification harness. When only the harness
+fails, the field keeps those checks and as much of the output before them as fits.
+The next PLAN and EXECUTE prompts get it, marked as untrusted data, and the next
+passing verification clears it. This sends test output to the model that runs the
+pipeline. It is also saved with the pipeline (notes and error), and the start of a
+final failure goes to the session ledger, in the storage this installation uses.
+Prism does not redact it, so a test should not print secrets.
+FINALIZE makes no model call: a pipeline whose verification passed ends
+`COMPLETED` unless it is cancelled or a safety limit stops it first.
 The Docker test harness uses a
 non-root container, restricted networking, and immutable independent tests.
 Its SDK host demonstrates the routing-to-execution contract. Generated native

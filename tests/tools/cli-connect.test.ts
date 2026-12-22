@@ -2184,8 +2184,10 @@ it("reports the Claude project migration on default and refresh dry runs only af
         // mid-session routing hook. A failed or disabled sync must NOT
         // produce this entry; the two tests above pin that.
         UserPromptSubmit: [{ matcher: "*", hooks: [promptRouteHook] }],
+        // Keeps the session's project and conversation_id for the compaction.
+        PostToolUse: [{ matcher: "mcp__.+__session_(bootstrap|load_context|save_ledger|save_handoff)$", hooks: [promptRouteHook] }],
       });
-      expect(result.stdout).toContain("prism-route hooks installed — prompt routing + post-compaction floor");
+      expect(result.stdout).toContain("prism-route hooks installed — prompt routing + post-compaction floor and session id");
       // Codex gets the same hook in its own hooks.json (CODEX_HOME-aware).
       expect(readFileSync(join(codexHome, "hooks.json"), "utf8").replace(/\\+/g, "/")).toContain("prism-route/on_prompt.py");
       expect(readConfig(claudeSettings).env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("sonnet");

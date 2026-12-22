@@ -26,8 +26,8 @@ jobs:
   # Lock file drift: the matrix already fails on a bad lock file — on 2026-09-08
   # it failed on one six times over — but it surfaces as a raw npm EUSAGE inside
   # "Install Dependencies", naming a missing package rather than the cause (the
-  # lock file was written by npm 11; CI runs the npm 10 that setup-node
-  # bundles). This names the cause and prints the command that fixes it, and it
+  # lock file was written by npm 11; the Node 22 legs run the npm 10 that
+  # setup-node bundles). This names the cause and prints the command that fixes it, and it
   # catches what the matrix cannot: a lock file npm 10 ACCEPTS but would not
   # have written — hand-edited, or stale in a way `npm ci` tolerates.
   #
@@ -61,7 +61,7 @@ jobs:
       matrix:
         # Playwright 1.58's browser dependencies support Ubuntu 24.04.
         os: [ubuntu-24.04, macos-latest]
-        node-version: [20.x, 22.x]
+        node-version: [22.x, 24.x]
       fail-fast: false
 
     steps:
@@ -75,20 +75,20 @@ jobs:
           cache: 'npm'
 
       - name: Setup Python for Prism Browser contract
-        if: runner.os == 'Linux' && matrix.node-version == '20.x'
+        if: runner.os == 'Linux' && matrix.node-version == '22.x'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install Prism Browser Python runtime
-        if: runner.os == 'Linux' && matrix.node-version == '20.x'
+        if: runner.os == 'Linux' && matrix.node-version == '22.x'
         run: python -m pip install --disable-pip-version-check playwright==1.58.0 playwright-stealth==2.0.3
 
       # Without a browser the live Prism Browser suites in
       # tests/browser-cli.test.ts (real local acceptance, runtime regression:
       # touch emulation, safe area, popups) skip instead of running.
       - name: Install Prism Browser's Chromium
-        if: runner.os == 'Linux' && matrix.node-version == '20.x'
+        if: runner.os == 'Linux' && matrix.node-version == '22.x'
         run: python -m playwright install --with-deps chromium
 
       - name: Install Dependencies
@@ -114,7 +114,7 @@ jobs:
         run: npx vitest run --exclude tests/verification/cli-integration.test.ts
         env:
           # The leg that installs Chromium must not skip the live browser suites.
-          PRISM_REQUIRE_BROWSER_TESTS: ${{ runner.os == 'Linux' && matrix.node-version == '20.x' && '1' || '' }}
+          PRISM_REQUIRE_BROWSER_TESTS: ${{ runner.os == 'Linux' && matrix.node-version == '22.x' && '1' || '' }}
 
       - name: Process-Level CLI Tests
         run: npx vitest run tests/verification/cli-integration.test.ts

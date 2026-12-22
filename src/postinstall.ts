@@ -8,7 +8,7 @@
  * package's lifecycle scripts — it is a no-op that writes nothing. Silent
  * and always-exit-0: a lifecycle script must never break `npm install`.
  */
-import { ensurePromptRouteHook } from "./promptRouteHostHook.js";
+import { ensurePromptRouteHook, HOOK_TRUST_ENTRIES } from "./promptRouteHostHook.js";
 
 try {
   const results = ensurePromptRouteHook({ mode: "auto" });
@@ -34,7 +34,7 @@ try {
   } else if (codex && codex.codexApproval === "pending-or-unknown") {
     console.error(
       "\n[prism] Codex hook installed but NOT yet trusted — Codex silently skips it until you approve it once:\n" +
-      "[prism]   codex  ->  /hooks  ->  BOTH entries ending prism-route/on_prompt.py (UserPromptSubmit + SessionStart)  ->  press t\n",
+      `[prism]   codex  ->  /hooks  ->  ${HOOK_TRUST_ENTRIES}  ->  press t\n`,
     );
   }
 } catch {

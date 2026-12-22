@@ -126,8 +126,10 @@ export async function sessionDetectDriftHandler(args: unknown): Promise<DriftRes
       return fail(`session_detect_drift: the portal's answer for "${args.project}" is not a drift answer for this project and scope; no verdict is shown. Try again later.`);
     }
     const portalManaged = check.scoped && reminderOwner === "portal" && Object.hasOwn(answer, "goal_revision");
+    // A check that could not judge and names no reason still counts; the next reminder line says it gave no verdict.
+    const noVerdict = answer.alignment_status === "not_evaluated" && !answer.reason;
     return { content: [{ type: "text", text }], driftCredit: check.scoped && !portalManaged,
-      driftPortalManaged: portalManaged, driftProject: args.project };
+      driftPortalManaged: portalManaged, driftProject: args.project, ...(noVerdict ? { driftNoVerdict: true } : {}) };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     debugLog(`[session_detect_drift] Failed: ${message}`);

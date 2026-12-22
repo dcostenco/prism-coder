@@ -28,12 +28,13 @@ import { invokeClawAgent } from './clawInvocation.js';
 import { PRISM_DARK_FACTORY_POLL_MS, PRISM_DARK_FACTORY_MAX_RUNTIME_MS, PRISM_USER_ID, PRISM_VERIFICATION_LAYERS, PRISM_VERIFICATION_DEFAULT_SEVERITY } from '../config.js';
 import { debugLog } from '../utils/logger.js';
 import { executeActions } from './actionExecutor.js';
+import { keepStart, keepTail } from './outputTail.js';
 import path from 'path';
 import fs from 'fs';
 import * as crypto from 'crypto';
 import { Gatekeeper } from '../verification/gatekeeper.js';
 import { VerificationRunner } from '../verification/runner.js';
-import { computeRubricHash, type ValidationResult, type VerificationConfig, type VerificationHarness } from '../verification/schema.js';
+import { computeRubricHash, type ValidationResult, type VerificationConfig, type VerificationHarness, type VerificationResult } from '../verification/schema.js';
 import { VerificationGateError } from '../errors.js';
 import { registerPipelineAuthority, isPipelineAuthorized, claimPipelineLease, FACTORY_LEASE_RENEW_MS } from './executionAuthority.js';
 import { claimFactoryPoll, readFactoryPollSnapshot, DEFAULT_FACTORY_LEASE_MS } from '../storage/configStorage.js';
@@ -59,6 +60,26 @@ let runnerInterval: ReturnType<typeof setInterval> | null = null;
 let tickInProgress = false;
 let startupRecoveryPending = true;
 const DISCOVERY_FOLLOW_INTERVAL_MS = 25;
+// Saved text keeps its end, where a test run reports what failed.
+const NOTES_LIMIT = 15_999;
+const FAILURE_LIMIT = 4_000;
+// The harness reports after the test output and must leave it its room (FAILED_OUTPUT in actionExecutor.ts).
+const CHECKS_LIMIT = 480;
+const CHECKS_SHOWN = 3;
+
+function failureText(prefix: string, detail: string): string {
+  return prefix + keepTail(detail, FAILURE_LIMIT - prefix.length);
+}
+
+/** Names the failed checks, the ones that stopped the run first. A critical check that was skipped counts as failed. */
+function failedCheckList({ severity_gate, assertion_results }: VerificationResult): string {
+  const failed = [...new Set([...severity_gate.failed_assertions, ...assertion_results.filter(a => !a.passed && !a.skipped)])];
+  const shown = failed.slice(0, CHECKS_SHOWN).map((check, _index, { length }) => {
+    const reason = check.error ?? check.skip_reason;
+    return `\n- ${keepStart(`${check.id}: ${check.description}${reason ? ` (${reason})` : ''}`, Math.floor(CHECKS_LIMIT / length))}`;
+  });
+  return shown.join('') + (failed.length > CHECKS_SHOWN ? `\n- and ${failed.length - CHECKS_SHOWN} more` : '');
+}
 
 // ─── Startup Initialization ──────────────────────────────────
 
@@ -404,6 +425,19 @@ async function executeStep(
 
   debugLog(`[DarkFactory] Executing step=${step} iter=${pipeline.iteration} pipeline=${pipeline.id}`);
 
+  // VERIFY has already decided the outcome, so closing the run needs no model.
+  // A failure still on record means no later VERIFY passed: it cannot complete.
+  if (step === 'FINALIZE') {
+    return {
+      iteration: pipeline.iteration,
+      step,
+      started_at: stepStart,
+      completed_at: stepStart,
+      success: !pipeline.error,
+      notes: pipeline.error || undefined,
+    };
+  }
+
   // Start heartbeat pulse during LLM execution
   const stopHeartbeat = startHeartbeatInterval(pipeline.id, pipeline.user_id, lease);
 
@@ -422,7 +456,8 @@ async function executeStep(
         started_at: stepStart,
         completed_at: new Date().toISOString(),
         success,
-        notes: resultText.slice(0, 2000),
+        // Never empty: the notes of the step before would then stand in for this step's answer.
+        notes: resultText.slice(0, 2000) || '(no output)',
       };
     }
 
@@ -680,7 +715,8 @@ async function runnerTick(): Promise<void> {
     if (pipeline.status === 'PENDING') {
       await storage.savePipeline({ ...pipeline, status:'RUNNING' });
       const promoted = await backend.getPipeline(pipeline.id, pipeline.user_id);
-      if (!promoted || promoted.status !== 'RUNNING') return;
+      // The row was read again: everything below must still belong to the approved job.
+      if (!promoted || promoted.status !== 'RUNNING' || !(await isPipelineAuthorized(promoted))) return;
       Object.assign(pipeline, promoted);
       if (heldLease.reclaimed) await heldLease.acknowledgeRecovery();
     }
@@ -806,7 +842,7 @@ async function runnerTick(): Promise<void> {
         await storage.savePipeline({
           ...pipeline,
           status: 'FAILED',
-          error: `Scope violation during EXECUTE: ${result.scopeViolation}`,
+          error: failureText('Scope violation during EXECUTE: ', result.scopeViolation),
         });
       } catch { /* Status guard */ }
 
@@ -837,6 +873,7 @@ async function runnerTick(): Promise<void> {
     if (currentStep === 'VERIFY' && spec.workingDirectory) {
       const harnessPath = path.join(path.resolve(spec.workingDirectory), 'verification_harness.json');
       if (fs.existsSync(harnessPath)) {
+        let failedChecks = '';
         try {
           const rawHarness = fs.readFileSync(harnessPath, 'utf8');
           const harnessData = JSON.parse(rawHarness);
@@ -866,7 +903,8 @@ async function runnerTick(): Promise<void> {
             layers: PRISM_VERIFICATION_LAYERS,
             config: vConfig,
           });
-          
+          failedChecks = failedCheckList(verificationResult);
+
           const coverageScore = verificationResult.total > 0 ? (verificationResult.total - verificationResult.skipped_count) / verificationResult.total : 0;
           const executedCount = verificationResult.total - verificationResult.skipped_count;
           const passRate = executedCount > 0 ? verificationResult.passed_count / executedCount : 0;
@@ -907,9 +945,11 @@ async function runnerTick(): Promise<void> {
 
           if (!canContinue) {
              result.success = false;
-             result.notes = (result.notes ? result.notes + '\n\n' : '') + `[GATE BLOCKED] Pipeline verification runner failed the security gate.`;
+             result.notes = (result.notes ? result.notes + '\n\n' : '') + `[GATE BLOCKED] Pipeline verification runner failed the security gate.${failedChecks}`;
           } else {
              result.success = result.success && validatedResult.passed;
+             // Without this the carried failure would read as the passing test output.
+             if (!validatedResult.passed) result.notes = `${result.notes ?? ''}\n[GATE] Verification harness did not pass.${failedChecks}`;
           }
         } catch (err: any) {
           if (err instanceof VerificationGateError) {
@@ -918,7 +958,7 @@ async function runnerTick(): Promise<void> {
               await storage.savePipeline({
                 ...pipeline,
                 status: 'FAILED',
-                error: `[GATE ABORT] ${err.message}`,
+                error: failureText('[GATE ABORT] ', `${result.notes ?? ''}\n${err.message}${failedChecks}`),
               });
             } catch { /* Status guard */ }
             await emitExperienceEvent(pipeline, 'failure', `[GATE ABORT] ${err.message}`);
@@ -926,7 +966,7 @@ async function runnerTick(): Promise<void> {
           } else {
             console.error(`[DarkFactory] Verification harness crash: ${err.message}`);
             result.success = false;
-            result.notes = `[GATE CRASH] Verification suite failed to execute: ${err.message}`;
+            result.notes = `${result.notes ?? ''}\n[GATE CRASH] Verification suite failed to execute: ${keepStart(String(err.message), CHECKS_LIMIT)}`;
           }
         }
       }
@@ -991,7 +1031,7 @@ async function runnerTick(): Promise<void> {
     if (nextStepInfo === null || currentStep === 'FINALIZE') {
       // Pipeline complete — determine final status
       const finalStatus: PipelineStatus = result.success ? 'COMPLETED' : 'FAILED';
-      const finalError = result.success ? null : `Pipeline ended at step=${currentStep}: ${result.notes?.slice(0, 500)}`;
+      const finalError = result.success ? null : failureText(`Pipeline ended at step=${currentStep}: `, result.notes ?? '');
 
       try {
         await storage.savePipeline({
@@ -1038,7 +1078,9 @@ async function runnerTick(): Promise<void> {
           eval_revisions: nextStepInfo.eval_revisions,
           last_heartbeat: new Date().toISOString(),
           contract_payload: updatedPayload,
-          notes: updatedNotes,
+          notes: updatedNotes && keepTail(updatedNotes, NOTES_LIMIT),
+          // What VERIFY found travels with the run until a later VERIFY passes.
+          ...(currentStep === 'VERIFY' && { error: result.success ? null : keepTail(result.notes ?? '', FAILURE_LIMIT) }),
         });
       } catch (err) {
         // Kill switch detection

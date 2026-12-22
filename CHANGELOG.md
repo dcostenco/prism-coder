@@ -2,6 +2,57 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.1 — 2026-12-22
+
+- A session keeps its Prism project and `conversation_id` when Claude Code or Codex compacts the conversation. The
+  prism-route hook stores both after each accepted Prism session call of the main session and gives them back above the
+  rules after a compaction, also without a paid plan. Before, only the rules came back, and a session whose summary
+  did not repeat the id saved under another one or was refused. This is hook version 6 with a third entry
+  (`PostToolUse`): run `prism connect --refresh --no-models` once and trust all three entries in Codex under `/hooks`.
+  The plugin alone does not install the hook. An older Prism that starts later, after a rollback or from a plugin still on
+  an earlier version, puts its own hook version back; the id is then not kept until 20.24.1 starts again.
+- The hourly drift reminder now also starts the answer of `session_save_ledger`, `session_save_handoff`,
+  `session_load_context`, `prism_infer` and `session_route_prompt` as one line, so it is not lost at the end of a long
+  answer or in a host that shows only the structured result (`prism_infer` carries it in `drift_reminder`). The line says
+  when the last check gave no verdict. After an hour in which no call reached a tracked conversation, a line says that
+  drift is not tracked (a process that has loaded no conversation says it only for an unknown `conversation_id`). The full
+  reminder block and JSON answers are unchanged.
+- Factory: a patch is applied when the working folder is a subfolder of a git repository. Before, it was reported as `ok`
+  and the file stayed unchanged. A patch that changes nothing is now an error. A patch without a final newline is
+  applied, and when git refuses a patch, the evaluation step sees git's reason instead of only an exit code. When the file
+  changes while its patch is prepared, the patch is refused and the change stays.
+- Factory, security: a patch can change only the file it names. It is applied to a copy in a temporary folder and only
+  the result is written back. Before, a second file section without a `diff --git` line, or a `copy to` or `rename to`
+  line, passed the check and could change, create or delete other files in the working folder, outside
+  `allowedWritePaths`. Not tried on Windows yet.
+- Factory, security: a waiting job is checked against the approval on this computer again after it has been marked as
+  running. Before, the job was read from the memory backend a second time and that answer was used unchecked for one
+  step. Whoever controlled that answer could replace the folder, the files and the test command of an approved job.
+- Dashboard, security: the iteration and the maximum iterations of a Factory job, the date of a saved image and the
+  status of a team member are always shown as text. Before, page code stored in one of these four values ran when the
+  dashboard showed it. Whoever could write to the same Supabase database, or controlled the memory backend's answers,
+  could place it there. Refresh a dashboard page that was already open during the update.
+- `scripts/prism-agent.mjs` (in the repository only, not in the npm package), security: `shell_run` accepts only named
+  options for git, vitest, jest and pytest and refuses a path that starts with `/`, `~` or `..`. Before, options such
+  as `git diff --output` could overwrite a file anywhere, and `git branch` could rename or remove branches. Git can
+  still show everything in its repository, also above the working folder.
+- Factory: a pipeline whose tests fail can now repair itself. The end of both output streams of the failed test command
+  is kept in the pipeline's `error` field and given to the next PLAN and EXECUTE prompts, marked as untrusted data; the
+  next passing verification clears it. Before, the next attempt never saw the failure. Test output therefore reaches the
+  model that runs the pipeline, and is not redacted.
+- Factory: a test command that prints a lot no longer fails for it (the limit was 32,000 bytes), a timed-out command
+  keeps what it had printed, and a process that keeps the output open after the command has failed or timed out no
+  longer stalls the runner. When a verification harness fails, blocks or aborts the run, the failure keeps the test
+  output and names up to three of the failed checks, starting with those that stopped the run.
+- Factory: the EXECUTE prompt says how a patch has to begin and when to write the whole file instead. Before, a model had
+  to guess it, and each patch without its `diff --git` line was refused and cost an attempt.
+- Factory: closing a verified pipeline makes no model call, so an unavailable model no longer turns a passed run into
+  `FAILED`. Pipeline status shows the end of a long failure, labelled **Last failure** while the pipeline still runs.
+  Restart every open Prism host after this update: an older process that shares the queue does not clear a recorded
+  failure, and such a run would end `FAILED` although its last verification passed.
+- GitHub tests Prism on Node 22 and 24 instead of 20 and 22, and the container image built from `Dockerfile` runs Node 22
+  instead of 20.
+
 ## 20.24.0 — 2026-12-21
 
 - Settings, Local AI: a **Coder thinking** choice (Auto, On or Off) for local coding calls on Ollama and oMLX that do not

@@ -292,7 +292,8 @@ const TOOLS = [
       name: "shell_run",
       description:
         "Run a safe, read-only shell command to verify code syntax or run tests. " +
-        "Allowed commands: node --check, python3 -c (syntax only), tsc --noEmit, npm test, pytest, cargo check, git log/status/diff.",
+        "Allowed commands: node --check, python3 -c (syntax only), tsc --noEmit, npm test, pytest, cargo check, git log/status/diff. " +
+        "Only common options are accepted, and no path that starts with /, ~ or '..'.",
       parameters: {
         type: "object",
         properties: {
@@ -505,6 +506,28 @@ const SHELL_BINARIES = Object.freeze({
   npm: "npm", npx: "npx", pytest: "pytest", cargo: "cargo", git: "git",
 });
 
+// git, vitest, jest and pytest also have options that write, rename or load files anywhere
+// (--output, --config, -p), so an option is refused unless it is named here.
+const SHELL_OPTIONS = Object.freeze({
+  git: /^(?:--|--(?:oneline|stat|numstat|shortstat|name-only|name-status|patch|graph|decorate|all|follow|cached|staged|short|porcelain|branch|no-color|word-diff)|--(?:since|until|author|grep|format|pretty|max-count)=\S+|-(?:[pswbn]|sb|n?\d+))$/,
+  "git branch": /^(?:--(?:list|all|remotes|show-current|no-color)|-(?:a|r|vv?))$/,
+  vitest: /^(?:--run|--reporter=(?:default|verbose|dot)|-t)$/,
+  jest: /^(?:--(?:runInBand|verbose|silent)|-[it])$/,
+  pytest: /^(?:-(?:q|x|s|k|m|vv?)|--maxfail=\d+|--tb=(?:short|long|line|native|no))$/,
+});
+// An absolute or parent path, or a file pytest would read further options from.
+const SHELL_OUTSIDE_PATH = /^(?:[/~@]|[A-Za-z]:)|(?:^|\/)\.\.(?:\/|$)/;
+
+/** The first argument that is not a named option or a word inside the working folder. */
+function refusedArgument(requested, argv) {
+  const tool = requested === "npx" ? argv[0] : requested === "git" && argv[0] === "branch" ? "git branch" : requested;
+  const options = SHELL_OPTIONS[tool];
+  if (!options) return undefined; // npm and cargo: the allowlist already names every word.
+  return (requested === "pytest" ? argv : argv.slice(1)).find((argument) =>
+    // A name after "git branch" would create a branch.
+    argument.startsWith("-") ? !options.test(argument) : tool === "git branch" || SHELL_OUTSIDE_PATH.test(argument));
+}
+
 export function shellRunTool(command) {
   const trimmed = command.trim();
   // A4: newlines are shell command separators not caught by regex flags — reject first
@@ -529,6 +552,8 @@ export function shellRunTool(command) {
     // what reaches execFileSync is always one of these constants.
     const file = SHELL_BINARIES[requested];
     if (!file) return `[shell_run error: executable not permitted — ${requested.slice(0, 40)}]`;
+    const refused = refusedArgument(requested, argv);
+    if (refused) return `[shell_run error: argument not allowed — ${refused.slice(0, 80)}]`;
     const output = execFileSync(file, argv, { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] });
     return output.trim() || "(no output)";
   } catch (err) {

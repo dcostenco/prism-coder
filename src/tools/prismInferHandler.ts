@@ -540,6 +540,8 @@ const POLICY_STATE_SCHEMA = {
 const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
     type: "object",
     properties: {
+        // Added by the server's dispatch, not by the handler: the overdue or untracked drift line, when one is due.
+        drift_reminder: { type: "string" },
         output: { type: "string" },
         backend: { type: "string" },
         model_picked: { type: ["string", "null"] },

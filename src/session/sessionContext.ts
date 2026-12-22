@@ -49,6 +49,8 @@ interface SessionState {
   driftStart?: number;
   /** Monotonic ms of the last COMPLETED scoped drift check, per project. The reminder reads the active project's. */
   driftChecks?: Map<string, number>;
+  /** Projects whose last completed check gave no verdict (`not_evaluated` with no `reason`): the one-line reminder says so. */
+  driftNoVerdict?: Set<string>;
   /** Projects whose current revision's check credit is owned by Portal. */
   portalManagedDrift?: Set<string>;
   /** Monotonic ms of the last plan refusal of the check, per project: defers the reminder an hour, no check credit. */
@@ -544,10 +546,14 @@ function sessionFor(conversationId: string, generation: number | undefined): Ses
  * project, scoped to this conversation (`evaluated` or `not_evaluated`). Only this resets the reminder, for that
  * project, for an hour.
  */
-export function noteCompletedDriftCheck(conversationId: string, project: string, generation: number | undefined): void {
+export function noteCompletedDriftCheck(
+  conversationId: string, project: string, generation: number | undefined, noVerdict = false,
+): void {
   const s = sessionFor(conversationId, generation);
   if (!s || s.portalManagedDrift?.has(project)) return;
   (s.driftChecks ??= new Map()).set(project, monotonicNow());
+  if (noVerdict) (s.driftNoVerdict ??= new Set()).add(project);
+  else s.driftNoVerdict?.delete(project);
   touch(conversationId, s);
 }
 
@@ -556,6 +562,7 @@ export function notePortalManagedDrift(conversationId: string, project: string, 
   if (!s) return;
   (s.portalManagedDrift ??= new Set()).add(project);
   s.driftChecks?.delete(project);
+  s.driftNoVerdict?.delete(project);
   s.driftRefusals?.delete(project);
   touch(conversationId, s);
 }
@@ -594,35 +601,61 @@ function reminderProject(project: string): string {
   return project.length > MAX_ECHOED_VALUE ? "the active project" : `project ${JSON.stringify(project)}`;
 }
 
+/** Longest project name the one-line reminder echoes, so the line stays short. */
+const MAX_LINE_PROJECT = 60;
+
 /**
- * The GATE 5 drift reminder, or "" when none is due: due once the session's reminder hour has run and an hour has
- * passed since the last completed check (or plan refusal) of the active project. Shown on the next eligible
- * successful tool response, where the check can be satisfied. It names the project it is for.
+ * The project as the one-line reminder names it. That line is added after the output filter, so a name that could open
+ * a tag, break the line or hide text is not echoed at all.
  */
-export function getDriftReminder(conversationId: string | undefined): string {
+function lineProject(project: string): string {
+  return project.length > MAX_LINE_PROJECT || /[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(project)
+    ? "the active project" : JSON.stringify(project);
+}
+
+/**
+ * What is overdue for the session, or null: due once its reminder hour has run and an hour has passed since the last
+ * completed check (or plan refusal) of the active project. Both forms of the reminder come from this one decision.
+ */
+function overdueDrift(conversationId: string | undefined) {
   const effectiveId = conversationId || lastSeenConversationId;
-  if (!effectiveId) return "";
+  if (!effectiveId) return null;
 
   const s = liveSession(effectiveId);
-  if (!s || !s.contextLoaded || s.driftStart === undefined) return "";
+  if (!s || !s.contextLoaded || s.driftStart === undefined) return null;
   // No reminder it cannot clear: a project the drift check refuses (blank, or changed by the output filter), or a
   // conversation id the filter would change (a verdict echoing it could not be shown).
-  if (!s.project || !s.project.trim() || sanitizeMcpOutput(s.project) !== s.project) return "";
-  if (sanitizeMcpOutput(effectiveId) !== effectiveId) return "";
+  if (!s.project || !s.project.trim() || sanitizeMcpOutput(s.project) !== s.project) return null;
+  if (sanitizeMcpOutput(effectiveId) !== effectiveId) return null;
 
   const now = monotonicNow();
   const sessionAge = now - s.driftStart;
-  if (sessionAge < DRIFT_CHECK_INTERVAL_MS) return "";
+  if (sessionAge < DRIFT_CHECK_INTERVAL_MS) return null;
   const lastCheck = s.driftChecks?.get(s.project);
   const lastRefusal = s.driftRefusals?.get(s.project);
   const last = Math.max(lastCheck ?? -Infinity, lastRefusal ?? -Infinity);
-  if (Number.isFinite(last) && now - last < DRIFT_CHECK_INTERVAL_MS) return "";
+  if (Number.isFinite(last) && now - last < DRIFT_CHECK_INTERVAL_MS) return null;
 
-  const minutesSinceStart = Math.round(sessionAge / 60_000);
-  const since = Number.isFinite(last)
-    ? `${Math.round((now - last) / 60_000)} min since the last check or plan refusal, context loaded ${minutesSinceStart} min ago`
-    : `${minutesSinceStart} min since context load`;
-  const target = reminderProject(s.project);
+  return {
+    project: s.project,
+    minutesSinceStart: Math.round(sessionAge / 60_000),
+    minutesSinceLast: Number.isFinite(last) ? Math.round((now - last) / 60_000) : undefined,
+    noVerdict: s.driftNoVerdict?.has(s.project) === true,
+  };
+}
+
+/**
+ * The GATE 5 drift reminder, or "" when none is due (see overdueDrift). Shown on the next eligible successful tool
+ * response, where the check can be satisfied. It names the project it is for.
+ */
+export function getDriftReminder(conversationId: string | undefined): string {
+  const due = overdueDrift(conversationId);
+  if (!due) return "";
+
+  const since = due.minutesSinceLast !== undefined
+    ? `${due.minutesSinceLast} min since the last check or plan refusal, context loaded ${due.minutesSinceStart} min ago`
+    : `${due.minutesSinceStart} min since context load`;
+  const target = reminderProject(due.project);
   return (
     `\n\n[⏰ GATE 5 — DRIFT CHECK OVERDUE for ${target} (${since})]\n` +
     `Long-session drift protocol requires action NOW:\n` +
@@ -634,4 +667,48 @@ export function getDriftReminder(conversationId: string | undefined): string {
     `drift) keep working and check again later\n` +
     `This check is MANDATORY every 60 minutes. Do not skip.`
   );
+}
+
+/**
+ * The same reminder as one line, or "" when none is due. It goes first in an answer the agent reads, where the block
+ * at the end can be cut off or unread, so the command comes early and the project name last.
+ */
+export function getDriftLine(conversationId: string): string {
+  const due = overdueDrift(conversationId);
+  if (!due) return "";
+  const note = due.noVerdict ? "; last check: no verdict" : "";
+  return `[DRIFT CHECK OVERDUE, ${due.minutesSinceLast ?? due.minutesSinceStart} min${note}] ` +
+    "Now call session_save_ledger, then session_detect_drift with this conversation_id and the user's original goal. " +
+    `Project: ${lineProject(due.project)}`;
+}
+
+// ─── Calls that reach no tracked conversation ───────────────
+// A call that carries no id, or one with no live session, gets no reminder at all. One clock per process (monotonic)
+// lets such a run of calls say so, at most hourly.
+
+export const UNTRACKED_DRIFT_LINE = "[Drift is not tracked for this call. Call session_save_ledger with the conversation_id " +
+  "from session_bootstrap; if it is refused, follow the refusal.]";
+
+/** Monotonic ms of the first untracked call, or of the last time the line was shown; unset while calls are tracked. */
+let untrackedSince: number | undefined;
+
+/**
+ * Records one tool call and returns whether the untracked line is due. A call with a live session is tracked and clears
+ * the clock, as a successful bootstrap or load does (`loaded`). A call is untracked when its id has no live session, or
+ * when it has no id although this process has loaded a conversation.
+ */
+export function noteDriftCall(conversationId: string | undefined, loaded = false): boolean {
+  if (loaded || (conversationId !== undefined && getDriftGeneration(conversationId) !== undefined)) {
+    untrackedSince = undefined;
+    return false;
+  }
+  if (conversationId === undefined && lastSeenConversationId === undefined) return false;
+  const now = monotonicNow();
+  untrackedSince ??= now;
+  return now - untrackedSince >= DRIFT_CHECK_INTERVAL_MS;
+}
+
+/** Showing the untracked line, and nothing else, restarts its clock. */
+export function noteUntrackedLineShown(): void {
+  untrackedSince = monotonicNow();
 }
