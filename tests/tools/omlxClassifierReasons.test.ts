@@ -17,6 +17,15 @@ import { CLASSIFIER, GIB, WORKER, ask, answersAfter, classifierPool, claimsThenS
 
 // The dashboard test talks to a real local listener; the rig replaces the global fetch for the oMLX routes.
 const realFetch = globalThis.fetch;
+// Taken before any test fakes the timers, so it waits in real time while a simulated clock is on.
+const realSetTimeout = globalThis.setTimeout;
+const realPause = (ms: number) => new Promise<void>(resolve => { realSetTimeout(resolve, ms); });
+/** The first detection (which reads the server's settings files) takes this many real milliseconds longer. */
+const slowFirstDetect = (r: Rig, ms: number) => {
+    const detect = r.omlx.detect;
+    let first = ms > 0;
+    r.omlx.detect = async (...args) => { if (first) { first = false; await realPause(ms); } return detect(...args); };
+};
 let current: Rig | undefined;
 const servers: Server[] = [];
 const open = async (options: RigOptions = {}) => (current = await rig(options));
@@ -130,18 +139,25 @@ describe("the load allowance", () => {
 
 describe("a load that outlasts the admission window (simulated time)", () => {
     const FAKE = ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] as const;
-    /** Run the call while simulated time passes, giving real I/O (state files, sockets) event-loop turns between steps. */
+    /** Run the call while simulated time passes. Real I/O (state files, sockets) gets 5 real milliseconds per step: with event-loop
+     *  turns only, one slow file read used up every step, the call never ended and its in-process lease blocked the later tests. */
     const runFor = async (r: Rig, totalMs: number) => {
         const pending = r.run({ timeout_ms: 700_000 });
         let done = false;
         void pending.then(() => { done = true; }, () => { done = true; });
         for (let elapsed = 0; !done && elapsed < totalMs + 120_000; elapsed += 500) {
-            await new Promise(resolve => setImmediate(resolve));
+            await realPause(5);
             await vi.advanceTimersByTimeAsync(500);
         }
         return pending;
     };
     afterEach(() => { vi.useRealTimers(); });
+    it("waits for one slow real step (a 400 ms file read) instead of running out of simulated time", async () => {
+        vi.useFakeTimers({ toFake: [...FAKE] });
+        const r = await open({ classifier: answersAfter(130_000), pool: classifierPool("cold"), tuning: { classifierLoadTimeoutMs: 200_000, classifierReadTimeoutMs: 20_000 } });
+        slowFirstDetect(r, 400);
+        expect(await runFor(r, 200_000)).toMatchObject({ backend: "omlx", used_cloud: false });
+    });
     it("serves the verdict when the model loads before it claims, beyond 120 seconds but within the allowance", async () => {
         vi.useFakeTimers({ toFake: [...FAKE] });
         const r = await open({ classifier: answersAfter(130_000), pool: classifierPool("cold"), tuning: { classifierLoadTimeoutMs: 200_000, classifierReadTimeoutMs: 20_000 } });
@@ -384,18 +400,19 @@ describe("the standalone boundary", () => {
         expect(r.owned()).toHaveLength(0);
         expect(r.generations).toHaveLength(0);
     });
-    it("gives a cold classifier its load allowance on top of the read timeout when the caller sets no deadline (simulated time)", async () => {
+    it.each([0, 400])("gives a cold classifier its load allowance on top of the read timeout when the caller sets no deadline (simulated time, first real step %i ms slower)", async slowMs => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] });
         try {
             const r = await open({ classifier: claimsThenStalls, pool: classifierPool("cold") });
+            slowFirstDetect(r, slowMs);
             const pending = classifyOmlxBoundary("What could explain this change in behavior?", r.omlx, () => 30 * GIB);
-            // Saved settings are read through real I/O: give it event-loop turns while the clock stays still.
-            for (let turn = 0; turn < 400 && r.owned().length === 0; turn++) { await new Promise(resolve => setImmediate(resolve)); await vi.advanceTimersByTimeAsync(1); }
+            // Saved settings are read through real I/O: give it real time while the simulated clock barely moves.
+            for (let turn = 0; turn < 400 && r.owned().length === 0; turn++) { await realPause(5); await vi.advanceTimersByTimeAsync(1); }
             // The saved defaults (a 120 second allowance and a 90 second read timeout) leave room to start the read.
             expect(r.owned()).toHaveLength(1);
             let done = false;
             void pending.then(() => { done = true; });
-            for (let elapsed = 0; !done && elapsed < 400_000; elapsed += 500) { await new Promise(resolve => setImmediate(resolve)); await vi.advanceTimersByTimeAsync(500); }
+            for (let elapsed = 0; !done && elapsed < 400_000; elapsed += 500) { await realPause(5); await vi.advanceTimersByTimeAsync(500); }
             expect(await pending).toBe("ERROR");
             expect(r.owned()).toHaveLength(1);
         } finally { vi.useRealTimers(); }

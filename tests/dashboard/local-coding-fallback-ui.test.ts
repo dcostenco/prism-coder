@@ -20,7 +20,9 @@ interface Options { lists?: Record<string, string[]>; limit?: number; locked?: "
 function fixture(options: Options = {}) {
     let revision = "a".repeat(64);
     const posts: Array<{ path: string; body: any }> = [];
-    const state = { lists: { coder: [] as string[], reviewer: [] as string[], ...(options.lists ?? {}) }, tuning: { ...LOCAL_CODING_TUNING_DEFAULTS, ...(options.tuning ?? {}) }, saved: options.saved ?? null };
+    // A policy supplies no model: what it locks is the saved one. An environment override is a model of its own.
+    const saved = options.saved ?? (options.locked === 'policy' ? CLASSIFIER : null);
+    const state = { lists: { coder: [] as string[], reviewer: [] as string[], ...(options.lists ?? {}) }, tuning: { ...LOCAL_CODING_TUNING_DEFAULTS, ...(options.tuning ?? {}) }, saved };
     const inventory = options.inventory ?? [PRIMARY, ...MODELS, CLASSIFIER].map(id => ({ id, loaded: false, weightBytes: 6 * GIB, contextTokens: 32_768, residentEstimateBytes: 6 * GIB }));
     const html = options.fullDashboard ? renderDashboardHTML("test") : localCodingPanelHTML();
     const dom = new JSDOM(html, { url: "http://127.0.0.1", runScripts: "outside-only" }); windows.push(dom);
@@ -29,27 +31,27 @@ function fixture(options: Options = {}) {
         const path = String(url).replace("/api/local-coding", "");
         if (init?.method === "POST") {
             const body = JSON.parse(init.body); posts.push({ path, body });
-            if (body.revision !== revision) return reply({ error: "Preferences changed. Use Reload saved choices, then review and retry." }, false);
+            if (body.revision !== revision) return reply({ error: "Preferences changed." }, false);
             if (path === "/fallback-preferences") { state.lists = { coder: [], reviewer: [], ...body.fallbacks.omlx }; revision = "b".repeat(64); }
             else if (path === "/tuning-preferences") { state.tuning = { ...LOCAL_CODING_TUNING_DEFAULTS, ...body.tuning }; revision = "c".repeat(64); }
             else if (path === "/classifier-preference") { state.saved = body.model; revision = "d".repeat(64); }
             return reply({ saved: true });
         }
         if (path.startsWith("/image-models")) return reply({ settings: {}, discovered: { omlx: [], ollama: [] }, discoveryErrors: {}, availableMemoryBytes: 20 * GIB, canManage: true });
-        return reply({ settings: { backend: "omlx", source: "existing", models: { omlx: { coder: PRIMARY, reviewer: PRIMARY } } }, assignments: {}, revision,
+        return reply({ settings: { backend: "omlx", source: "existing", models: { omlx: { coder: PRIMARY, reviewer: PRIMARY } } }, assignments: {}, revision, revisions: Object.fromEntries(['models','roles','fallbacks','keepLoaded','tuning','classifier','ollamaClassifier'].map(key => [key, revision])),
             executionCatalog: { cloud: { status: "entitled" }, hosts: [] }, preference: { envOverride: null }, canManage: true,
             connection: { connected: true, control: true, model: PRIMARY, models: inventory.map(model => model.id) },
             discovered: { omlx: inventory, ollama: [] }, discoveryErrors: {}, availableMemoryBytes: 20 * GIB, requiredClassifier: CLASSIFIER,
             managed: { supported: true, installed: true, models: [], freeDiskGB: 100, job: null, server: { connected: true } },
             fallbacks: { value: { coder: state.lists.coder, reviewer: state.lists.reviewer }, invalid: options.invalid === true, limit: options.limit ?? 3, primaries: { coder: PRIMARY, reviewer: PRIMARY } },
             tuning: { value: state.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: options.tuningInvalid === true },
-            classifier: { saved: state.saved, effective: options.locked ? CLASSIFIER : state.saved, registered: [PRIMARY, ...MODELS, CLASSIFIER], qualified: [CLASSIFIER], unavailable: false, locked: options.locked ?? null } });
+            classifier: { saved: state.saved, effective: options.locked === 'environment' ? CLASSIFIER : state.saved, registered: [PRIMARY, ...MODELS, CLASSIFIER], qualified: [CLASSIFIER], unavailable: false, locked: options.locked ?? null } });
     };
     dom.window.eval(localCodingScript());
     const doc = dom.window.document, w = dom.window as any;
     const el = (id: string) => doc.getElementById(id) as HTMLElement;
     const items = (role: string) => [...doc.querySelectorAll(`#local-fallback-${role}-list li`)].map(li => li.firstElementChild!.textContent);
-    return { dom, w, posts, el, items, load: () => w.loadLocalCoding(true), setRevision: (value: string) => { revision = value; },
+    return { dom, w, posts, el, items, load: () => w.loadLocalCoding('reload'), setRevision: (value: string) => { revision = value; },
         add: (role: string, id: string) => { (el(`local-fallback-${role}-add`) as HTMLSelectElement).value = id; w.addLocalFallback(role); },
         button: (role: string, label: string, id: string) => doc.querySelector(`#local-fallback-${role}-list button[aria-label="${label} ${id}"]`) as HTMLButtonElement,
         save: () => w.saveLocalFallbacks({ preventDefault() {} }), state };
@@ -246,6 +248,19 @@ describe("safety model", () => {
         f.w.renderLocalClassifier({ canManage: true, discoveryErrors: { omlx: null }, classifier: { registered: [], qualified: [], saved: null, unavailable: false, locked: null } });
         expect(f.el("local-classifier-detail").textContent).toBe("");
     });
+    it("a lock shows the locked model and keeps the draft, which returns when the lock lifts", async () => {
+        const f = fixture({ saved: MODELS[1] });
+        await f.load();
+        const select = f.el("local-classifier-select") as HTMLSelectElement;
+        select.value = MODELS[0]; select.dispatchEvent(new f.w.Event("change", { bubbles: true }));
+        const classifier = { registered: [...MODELS, CLASSIFIER], qualified: [CLASSIFIER], saved: MODELS[1], effective: CLASSIFIER };
+        f.w.renderLocalClassifier({ canManage: true, classifier: { ...classifier, locked: "environment" } }, true); f.w.controlsLocalClassifier();
+        expect(select.value).toBe(CLASSIFIER);
+        expect(select.disabled).toBe(true);
+        f.w.renderLocalClassifier({ canManage: true, classifier: { ...classifier, effective: MODELS[1], locked: null } }, true); f.w.controlsLocalClassifier();
+        expect(select.value).toBe(MODELS[0]);
+        expect(select.disabled).toBe(false);
+    });
     it("does not post an empty choice", async () => {
         const f = fixture({ saved: null });
         await f.load();
@@ -315,7 +330,7 @@ describe("keep loaded", () => {
                 if (path === "/keep-loaded-preferences") for (const [id, entry] of Object.entries<any>(body.keepLoaded.omlx)) { if (entry.keepLoaded) value = { ...value, [id]: { keepLoaded: true } }; else { const { [id]: _drop, ...rest } = value; value = rest; } }
                 return { ok: true, json: async () => ({ saved: true }) } as Response; }
             if (path.startsWith("/image-models")) return { ok: true, json: async () => ({ settings: {}, discovered: { omlx: [], ollama: [] }, discoveryErrors: {}, availableMemoryBytes: 20 * GIB, canManage: true }) } as Response;
-            return { ok: true, json: async () => ({ settings: { backend: "omlx", source: "existing", models: { omlx: { coder: PRIMARY, reviewer: PRIMARY } } }, assignments: {}, revision: "a".repeat(64),
+            return { ok: true, json: async () => ({ settings: { backend: "omlx", source: "existing", models: { omlx: { coder: PRIMARY, reviewer: PRIMARY } } }, assignments: {}, revision: "0".repeat(64), revisions: { keepLoaded: "a".repeat(64) },
                 executionCatalog: { cloud: { status: "entitled" }, hosts: [] }, preference: { envOverride: null }, canManage: true,
                 connection: { connected: true, control: true, model: PRIMARY, models: [PRIMARY, KEPT] },
                 discovered: { omlx: [PRIMARY, KEPT].map(id => ({ id, loaded: false, weightBytes: 6 * GIB, contextTokens: 32_768 })), ollama: [] }, discoveryErrors: {}, availableMemoryBytes: 20 * GIB, requiredClassifier: CLASSIFIER,
@@ -328,7 +343,7 @@ describe("keep loaded", () => {
         dom.window.eval(localCodingScript());
         const w = dom.window as any, doc = dom.window.document;
         const boxes = () => [...doc.querySelectorAll<HTMLInputElement>("#local-keep-loaded-list input[type=checkbox]")];
-        return { w, doc, posts, boxes, load: () => w.loadLocalCoding(true), save: () => w.saveLocalKeepLoaded({ preventDefault() {} }) };
+        return { w, doc, posts, boxes, load: () => w.loadLocalCoding('reload'), save: () => w.saveLocalKeepLoaded({ preventDefault() {} }) };
     }
     it("a model the server does not list is shown disabled with its reason, unless it is already kept, which can still be released", async () => {
         const p = page({ "synthetic-page-gone": { keepLoaded: true } });
@@ -343,13 +358,15 @@ describe("keep loaded", () => {
         box("synthetic-page-gone").checked = false;
         await p.save();
         const post = p.posts.find(entry => entry.path === "/keep-loaded-preferences")!;
-        expect(post.body.keepLoaded.omlx).toEqual({ [PRIMARY]: { keepLoaded: false }, [KEPT]: { keepLoaded: false }, "synthetic-page-gone": { keepLoaded: false } });
+        // Only the release is sent; models that were not kept and are not ticked are left out.
+        expect(post.body.keepLoaded.omlx).toEqual({ "synthetic-page-gone": { keepLoaded: false } });
     });
     it("lists the installed Ollama models in their own list, with their own state and reasons, and saves them under the Ollama namespace", async () => {
         const p = page();
         await p.load();
         p.w.renderLocalKeepLoaded({ canManage: true, discovered: { omlx: [], ollama: [{ id: "synthetic-ollama-a-7b" }] }, discoveryErrors: {}, ollamaClassifier: { saved: "synthetic-ollama-gone-1b" },
-            keepLoaded: { value: {}, ollama: { "synthetic-ollama-kept-3b": { keepLoaded: true } } } });
+            keepLoaded: { value: {}, ollama: { "synthetic-ollama-kept-3b": { keepLoaded: true } } } }, false);
+        p.w.controlsLocalKeepLoaded();
         const boxes = [...p.doc.querySelectorAll<HTMLInputElement>("#local-keep-loaded-ollama-list input[type=checkbox]")];
         expect(boxes.map(box => box.getAttribute("data-model"))).toEqual(["synthetic-ollama-a-7b", "synthetic-ollama-gone-1b", "synthetic-ollama-kept-3b"]);
         expect(boxes.map(box => box.disabled)).toEqual([false, true, false]);
@@ -371,7 +388,7 @@ describe("keep loaded", () => {
         expect(p.boxes().every(box => !box.checked)).toBe(true);
         expect(p.doc.getElementById("local-keep-loaded-list")!.textContent).toContain("Keep loaded");
     });
-    it("shows a stored choice ticked, and saves every listed model with its own boolean, then reloads", async () => {
+    it("shows a stored choice ticked, saves the new tick and the release, then reloads", async () => {
         const p = page({ [KEPT]: { keepLoaded: true } });
         await p.load();
         expect(p.boxes().filter(box => box.checked).map(box => box.getAttribute("data-model"))).toEqual([KEPT]);

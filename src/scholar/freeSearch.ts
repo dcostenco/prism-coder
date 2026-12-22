@@ -29,7 +29,8 @@ export interface LocalArticle {
 type HtmlNode = DefaultTreeAdapterMap['node'];
 type HtmlElement = DefaultTreeAdapterMap['element'];
 
-// Result pages are read exactly as cheerio 1.x read them (Prism 20.23.0 and earlier), without its selector engine:
+// Result pages are read as cheerio 1.x read them (Prism 20.23.0 and earlier), without its selector engine. parse5 8.1
+// follows the HTML standard more closely on malformed pages (a foreign end tag, &#13; in a table).
 // parse5 with scripting enabled, so <noscript> holds raw text. Measured against cheerio 1.2.0 (css-select): a
 // page-level search reaches into <template> contents; a search inside a result reaches into them only when the result
 // sits directly in a <template>'s contents (its parent is not an element), otherwise it stops at them; text includes

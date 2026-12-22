@@ -1,6 +1,6 @@
 {
   "name": "prism-mcp-server",
-  "version": "20.23.2",
+  "version": "20.24.0",
   "mcpName": "io.github.dcostenco/prism-coder",
   "description": "Persistent session memory for AI coding agents that never leaves your machine — including the on-device model that reasons over it. Restores your prior decisions, open TODOs, and changed files across sessions; adds associative recall of related past work, semantic drift detection, and local inference. Local-first by default. Works with Claude Code, Cursor, and Codex.",
   "module": "index.ts",
@@ -11,6 +11,9 @@
     "prism-coder": "dist/server.js",
     "prism-mcp-server": "dist/server.js",
     "prism-import": "dist/utils/universalImporter.js"
+  },
+  "engines": {
+    "node": "^22.13.0 || >=24.0.0"
   },
   "files": [
     "dist",
@@ -59,7 +62,7 @@
   "devDependencies": {
     "@huggingface/transformers": "4.3.2",
     "@types/bun": "latest",
-    "@types/jsdom": "^28.0.1",
+    "@types/jsdom": "^28.0.3",
     "@types/mozilla-readability": "^0.2.1",
     "@types/turndown": "^5.0.6",
     "dotenv": "^17.4.2",
@@ -106,7 +109,7 @@
     "jsdom": "^29.0.1",
     "openai": "^6.32.0",
     "p-limit": "^7.3.0",
-    "parse5": "^7.3.0",
+    "parse5": "^8.1.1",
     "postcss": "8.5.23",
     "quickjs-emscripten": "^0.32.0",
     "smol-toml": "^1.7.1",
