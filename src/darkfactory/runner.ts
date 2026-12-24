@@ -36,7 +36,7 @@ import { Gatekeeper } from '../verification/gatekeeper.js';
 import { VerificationRunner } from '../verification/runner.js';
 import { computeRubricHash, type ValidationResult, type VerificationConfig, type VerificationHarness, type VerificationResult } from '../verification/schema.js';
 import { VerificationGateError } from '../errors.js';
-import { registerPipelineAuthority, isPipelineAuthorized, claimPipelineLease, FACTORY_LEASE_RENEW_MS } from './executionAuthority.js';
+import { registerPipelineAuthority, isPipelineAuthorized, claimPipelineLease, readPipelineRecord, FACTORY_LEASE_RENEW_MS, STOPPED_ON_SERVER, type PipelineRecord } from './executionAuthority.js';
 import { claimFactoryPoll, readFactoryPollSnapshot, DEFAULT_FACTORY_LEASE_MS } from '../storage/configStorage.js';
 
 type ExecutionLease = NonNullable<Awaited<ReturnType<typeof claimPipelineLease>>>;
@@ -66,6 +66,11 @@ const FAILURE_LIMIT = 4_000;
 // The harness reports after the test output and must leave it its room (FAILED_OUTPUT in actionExecutor.ts).
 const CHECKS_LIMIT = 480;
 const CHECKS_SHOWN = 3;
+// The executor gives up a command when its liveness check takes 5 seconds, so the runner has to stop waiting before that.
+const STATUS_READ_TIMEOUT_MS = 4_000;
+
+const isOpen = (status: PipelineStatus) => status === 'PENDING' || status === 'RUNNING';
+const isStopped = (status: PipelineStatus) => status === 'ABORTED' || status === 'FAILED';
 
 function failureText(prefix: string, detail: string): string {
   return prefix + keepTail(detail, FAILURE_LIMIT - prefix.length);
@@ -79,6 +84,57 @@ function failedCheckList({ severity_gate, assertion_results }: VerificationResul
     return `\n- ${keepStart(`${check.id}: ${check.description}${reason ? ` (${reason})` : ''}`, Math.floor(CHECKS_LIMIT / length))}`;
   });
   return shown.join('') + (failed.length > CHECKS_SHOWN ? `\n- and ${failed.length - CHECKS_SHOWN} more` : '');
+}
+
+// ─── What the server is asked and told ───────────────────────
+// The local record says how far a job is. The server shows the job and can stop it, nothing else.
+
+/** The job's row on the server now: null if there is none, undefined if there is no usable answer. */
+async function readServerRow(pipeline: PipelineState): Promise<PipelineState | null | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const row = await Promise.race([
+      getStorage().then(storage => storage.getPipeline(pipeline.id, pipeline.user_id)),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('no answer in time')), STATUS_READ_TIMEOUT_MS); }),
+    ]);
+    if (row && row.id !== pipeline.id) throw new Error('the answer is for another job');
+    return row;
+  } catch (error) {
+    console.error(`[DarkFactory] Status read failed for pipeline ${pipeline.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Asked while a step changes files or runs the test command. Only an explicit stop counts; a failed read does not. */
+async function mayContinue(pipeline: PipelineState, lease: ExecutionLease): Promise<boolean> {
+  if (!runnerInterval || !(await lease.isHeld())) return false;
+  const row = await readServerRow(pipeline);
+  // A stop counts from the first time it is seen, whatever the server says a moment later.
+  if (row && isStopped(row.status)) {
+    await endStoppedJob(lease, pipeline, row.status);
+    return false;
+  }
+  return !!runnerInterval && await lease.isHeld();
+}
+
+async function endStoppedJob(lease: ExecutionLease, job: PipelineState, status: PipelineStatus): Promise<void> {
+  // A lost lease records nothing, so its recovery mark has to stay.
+  if (!(await lease.isHeld())) return;
+  await lease.record({ ...job, status, error: STOPPED_ON_SERVER });
+  await lease.acknowledgeRecovery();
+  // The job is over: without its lease, every later lease check stops the step.
+  await lease.release();
+}
+
+/** The job has ended here and is still open on the server: send the end on the server's own row. */
+async function sendEnd(backend: StorageBackend, row: PipelineState, end: PipelineRecord): Promise<void> {
+  try {
+    await backend.savePipeline({ ...row, status: end.status, current_step: end.current_step, error: end.error });
+  } catch (error) {
+    console.error(`[DarkFactory] Could not send the end of pipeline ${row.id}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 // ─── Startup Initialization ──────────────────────────────────
@@ -105,14 +161,18 @@ async function recoverStalePipelines(storage: StorageBackend, runningPipelines?:
       if (!lease) continue;
       try {
         const live = await storage.getPipeline(pipeline.id, pipeline.user_id);
-        if (!live || live.status !== 'RUNNING' || !(await isPipelineAuthorized(live))) continue;
+        if (!live || live.id !== pipeline.id || live.status !== 'RUNNING' || !(await isPipelineAuthorized(live))) continue;
         if (!lease.reclaimed && !SafetyController.isHeartbeatLapsed(live)) continue;
         if (!(await lease.isHeld())) continue;
+        const error = 'Unexpected Server Termination: pipeline was RUNNING when server restarted.';
+        // An ended record is left to the main loop, which sends its end. An open one ends before the server is told.
+        const record = await readPipelineRecord(live.id);
+        if (record && !(isOpen(record.status) && await lease.record({ ...record, status: 'FAILED', error }))) continue;
         await storage.savePipeline({
           ...live,
           status: 'FAILED',
-          error: 'Unexpected Server Termination: pipeline was RUNNING when server restarted.',
-          current_step: pipeline.current_step,
+          error,
+          current_step: record?.current_step ?? pipeline.current_step,
         });
         pipeline.status = 'FAILED';
         await lease.acknowledgeRecovery();
@@ -182,14 +242,23 @@ async function sweepZombies(storage: StorageBackend, running: PipelineState[]): 
         if (!lease) continue;
         debugLog(`[DarkFactory] Zombie detected: pipeline ${pipeline.id} heartbeat lapsed.`);
 
+        let endedHere = false;
         try {
           const live = await storage.getPipeline(pipeline.id, pipeline.user_id);
-          if (!live || live.status !== 'RUNNING' || !SafetyController.isHeartbeatLapsed(live) || !(await lease.isHeld())) continue;
+          if (!live || live.id !== pipeline.id || live.status !== 'RUNNING' || !SafetyController.isHeartbeatLapsed(live) || !(await lease.isHeld())) continue;
+          const error = `Zombie pipeline: no heartbeat for ${SafetyController.HEARTBEAT_TIMEOUT_MS / 1000}s.`;
+          const record = await readPipelineRecord(live.id);
+          if (record) {
+            if (!(isOpen(record.status) && await lease.record({ ...record, status: 'FAILED', error }))) continue;
+            endedHere = true;
+          }
           await storage.savePipeline({
             ...live,
             status: 'FAILED',
-            error: `Zombie pipeline: no heartbeat for ${SafetyController.HEARTBEAT_TIMEOUT_MS / 1000}s.`,
+            error,
+            current_step: record?.current_step ?? live.current_step,
           });
+          endedHere = true;
           pipeline.status = 'FAILED';
           await lease.acknowledgeRecovery();
         } catch {
@@ -199,7 +268,7 @@ async function sweepZombies(storage: StorageBackend, running: PipelineState[]): 
         }
 
         // Emit failure experience event
-        await emitExperienceEvent(pipeline, 'failure', 'Pipeline zombie-swept due to heartbeat lapse.');
+        if (endedHere) await emitExperienceEvent(pipeline, 'failure', 'Pipeline zombie-swept due to heartbeat lapse.');
       }
     }
   } catch (err) {
@@ -220,6 +289,9 @@ async function emitExperienceEvent(
   outcome: string
 ): Promise<void> {
   try {
+    // A job that was stopped in the meantime has not failed.
+    const end = eventType === 'failure' && await readPipelineRecord(pipeline.id).catch(() => null);
+    if (end && end.status !== 'FAILED') return;
     const storage = await getStorage();
     const spec: PipelineSpec = JSON.parse(pipeline.spec);
 
@@ -578,11 +650,8 @@ async function executeStep(
 
     let observations: string[];
     try {
-      observations = await executeActions(parsed.actions, spec, async () => {
-        if (!runnerInterval || !(await lease.isHeld())) return false;
-        const live = await (await getStorage()).getPipeline(pipeline.id, pipeline.user_id);
-        return !!runnerInterval && await lease.isHeld() && live?.status === 'RUNNING' && live.current_step === pipeline.current_step;
-      }, async () => !!runnerInterval && await lease.isHeld());
+      observations = await executeActions(parsed.actions, spec, () => mayContinue(pipeline, lease),
+        async () => !!runnerInterval && await lease.isHeld());
     } catch (error) {
       return { iteration: pipeline.iteration, step, started_at: stepStart, completed_at: new Date().toISOString(), success: false, notes: String(error instanceof Error ? error.message : error) };
     }
@@ -625,7 +694,7 @@ async function runnerTick(): Promise<void> {
       ? await claimFactoryPoll(backend.factoryPollScope, PRISM_DARK_FACTORY_POLL_MS)
       : null;
     let candidates: PipelineState[] = [];
-    let selected: PipelineState | undefined;
+    let selected: { row: PipelineState; record: PipelineRecord } | undefined;
     if (backend.factoryPollScope && !poll) {
       // Followers may execute from shared discovery results. Discovery ownership
       // must never become an execution gate for another authorized host window.
@@ -683,11 +752,24 @@ async function runnerTick(): Promise<void> {
       }); }, FACTORY_LEASE_RENEW_MS);
       renewalInterval.unref();
       const live = await backend.getPipeline(candidate.id, candidate.user_id);
-      if (live && await isPipelineAuthorized(live) && ['PENDING','RUNNING'].includes(live.status)) {
-        selected = live;
-        break;
+      // The row must be the claimed job, as it was approved on this computer.
+      if (live && live.id === candidate.id && await isPipelineAuthorized(live)) {
+        let record = await readPipelineRecord(live.id);
+        // An older version wrote the receipt alone. Only a job that has not begun is taken over.
+        if (!record && live.status === 'PENDING') {
+          await registerPipelineAuthority({ id: live.id, project: live.project, user_id: live.user_id, started_at: live.started_at, spec: live.spec });
+          record = await readPipelineRecord(live.id);
+        }
+        if (isStopped(live.status)) {
+          await endStoppedJob(candidateLease, { ...live, ...record }, live.status);
+        } else if (record && isOpen(live.status)) {
+          if (isOpen(record.status)) {
+            selected = { row: live, record };
+            break;
+          }
+          await sendEnd(backend, live, record);
+        }
       }
-      if (live && ['FAILED','ABORTED','COMPLETED'].includes(live.status)) await candidateLease.acknowledgeRecovery();
       clearInterval(renewalInterval);
       renewalInterval = undefined;
       await candidateLease.release();
@@ -695,7 +777,9 @@ async function runnerTick(): Promise<void> {
     }
     if (!selected || !lease) return;
     const heldLease = lease;
-    const pipeline = selected;
+    const pipeline: PipelineState = { ...selected.row, ...selected.record };
+    const serverStatus = selected.row.status;
+    let rowRemoved = false;
     // Every persisted lifecycle/verification write must retain this process's
     // authority. File actions and the test command check the same lease below.
     const storage = new Proxy(backend, { get(target, key) {
@@ -704,21 +788,38 @@ async function runnerTick(): Promise<void> {
       if (!LEASED_STORAGE_WRITES.has(String(key))) return value.bind(target);
       return async (...args: unknown[]) => {
         if (!(await heldLease.isHeld()) || !(await isPipelineAuthorized(pipeline))) throw new Error('Factory execution lease lost');
-        return Reflect.apply(value, target, args);
+        if (key === 'savePipeline') {
+          // Record first: if it refuses, nothing is saved anywhere.
+          if (!(await heldLease.record(args[0] as PipelineState))) throw new Error('Factory execution lease lost');
+          // The store would insert a removed row again.
+          return rowRemoved ? undefined : Reflect.apply(value, target, args);
+        }
+        try {
+          return await Reflect.apply(value, target, args);
+        } catch (error) {
+          // This error reaches the notes, which the model reads: keep the server's text out.
+          console.error(`[DarkFactory] ${String(key)} failed: ${error instanceof Error ? error.message : String(error)}`);
+          throw new Error('The verification result could not be saved.');
+        }
       };
     } });
-    if (heldLease.reclaimed && pipeline.status === 'RUNNING') {
+    if (heldLease.reclaimed && (pipeline.status === 'RUNNING' || serverStatus === 'RUNNING')) {
       await storage.savePipeline({ ...pipeline, status:'FAILED', error:'Execution owner was lost; refusing to replay an unfinished step.' });
       await heldLease.acknowledgeRecovery();
       return;
     }
-    if (pipeline.status === 'PENDING') {
-      await storage.savePipeline({ ...pipeline, status:'RUNNING' });
-      const promoted = await backend.getPipeline(pipeline.id, pipeline.user_id);
-      // The row was read again: everything below must still belong to the approved job.
-      if (!promoted || promoted.status !== 'RUNNING' || !(await isPipelineAuthorized(promoted))) return;
-      Object.assign(pipeline, promoted);
+    if (pipeline.status === 'PENDING' || serverStatus === 'PENDING') {
+      // The one save that goes to the server first, so a PENDING record always means that nothing has run.
+      if (!(await heldLease.isHeld())) return;
       if (heldLease.reclaimed) await heldLease.acknowledgeRecovery();
+      pipeline.status = 'RUNNING';
+      await backend.savePipeline({ ...pipeline });
+      if (!(await heldLease.record(pipeline))) return;
+      const promoted = await backend.getPipeline(pipeline.id, pipeline.user_id);
+      // The row was read again: it must still be the approved job.
+      if (!promoted || promoted.id !== pipeline.id || promoted.status !== 'RUNNING' || !(await isPipelineAuthorized(promoted))) return;
+      pipeline.updated_at = promoted.updated_at;
+      pipeline.last_heartbeat = promoted.last_heartbeat;
     }
 
     // Poison Pill Guard: Parse spec with localized error handling.
@@ -818,21 +919,20 @@ async function runnerTick(): Promise<void> {
     if (!(await heldLease.isHeld())) return;
 
     // Heartbeat pulses persist their own optimistic version while the model runs.
-    // Re-read after stopping the pulse and rebase only onto the same live step;
-    // never carry a step result across an abort or another runner's advance.
-    const afterStep = await storage.getPipeline(pipeline.id, pipeline.user_id);
-    if (!afterStep || afterStep.status !== 'RUNNING') {
-      debugLog(`[DarkFactory] Step result discarded for ${pipeline.id}: pipeline is no longer RUNNING.`);
+    // Re-read after stopping the pulse; never carry a step result across a stop.
+    // The lease keeps other runners out, so nothing else in the row is compared.
+    const afterStep = await readServerRow(pipeline);
+    if (afterStep && isStopped(afterStep.status)) {
+      debugLog(`[DarkFactory] Step result discarded for ${pipeline.id}: pipeline was stopped.`);
+      await endStoppedJob(heldLease, pipeline, afterStep.status);
       return;
     }
-    if (afterStep.current_step !== pipeline.current_step ||
-        afterStep.iteration !== pipeline.iteration ||
-        (afterStep.eval_revisions ?? 0) !== (pipeline.eval_revisions ?? 0)) {
-      debugLog(`[DarkFactory] Step result discarded for ${pipeline.id}: pipeline advanced concurrently.`);
-      return;
+    if (afterStep?.status === 'RUNNING') {
+      pipeline.updated_at = afterStep.updated_at;
+      pipeline.last_heartbeat = afterStep.last_heartbeat;
     }
-    pipeline.updated_at = afterStep.updated_at;
-    pipeline.last_heartbeat = afterStep.last_heartbeat;
+    rowRemoved = afterStep === null;
+    if (!(await heldLease.isHeld())) return;
 
     // v7.3.1: Scope violation in EXECUTE step → immediate pipeline termination
     if ('scopeViolation' in result && result.scopeViolation) {
@@ -856,14 +956,13 @@ async function runnerTick(): Promise<void> {
         result.success = false;
         result.notes = 'Deterministic verification requires spec.testCommand.';
       } else try {
-        const verificationNotes = await executeActions([{ type: 'RUN_TEST', targetPath: '.', command: spec.testCommand }], spec, async () => {
-          if (!runnerInterval || !(await heldLease.isHeld())) return false;
-          const live = await (await getStorage()).getPipeline(pipeline.id, pipeline.user_id);
-          return !!runnerInterval && await heldLease.isHeld() && live?.status === 'RUNNING' && live.current_step === pipeline.current_step;
-        }, async () => !!runnerInterval && await heldLease.isHeld());
+        const verificationNotes = await executeActions([{ type: 'RUN_TEST', targetPath: '.', command: spec.testCommand }], spec,
+          () => mayContinue(pipeline, heldLease), async () => !!runnerInterval && await heldLease.isHeld());
         result.notes = `${result.notes || ''}\n${verificationNotes.join('\n')}`;
         result.success = true;
       } catch (error) {
+        // A stop is not a failed test.
+        if (!(await mayContinue(pipeline, heldLease))) return;
         result.success = false;
         result.notes = `Deterministic verification failed: ${error instanceof Error ? error.message : String(error)}`;
       }
@@ -974,13 +1073,17 @@ async function runnerTick(): Promise<void> {
 
     if (currentStep === 'PLAN_CONTRACT' && spec.workingDirectory && result.success && (result as any).contractPayload) {
       const contractPath = path.join(path.resolve(spec.workingDirectory), 'contract_rubric.json');
+      // A new file takes the name over, so a link of this name is replaced and never followed, on every system.
+      const newPath = `${contractPath}.${crypto.randomUUID()}`;
       try {
-        fs.writeFileSync(contractPath, JSON.stringify((result as any).contractPayload, null, 2), 'utf8');
+        fs.writeFileSync(newPath, JSON.stringify((result as any).contractPayload, null, 2), { encoding: 'utf8', flag: 'wx' });
+        fs.renameSync(newPath, contractPath);
         debugLog(`[DarkFactory] contract_rubric.json written to ${contractPath}`);
       } catch (writeErr: any) {
         // Disk/permissions error — fail the pipeline immediately so it doesn't
         // loop on PLAN_CONTRACT forever (each tick would re-attempt the write).
         debugLog(`[DarkFactory] Failed to write contract_rubric.json: ${writeErr.message}`);
+        try { fs.rmSync(newPath, { force: true }); } catch { /* the job fails with the first error */ }
         try {
           await storage.savePipeline({
             ...pipeline,
@@ -1048,7 +1151,9 @@ async function runnerTick(): Promise<void> {
           debugLog(`[DarkFactory] Kill switch activated for pipeline ${pipeline.id}: ${err.message}`);
           return;
         }
-        throw err;
+        // Once the record holds the end, only the server missed it: a later tick sends it.
+        if ((await readPipelineRecord(pipeline.id))?.status !== finalStatus) throw err;
+        console.error(`[DarkFactory] Final save failed for pipeline ${pipeline.id}: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       await emitExperienceEvent(

@@ -10,6 +10,7 @@ export const DASHBOARD_READ_MESSAGES = {
   projectUnavailable: 'Project data unavailable. Retry Inspect to refresh.',
   graphLoading: 'Loading graph…',
   graphUnavailable: 'Graph unavailable. Retry to refresh the selected filters.',
+  graphLibraryUnavailable: 'Graph unavailable. Reload the page to try again.',
   graphEmpty: 'No knowledge associations match these filters.',
   graphChooseProjectForQuiz: 'Choose a project in the graph filter to use Test Me.',
   graphSessions: 'sessions', graphStoredLinks: 'stored links',

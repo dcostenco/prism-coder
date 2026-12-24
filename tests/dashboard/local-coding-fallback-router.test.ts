@@ -15,7 +15,10 @@ const GIB = 1024 ** 3;
 // A model the installer data qualifies as a safety classifier; the other synthetic models below are not.
 const QUALIFIED = OMLX_CLASSIFIER_CATALOGUE()[0].id;
 const PRIMARY = "synthetic-router-primary";
-const CHOICES = ["synthetic-router-one", "synthetic-router-two", "synthetic-router-three"];
+const CHOICE_ONE = "synthetic-router-one";
+const CHOICE_TWO = "synthetic-router-two";
+const CHOICE_THREE = "synthetic-router-three";
+const CHOICES = [CHOICE_ONE, CHOICE_TWO, CHOICE_THREE];
 const OLLAMA_ONLY = JSON.stringify({ backend: "ollama", source: "existing" });
 const V2 = JSON.stringify({ backend: "omlx", source: "existing", models: { omlx: { coder: PRIMARY } } });
 const servers: Server[] = [];
@@ -106,9 +109,9 @@ describe("GET /api/local-coding carries the new records", () => {
     });
     it("reports the lists, the tuning with its bounds, and the classifier choice", async () => {
         const f = await load();
-        await storage.setSetting(keys.LOCAL_CODING_FALLBACKS_KEY, JSON.stringify({ omlx: { coder: [CHOICES[1], CHOICES[0]] } }));
+        await storage.setSetting(keys.LOCAL_CODING_FALLBACKS_KEY, JSON.stringify({ omlx: { coder: [CHOICE_TWO, CHOICE_ONE] } }));
         const data = await f.read();
-        expect(data.fallbacks).toMatchObject({ value: { coder: [CHOICES[1], CHOICES[0]] }, invalid: false, limit: 3, primaries: { coder: PRIMARY } });
+        expect(data.fallbacks).toMatchObject({ value: { coder: [CHOICE_TWO, CHOICE_ONE] }, invalid: false, limit: 3, primaries: { coder: PRIMARY } });
         expect(data.tuning).toMatchObject({ value: keys.LOCAL_CODING_TUNING_DEFAULTS, bounds: keys.LOCAL_CODING_TUNING_BOUNDS, reserveFloorBytes: 2 * GIB, invalid: false });
         expect(data.classifier).toMatchObject({ locked: null, registered: [PRIMARY, ...CHOICES], qualified: [QUALIFIED] });
         expect(JSON.stringify(data.classifier)).not.toContain("catalogue");
@@ -136,18 +139,18 @@ describe("POST /api/local-coding/fallback-preferences", () => {
     it("saves, keeps the order, and moves the revision", async () => {
         const f = await load();
         const before = (await f.read()).revisions.fallbacks;
-        const reply = await f.post("/api/local-coding/fallback-preferences", { fallbacks: { omlx: { coder: [CHOICES[2], CHOICES[0]], reviewer: [CHOICES[1]] } }, revision: before });
+        const reply = await f.post("/api/local-coding/fallback-preferences", { fallbacks: { omlx: { coder: [CHOICE_THREE, CHOICE_ONE], reviewer: [CHOICE_TWO] } }, revision: before });
         expect(reply.status).toBe(200);
-        expect(JSON.parse(await raw(keys.LOCAL_CODING_FALLBACKS_KEY))).toEqual({ omlx: { coder: [CHOICES[2], CHOICES[0]], reviewer: [CHOICES[1]] } });
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_FALLBACKS_KEY))).toEqual({ omlx: { coder: [CHOICE_THREE, CHOICE_ONE], reviewer: [CHOICE_TWO] } });
         expect(await raw("local_coding_config_v2")).toBe(V2);
         expect((await f.read()).revisions.fallbacks).not.toBe(before);
-        expect((await f.read()).fallbacks.value.coder).toEqual([CHOICES[2], CHOICES[0]]);
+        expect((await f.read()).fallbacks.value.coder).toEqual([CHOICE_THREE, CHOICE_ONE]);
     });
     it("answers a stale revision with 409 and changes nothing", async () => {
         const f = await load();
         const stale = (await f.read()).revisions.fallbacks;
         await storage.setSetting(keys.LOCAL_CODING_FALLBACKS_KEY, "{}");
-        const reply = await f.post("/api/local-coding/fallback-preferences", { fallbacks: { omlx: { coder: [CHOICES[0]] } }, revision: stale });
+        const reply = await f.post("/api/local-coding/fallback-preferences", { fallbacks: { omlx: { coder: [CHOICE_ONE] } }, revision: stale });
         expect(reply.status).toBe(409);
         expect(await raw(keys.LOCAL_CODING_FALLBACKS_KEY)).toBe("{}");
     });
@@ -155,18 +158,18 @@ describe("POST /api/local-coding/fallback-preferences", () => {
         const f = await load();
         const page = (await f.read()).revisions.fallbacks;
         await storage.setSetting(keys.LOCAL_CODING_TUNING_KEY, '{"maxFallbacks":2}');
-        await storage.setSetting(keys.OMLX_CLASSIFIER_MODEL_KEY, CHOICES[1]);
-        const reply = await f.post("/api/local-coding/fallback-preferences", { fallbacks: { omlx: { coder: [CHOICES[0]] } }, revision: page });
+        await storage.setSetting(keys.OMLX_CLASSIFIER_MODEL_KEY, CHOICE_TWO);
+        const reply = await f.post("/api/local-coding/fallback-preferences", { fallbacks: { omlx: { coder: [CHOICE_ONE] } }, revision: page });
         expect(reply.status).toBe(200);
-        expect(JSON.parse(await raw(keys.LOCAL_CODING_FALLBACKS_KEY))).toEqual({ omlx: { coder: [CHOICES[0]] } });
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_FALLBACKS_KEY))).toEqual({ omlx: { coder: [CHOICE_ONE] } });
     });
     it.each([
-        ["an unknown top-level key", { fallbacks: { omlx: { coder: [CHOICES[0]] } }, revision: "r", extra: true }],
+        ["an unknown top-level key", { fallbacks: { omlx: { coder: [CHOICE_ONE] } }, revision: "r", extra: true }],
         ["a missing fallbacks field", { revision: "r" }],
-        ["an unknown backend inside", { fallbacks: { ollama: { coder: [CHOICES[0]] } }, revision: "r" }],
-        ["an unknown role inside", { fallbacks: { omlx: { router: [CHOICES[0]] } }, revision: "r" }],
+        ["an unknown backend inside", { fallbacks: { ollama: { coder: [CHOICE_ONE] } }, revision: "r" }],
+        ["an unknown role inside", { fallbacks: { omlx: { router: [CHOICE_ONE] } }, revision: "r" }],
         ["a model the server does not list", { fallbacks: { omlx: { coder: ["synthetic-unlisted"] } }, revision: "r" }],
-        ["a bare array", [CHOICES[0]]],
+        ["a bare array", [CHOICE_ONE]],
     ])("refuses %s with 400 and changes nothing", async (_name, body) => {
         const f = await load();
         const revision = (await f.read()).revisions.fallbacks;
@@ -177,8 +180,8 @@ describe("POST /api/local-coding/fallback-preferences", () => {
     });
     it("refuses a model whose size or context the server does not report", async () => {
         const f = await load();
-        inventory = [{ id: CHOICES[0], loaded: false, weightBytes: 4 * GIB }, { id: CHOICES[1], loaded: false, contextTokens: 8192 }];
-        for (const model of [CHOICES[0], CHOICES[1]]) {
+        inventory = [{ id: CHOICE_ONE, loaded: false, weightBytes: 4 * GIB }, { id: CHOICE_TWO, loaded: false, contextTokens: 8192 }];
+        for (const model of [CHOICE_ONE, CHOICE_TWO]) {
             const reply = await f.post("/api/local-coding/fallback-preferences", { fallbacks: { omlx: { coder: [model] } }, revision: (await f.read()).revisions.fallbacks });
             expect(reply.status).toBe(400);
         }
@@ -232,7 +235,7 @@ describe("POST /api/local-coding/tuning-preferences", () => {
 describe("POST /api/local-coding/classifier-preference", () => {
     it("saves any registered model; the installer catalogue is not needed", async () => {
         const f = await load({}, OLLAMA_ONLY);
-        const id = CHOICES[1];
+        const id = CHOICE_TWO;
         expect(setup.OMLX_CLASSIFIER_CATALOGUE().map(model => model.id)).not.toContain(id);
         expect((await f.post("/api/local-coding/classifier-preference", { model: id, revision: (await f.read()).revisions.classifier })).status).toBe(200);
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe(id);
@@ -255,14 +258,14 @@ describe("POST /api/local-coding/classifier-preference", () => {
     it("keeps 409 for a stale revision", async () => {
         const f = await load({}, OLLAMA_ONLY);
         const stale = (await f.read()).revisions.classifier;
-        await storage.setSetting(keys.OMLX_CLASSIFIER_MODEL_KEY, CHOICES[1]);
-        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICES[0], revision: stale })).status).toBe(409);
+        await storage.setSetting(keys.OMLX_CLASSIFIER_MODEL_KEY, CHOICE_TWO);
+        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICE_ONE, revision: stale })).status).toBe(409);
     });
     it("refuses a direct post under an environment override, even with a registered ID, and changes nothing", async () => {
         const f = await load({ PRISM_OMLX_CLASSIFIER_MODEL: "synthetic-env-classifier" }, OLLAMA_ONLY);
         const data = await f.read();
         expect(data.classifier).toMatchObject({ locked: "environment", effective: "synthetic-env-classifier" });
-        const reply = await f.post("/api/local-coding/classifier-preference", { model: CHOICES[0], revision: data.revisions.classifier });
+        const reply = await f.post("/api/local-coding/classifier-preference", { model: CHOICE_ONE, revision: data.revisions.classifier });
         expect(reply.status).toBe(409);
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
     });
@@ -270,12 +273,12 @@ describe("POST /api/local-coding/classifier-preference", () => {
         const f = await load({ PRISM_OMLX_CLASSIFIER_POLICY_FILE: "/nonexistent/policy.txt", PRISM_OMLX_CLASSIFIER_POLICY_SHA256: "0".repeat(64) }, OLLAMA_ONLY);
         const data = await f.read();
         expect(data.classifier.locked).toBe("policy");
-        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICES[0], revision: data.revisions.classifier })).status).toBe(409);
+        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICE_ONE, revision: data.revisions.classifier })).status).toBe(409);
         expect(await raw(keys.OMLX_CLASSIFIER_MODEL_KEY)).toBe("<absent>");
     });
     it("refuses an extra field", async () => {
         const f = await load({}, OLLAMA_ONLY);
-        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICES[0], revision: (await f.read()).revisions.classifier, extra: 1 })).status).toBe(400);
+        expect((await f.post("/api/local-coding/classifier-preference", { model: CHOICE_ONE, revision: (await f.read()).revisions.classifier, extra: 1 })).status).toBe(400);
     });
 });
 
@@ -300,11 +303,11 @@ describe("the keep-loaded route", () => {
         expect(reply.status).toBe(200);
         const second = await f.read();
         expect(second.keepLoaded.value).toEqual({ [PRIMARY]: { keepLoaded: true } });
-        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: { [CHOICES[0]]: { keepLoaded: true } } }, revision: second.revisions.keepLoaded })).status).toBe(200);
-        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ omlx: { [PRIMARY]: { keepLoaded: true }, [CHOICES[0]]: { keepLoaded: true } } });
+        expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: { [CHOICE_ONE]: { keepLoaded: true } } }, revision: second.revisions.keepLoaded })).status).toBe(200);
+        expect(JSON.parse(await raw(keys.LOCAL_CODING_KEEP_LOADED_KEY))).toEqual({ omlx: { [PRIMARY]: { keepLoaded: true }, [CHOICE_ONE]: { keepLoaded: true } } });
         const third = await f.read();
         expect((await f.post("/api/local-coding/keep-loaded-preferences", { keepLoaded: { omlx: { [PRIMARY]: { keepLoaded: false } } }, revision: third.revisions.keepLoaded })).status).toBe(200);
-        expect((await f.read()).keepLoaded.value).toEqual({ [CHOICES[0]]: { keepLoaded: true } });
+        expect((await f.read()).keepLoaded.value).toEqual({ [CHOICE_ONE]: { keepLoaded: true } });
     });
     it("refuses an invalid body, a stale revision, a foreign origin and extra fields, and writes nothing", async () => {
         const f = await load();
@@ -350,11 +353,11 @@ describe("the Ollama safety model route", () => {
 
 describe("the page derives everything from one snapshot", () => {
     it.each([
-        ["a valid environment override", { PRISM_OMLX_CLASSIFIER_MODEL: CHOICES[2] }, CHOICES[0], { effective: CHOICES[2], locked: "environment" }],
-        ["an invalid environment override, never the saved model", { PRISM_OMLX_CLASSIFIER_MODEL: "not a model id" }, CHOICES[0],
+        ["a valid environment override", { PRISM_OMLX_CLASSIFIER_MODEL: CHOICE_THREE }, CHOICE_ONE, { effective: CHOICE_THREE, locked: "environment" }],
+        ["an invalid environment override, never the saved model", { PRISM_OMLX_CLASSIFIER_MODEL: "not a model id" }, CHOICE_ONE,
             { effective: null, locked: "environment", reason: "omlx_classifier_model_invalid", unavailable: false }],
-        ["an operator policy with a saved model", { PRISM_OMLX_CLASSIFIER_POLICY_FILE: "/nonexistent/policy.txt", PRISM_OMLX_CLASSIFIER_POLICY_SHA256: "0".repeat(64) }, CHOICES[0],
-            { effective: CHOICES[0], locked: "policy" }],
+        ["an operator policy with a saved model", { PRISM_OMLX_CLASSIFIER_POLICY_FILE: "/nonexistent/policy.txt", PRISM_OMLX_CLASSIFIER_POLICY_SHA256: "0".repeat(64) }, CHOICE_ONE,
+            { effective: CHOICE_ONE, locked: "policy" }],
         ["an operator policy without a saved model: policy supplies none", { PRISM_OMLX_CLASSIFIER_POLICY_FILE: "/nonexistent/policy.txt", PRISM_OMLX_CLASSIFIER_POLICY_SHA256: "0".repeat(64) }, undefined,
             { effective: null, locked: "policy", reason: "omlx_classifier_not_configured" }],
         ["a malformed saved value", {}, "not a model id", { effective: null, locked: null, reason: "omlx_classifier_not_configured", unavailable: false }],
@@ -370,9 +373,9 @@ describe("the page derives everything from one snapshot", () => {
     });
     it("the fallback primaries come from the role's oMLX assignment, else the saved coding model", async () => {
         const f = await load();
-        await storage.setSetting("execution_roles_v1", JSON.stringify({ coder: { runtime: "omlx", model: CHOICES[1] } }));
+        await storage.setSetting("execution_roles_v1", JSON.stringify({ coder: { runtime: "omlx", model: CHOICE_TWO } }));
         const data = await f.read();
-        expect(data.fallbacks.primaries).toEqual({ coder: CHOICES[1], reviewer: null });
+        expect(data.fallbacks.primaries).toEqual({ coder: CHOICE_TWO, reviewer: null });
         expect(Object.keys(data.revisions).sort()).toEqual(["classifier", "fallbacks", "keepLoaded", "models", "ollamaClassifier", "roles", "thinking", "tuning"]);
     });
     it("a valid backend override stays reported when preference resolution fails", async () => {

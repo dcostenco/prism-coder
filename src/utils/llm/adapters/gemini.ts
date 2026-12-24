@@ -37,9 +37,10 @@ import {
   TaskType,
   type EmbedContentRequest,
 } from "@google/generative-ai";
-import { GOOGLE_API_KEY } from "../../../config.js";
+import { GOOGLE_API_KEY, PRISM_FORCE_LOCAL, PRISM_STRICT_LOCAL_MODE } from "../../../config.js";
+import { getSettingSync } from "../../../storage/configStorage.js";
 import { debugLog } from "../../logger.js";
-import type { LLMProvider, TextGenerationOptions } from "../provider.js";
+import { explainMissingModel, type LLMProvider, type TextGenerationOptions } from "../provider.js";
 import { localDefaults } from "../../localDefaults.js";
 
 // ─── Model Constants ──────────────────────────────────────────────────────────
@@ -60,21 +61,28 @@ const EMBEDDING_DIMS = 768;                     // fixed output dims — must ma
 // The word-boundary snap prevents splitting mid-word or mid-surrogate-pair.
 const MAX_EMBEDDING_CHARS = 8000;
 
+const missing = (model: string, change = "set PRISM_TEXT_MODEL to another one, or change it in the job that named it") =>
+  (error: unknown): never => { throw explainMissingModel(error, "Gemini", model, change); };
+
 export class GeminiAdapter implements LLMProvider {
   // The underlying Google SDK client — initialized once per adapter instance.
   // The factory ensures only one adapter instance exists per process.
   private ai: GoogleGenerativeAI;
 
-  constructor() {
+  /** `savedKey: false` for the fallback: whoever saved a Google key but chose another provider did not choose this one. */
+  constructor({ savedKey = true } = {}) {
     // Fail fast at construction time rather than at the first API call.
     // The factory catches this error and falls back gracefully.
-    if (!GOOGLE_API_KEY) {
+    // Priority as for the other providers: dashboard setting → environment. Local-only modes never use a saved key.
+    const mayUseSaved = savedKey && !PRISM_FORCE_LOCAL && !PRISM_STRICT_LOCAL_MODE;
+    const apiKey = (mayUseSaved && getSettingSync("google_api_key", "").trim()) || GOOGLE_API_KEY?.trim();
+    if (!apiKey) {
       throw new Error(
         "GeminiAdapter requires GOOGLE_API_KEY. " +
-        "Set this environment variable to enable LLM features."
+        `Set this environment variable${mayUseSaved ? " or save a key in the dashboard (AI Providers)" : ""} to enable LLM features.`
       );
     }
-    this.ai = new GoogleGenerativeAI(GOOGLE_API_KEY);
+    this.ai = new GoogleGenerativeAI(apiKey);
   }
 
   // ─── Text Generation ─────────────────────────────────────────────────────
@@ -82,17 +90,18 @@ export class GeminiAdapter implements LLMProvider {
   async generateText(prompt: string, systemInstruction?: string, options?: TextGenerationOptions): Promise<string> {
     // getGenerativeModel() is lightweight — it just binds model name + options.
     // The HTTP call happens inside generateContent() below.
+    const name = options?.model || TEXT_MODEL();
     const model = this.ai.getGenerativeModel({
-      model: options?.model || TEXT_MODEL(),
+      model: name,
       // Only spread systemInstruction if provided — avoids sending an empty field
       // which could confuse some model versions.
       ...(systemInstruction ? { systemInstruction } : {}),
       ...(options?.json || options?.maxOutputTokens ? { generationConfig: { ...(options?.json ? { responseMimeType: "application/json" } : {}), ...(options?.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}) } } : {}),
     });
 
-    const result = options?.signal
-      ? await model.generateContent(prompt, { signal: options.signal })
-      : await model.generateContent(prompt);
+    const result = await (options?.signal
+      ? model.generateContent(prompt, { signal: options.signal })
+      : model.generateContent(prompt)).catch(missing(name));
 
     if (options?.requireCompleteResponse && result.response.candidates?.[0]?.finishReason !== "STOP") {
       throw new Error("[GeminiAdapter] Text generation did not complete.");
@@ -215,7 +224,7 @@ export class GeminiAdapter implements LLMProvider {
       outputDimensionality: EMBEDDING_DIMS,   // MRL truncation to 768 dims
     } as EmbedContentRequest;
 
-    const result = await model.embedContent(request);
+    const result = await model.embedContent(request).catch(missing(EMBEDDING_MODEL(), "update Prism: no setting chooses this model"));
     const values = result.embedding.values;
 
     // ── Dimension Enforcement ──────────────────────────────────────────────
@@ -252,7 +261,7 @@ export class GeminiAdapter implements LLMProvider {
     const result = await model.generateContent([
       { inlineData: { data: imageBase64, mimeType } },
       prompt,
-    ]);
+    ]).catch(missing(TEXT_MODEL()));
     return result.response.text();
   }
 
@@ -284,7 +293,7 @@ export class GeminiAdapter implements LLMProvider {
     const result = await model.generateContent([
       { inlineData: { data: imageBase64, mimeType } },
       prompt,
-    ]);
+    ]).catch(missing(TEXT_MODEL()));
     const raw = result.response.text().trim();
 
     // Some VLMs love to wrap with quotes or add "Here is the text:"

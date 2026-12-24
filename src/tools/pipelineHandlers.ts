@@ -27,7 +27,7 @@ import {
   isAbortPipelineArgs,
 } from './pipelineDefinitions.js';
 import { debugLog } from '../utils/logger.js';
-import { registerPipelineAuthority } from '../darkfactory/executionAuthority.js';
+import { registerPipelineAuthority, stopPipeline, withLocalRecord } from '../darkfactory/executionAuthority.js';
 import { keepTail } from '../darkfactory/outputTail.js';
 import { wakeFactoryPolling } from '../storage/configStorage.js';
 
@@ -155,9 +155,9 @@ export async function sessionCheckPipelineStatusHandler(args: unknown) {
 
   try {
     const storage = await getStorage();
-    const pipeline = await storage.getPipeline(pipeline_id, PRISM_USER_ID);
+    const row = await storage.getPipeline(pipeline_id, PRISM_USER_ID);
 
-    if (!pipeline) {
+    if (!row) {
       return {
         content: [{ type: "text" as const, text: `❌ Pipeline \`${pipeline_id}\` not found.` }],
         isError: true,
@@ -165,12 +165,14 @@ export async function sessionCheckPipelineStatusHandler(args: unknown) {
     }
 
     // Project filter — if specified, ensure pipeline belongs to the project
-    if (project && pipeline.project !== project) {
+    if (project && row.project !== project) {
       return {
         content: [{ type: "text" as const, text: `❌ Pipeline \`${pipeline_id}\` does not belong to project "${project}".` }],
         isError: true,
       };
     }
+
+    const pipeline = await withLocalRecord(pipeline_id, row);
 
     // Parse spec for display (safe — we handle parse failures)
     let objective = 'Unknown';
@@ -212,7 +214,9 @@ export async function sessionCheckPipelineStatusHandler(args: unknown) {
       lines.push(`| **${isTerminal ? 'Error' : 'Last failure'}** | ${detail.replaceAll('|', '\\|').replace(/\r\n?|\n/g, '<br>')} |`);
     }
 
-    if (!isTerminal) {
+    if (pipeline.status_note) {
+      lines.push(``, `*${pipeline.status_note}*`);
+    } else if (!isTerminal) {
       lines.push(``, `*Pipeline is still running. Poll again in 30-60 seconds.*`);
     }
 
@@ -241,10 +245,9 @@ export async function sessionAbortPipelineHandler(args: unknown) {
   const { pipeline_id } = args;
 
   try {
-    const storage = await getStorage();
-    const pipeline = await storage.getPipeline(pipeline_id, PRISM_USER_ID);
+    const outcome = await stopPipeline(pipeline_id, 'Manually aborted by user via session_abort_pipeline.', getStorage);
 
-    if (!pipeline) {
+    if (outcome.kind === 'not-found') {
       return {
         content: [{ type: "text" as const, text: `❌ Pipeline \`${pipeline_id}\` not found.` }],
         isError: true,
@@ -252,18 +255,17 @@ export async function sessionAbortPipelineHandler(args: unknown) {
     }
 
     // Already terminal?
-    if (['COMPLETED', 'FAILED', 'ABORTED'].includes(pipeline.status)) {
+    if (outcome.kind === 'ended') {
       return {
-        content: [{ type: "text" as const, text: `ℹ️ Pipeline \`${pipeline_id}\` is already in terminal state: **${pipeline.status}**. No action needed.` }],
+        content: [{ type: "text" as const, text: `ℹ️ Pipeline \`${pipeline_id}\` is already in terminal state: **${outcome.status}**. No action needed.` }],
       };
     }
 
-    // Abort — the status guard + kill switch in runner.ts will handle the rest
-    await storage.savePipeline({
-      ...pipeline,
-      status: 'ABORTED',
-      error: 'Manually aborted by user via session_abort_pipeline.',
-    });
+    if (outcome.kind === 'stopped-here') {
+      return {
+        content: [{ type: "text" as const, text: `🛑 Pipeline \`${pipeline_id}\` was stopped on this computer, the server will be told later.` }],
+      };
+    }
 
     debugLog(`[PipelineHandler] Pipeline ${pipeline_id} aborted by user.`);
 

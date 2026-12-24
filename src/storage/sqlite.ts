@@ -16,7 +16,8 @@
  * ═══════════════════════════════════════════════════════════════════
  */
 
-import { createClient, type Client, type InValue } from "@libsql/client";
+import type { Client, InValue } from "@libsql/client";
+import { openDatabase } from "./openDatabase.js";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -88,23 +89,12 @@ export class SqliteStorage implements StorageBackend {
 
     this.dbPath = resolvedPath;
 
-    this.db = createClient({
-      url: `file:${this.dbPath}`,
-    });
+    // Wait up to 5s for a lock: the background scheduler, watchdog, other host windows and test
+    // workers write to the same file. Foreign keys carry the ON DELETE CASCADE of memory_links.
+    this.db = openDatabase(this.dbPath, ["busy_timeout = 5000", "foreign_keys = ON"]);
 
     // Enable WAL mode for better concurrent read performance
     await this.db.execute("PRAGMA journal_mode=WAL");
-
-    // Wait up to 5s for a lock instead of failing instantly with SQLITE_BUSY.
-    // The background scheduler, watchdog, and test workers all write to the same
-    // DB; without this, transient write contention throws SQLITE_BUSY (flaky
-    // first-run E2E / CI). Mirrors configStorage.ts and inferMetricsLedger.ts,
-    // which already set this on their connections.
-    await this.db.execute("PRAGMA busy_timeout = 5000");
-
-    // v6.0: Enable foreign key enforcement — required for ON DELETE CASCADE
-    // in memory_links table. Without this, CASCADE is silently ignored.
-    await this.db.execute("PRAGMA foreign_keys = ON");
 
     // Run all migrations
     await this.runMigrations();

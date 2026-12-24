@@ -183,7 +183,7 @@ export function getLLMProvider(): LLMProvider {
     embedType = textType === "anthropic" ? "gemini" : textType;
 
     if (textType === "anthropic") {
-      console.info(
+      console.error(  // never stdout: that is the channel of the MCP protocol
         "[LLMFactory] text_provider=anthropic with embedding_provider=auto: " +
         "routing embeddings to GeminiAdapter (Anthropic has no native embedding API). " +
         "To use Voyage AI embeddings, set embedding_provider=voyage in the dashboard. " +
@@ -208,7 +208,7 @@ export function getLLMProvider(): LLMProvider {
     providerInstance = new TracingLLMProvider(composed, textType);
 
     if (textType !== embedType) {
-      console.info(
+      console.error(
         `[LLMFactory] Split provider: text=${sanitizeForLog(textType)}, embedding=${sanitizeForLog(embedType)}`
       );
     }
@@ -221,7 +221,9 @@ export function getLLMProvider(): LLMProvider {
       `[LLMFactory] Failed to initialise providers (text=${sanitizeForLog(textType)}, embed=${sanitizeForLog(embedType)}): ${sanitizeForLog(err instanceof Error ? err.message : String(err))}. ` +
       `Falling back to GeminiAdapter for text; embeddings keep their own provider.`
     );
-    const fallback = new GeminiAdapter();
+    let fallback: LLMProvider;
+    try { fallback = new GeminiAdapter({ savedKey: false }); }
+    catch { throw err; }   // no key for it either: the first error names the real cause
     const embeddings = { generateEmbedding: (...args: Parameters<LLMProvider["generateEmbedding"]>) => getEmbeddingProvider().generateEmbedding(...args) } as LLMProvider;
     providerInstance = new TracingLLMProvider(underSafetyPolicy(fallback, embeddings), "gemini");
   }

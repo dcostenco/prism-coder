@@ -240,7 +240,7 @@ export async function executeActions(actions: ActionPayload[], spec: PipelineSpe
       const content = patched ? patched.after : action.content;
       if (content === undefined || (action.type === "WRITE_FILE" && content.length > MAX_FILE)) throw new Error("WRITE_FILE content is invalid or too large");
       if (!(await stillRunning())) throw new Error("Pipeline stopped before file mutation");
-      const flags = fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW;
+      const flags = (patched ? fsConstants.O_RDWR : fsConstants.O_WRONLY) | fsConstants.O_NOFOLLOW;
       let handle;
       try { handle = await fs.open(target, flags); }
       catch (error: any) {
@@ -268,7 +268,18 @@ export async function executeActions(actions: ActionPayload[], spec: PipelineSpe
       try {
         if (!(await stillRunning())) throw new Error("Pipeline stopped before file mutation");
         // The whole file is written, so an edit saved since the patch read it would be lost.
-        if (patched && !patched.before.equals(await fs.readFile(target))) throw new Error("PATCH_FILE target changed while the patch was prepared");
+        if (patched) {
+          // An editor may save by putting a new file under the name, so the name must still lead to the open file.
+          const named = await fs.stat(target, { bigint: true }).catch((error: any) => { if (error.code !== 'ENOENT') throw error; });
+          const opened = await handle.stat({ bigint: true });
+          // Asked by name, Windows can answer another drive number than for the open file.
+          const sameFile = named?.ino === opened.ino && (process.platform === 'win32' || named.dev === opened.dev);
+          // The text comes last, right before the write: one byte more than expected shows an added line, and reading at
+          // a position lets the write still start at 0.
+          const now = Buffer.alloc(patched.before.length + 1);
+          const { bytesRead } = await handle.read(now, 0, now.length, 0);
+          if (!sameFile || !patched.before.equals(now.subarray(0, bytesRead))) throw new Error("PATCH_FILE target changed while the patch was prepared");
+        }
         await handle.truncate(0);
         await handle.writeFile(content, "utf8");
       }

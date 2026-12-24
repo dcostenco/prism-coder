@@ -20,6 +20,13 @@ import { ACTR_SETTINGS_UNAVAILABLE, ACTR_UI } from '../utils/actrEnablement.js';
 import { localCodingPanelHTML, localCodingScript } from './localCodingUI.js';
 import { localDefaults } from "../utils/localDefaults.js";
 
+/** One exact version and the checksum of exactly that file. A wrong checksum turns the graph off for everybody. To change
+ *  the version: npm pack vis-network@X.Y.Z, then the base64 sha384 of package/standalone/umd/vis-network.min.js in it. */
+export const GRAPH_LIBRARY = {
+    url: 'https://unpkg.com/vis-network@10.1.7/standalone/umd/vis-network.min.js',
+    integrity: 'sha384-0X3aH0pV8htSY+aem8K/xXwuj2cOZ9bAKBSoqeEjsaADBkagvH/yszS+c5SsqEQw',
+};
+
 export function renderDashboardLocalOpenHTML(): string {
     return `<!DOCTYPE html>
 <html lang="en">
@@ -63,10 +70,10 @@ export function renderDashboardHTML(version: string): string {
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#0a0e1a">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin="anonymous">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" crossorigin="anonymous">
   <!-- Vis.js for Neural Graph (v2.3.0) -->
-  <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+  <script type="text/javascript" src="${GRAPH_LIBRARY.url}" integrity="${GRAPH_LIBRARY.integrity}" crossorigin="anonymous"></script>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -548,11 +555,6 @@ export function renderDashboardHTML(version: string): string {
       font-size: 0.7rem; font-weight: 600; text-transform: uppercase;
       letter-spacing: 0.1em; color: var(--accent-purple); margin: 1rem 0 0.5rem;
     }
-    .setting-saved {
-      font-size: 0.75rem; color: var(--accent-green); opacity: 0;
-      transition: opacity 0.3s; margin-left: 0.5rem;
-    }
-    .setting-saved.show { opacity: 1; }
     .boot-badge {
       font-size: 0.6rem; padding: 0.15rem 0.5rem; border-radius: 4px;
       background: rgba(245,158,11,0.15); color: var(--accent-amber);
@@ -1415,7 +1417,6 @@ export function renderDashboardHTML(version: string): string {
             oninput="clearTimeout(this._t); var self=this; this._t=setTimeout(function(){saveSetting('agent_name',self.value)},800)" />
         </div>
 
-        <span class="setting-saved" id="savedToast">Saved ✓</span>
         </div><!-- /spanel-settings -->
 
         <!-- Skills panel -->
@@ -1479,11 +1480,11 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
                 <div class="setting-label">Google API Key</div>
                 <div class="setting-desc">${DASHBOARD_READ_MESSAGES.directGeminiKey}</div>
               </div>
-              <input type="password" id="input-google-api-key"
+              <input type="password" id="input-google-api-key" autocomplete="new-password"
                 placeholder="AIza…"
                 style="padding: 0.2rem 0.5rem; background: var(--bg-hover); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.85rem; font-family: var(--font-mono); width: 180px;"
-                onchange="saveBootSetting('GOOGLE_API_KEY', this.value)"
-                oninput="clearTimeout(this._pt); var self=this; this._pt=setTimeout(function(){saveBootSetting('GOOGLE_API_KEY',self.value)},800)" />
+                onchange="if (this.value) saveKey('google_api_key', this)"
+                oninput="if (!this.value) saveKey('google_api_key', this)" />
             </div>
           </div>
 
@@ -1494,11 +1495,11 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
                 <div class="setting-label">API Key</div>
                 <div class="setting-desc">Leave blank for Ollama / LM Studio (local endpoints)</div>
               </div>
-              <input type="password" id="input-openai-api-key"
+              <input type="password" id="input-openai-api-key" autocomplete="new-password"
                 placeholder="sk-… (blank for Ollama)"
                 style="padding: 0.2rem 0.5rem; background: var(--bg-hover); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.85rem; font-family: var(--font-mono); width: 180px;"
-                onchange="saveBootSetting('openai_api_key', this.value)"
-                oninput="clearTimeout(this._pt); var self=this; this._pt=setTimeout(function(){saveBootSetting('openai_api_key',self.value)},800)" />
+                onchange="if (this.value) saveKey('openai_api_key', this)"
+                oninput="if (!this.value) saveKey('openai_api_key', this)" />
             </div>
             <div class="setting-row">
               <div>
@@ -1508,8 +1509,7 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
               <input type="text" id="input-openai-base-url"
                 placeholder="https://api.openai.com/v1"
                 style="padding: 0.2rem 0.5rem; background: var(--bg-hover); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.85rem; font-family: var(--font-mono); width: 220px;"
-                onchange="saveBootSetting('openai_base_url', this.value)"
-                oninput="clearTimeout(this._pu); var self=this; this._pu=setTimeout(function(){saveBootSetting('openai_base_url',self.value)},800)" />
+                onchange="saveBootSetting('openai_base_url', this.value)" />
             </div>
             <div class="setting-row">
               <div>
@@ -1531,11 +1531,11 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
                 <div class="setting-label">Anthropic API Key</div>
                 <div class="setting-desc">Required. Get yours at console.anthropic.com</div>
               </div>
-              <input type="password" id="input-anthropic-api-key"
+              <input type="password" id="input-anthropic-api-key" autocomplete="new-password"
                 placeholder="sk-ant-…"
                 style="padding: 0.2rem 0.5rem; background: var(--bg-hover); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.85rem; font-family: var(--font-mono); width: 200px;"
-                onchange="saveBootSetting('anthropic_api_key', this.value)"
-                oninput="clearTimeout(this._pa); var self=this; this._pa=setTimeout(function(){saveBootSetting('anthropic_api_key',self.value)},800)" />
+                onchange="if (this.value) saveKey('anthropic_api_key', this)"
+                oninput="if (!this.value) saveKey('anthropic_api_key', this)" />
             </div>
             <div class="setting-row">
               <div>
@@ -1593,7 +1593,6 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
             ${DASHBOARD_READ_MESSAGES.providerChoice}
           </div>
 
-          <span class="setting-saved" id="savedToastProviders">Saved ✓</span>
         </div><!-- /spanel-providers -->
 
         <!-- ─── Observability panel (v4.6.0 — OTel) ───────────────────────── -->
@@ -1624,7 +1623,7 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
             </div>
             <label class="toggle-switch">
               <input type="checkbox" id="input-otel-enabled"
-                onchange="saveBootSetting('otel_enabled', this.checked ? 'true' : 'false')">
+                onchange="saveCheckbox('otel_enabled', this)">
               <span class="slider"></span>
             </label>
           </div>
@@ -1639,8 +1638,7 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
               class="setting-input"
               placeholder="http://localhost:4318/v1/traces"
               style="flex: 1;"
-              onchange="saveBootSetting('otel_endpoint', this.value)"
-              oninput="clearTimeout(this._pt); var self=this; this._pt=setTimeout(function(){saveBootSetting('otel_endpoint',self.value)},800)" />
+              onchange="saveBootSetting('otel_endpoint', this.value)" />
           </div>
 
           <!-- Service name -->
@@ -1666,7 +1664,6 @@ Example:\n## Dev Rules\n- Always write tests first\n- Use TypeScript strict mode
        └─ llm.generate_embedding          [~200 ms]</pre>
           </div>
 
-          <span class="setting-saved" id="savedToastOtel">Saved ✓</span>
         </div><!-- /spanel-observability -->
 
 
@@ -1820,6 +1817,7 @@ function loadPipelines() {
             if (p.error) {
                 html += '<div style="font-size:0.72rem;color:var(--accent-rose);margin-top:0.35rem;padding:0.3rem 0.5rem;background:rgba(244,63,94,0.08);border-radius:4px">⚠ ' + (isActive ? 'Last failure: ' : '') + escapeHtml(p.error.slice(0, 200)) + '</div>';
             }
+            if (p.status_note) html += '<div style="font-size:0.72rem;color:var(--accent-amber);margin-top:0.35rem">' + escapeHtml(p.status_note) + '</div>';
             if (isActive) {
                 html += '<div style="margin-top:0.5rem"><button onclick="abortPipeline(this.dataset.id)" data-id="' + escapeHtml(p.id) + '" class="cleanup-btn" style="font-size:0.72rem">🛑 Abort Pipeline</button></div>';
             }
@@ -1827,8 +1825,8 @@ function loadPipelines() {
         }
         html += '</div>';
         list.innerHTML = html;
-        // Auto-poll if any pipeline is running
-        var hasActive = pipelines.some(function (p) { return p.status === 'RUNNING' || p.status === 'PENDING'; });
+        // Auto-poll if any pipeline is running or shows a note: a note can be true for a moment only
+        var hasActive = pipelines.some(function (p) { return p.status === 'RUNNING' || p.status === 'PENDING' || p.status_note; });
         clearInterval(factoryPollTimer);
         if (hasActive) {
             factoryPollTimer = setInterval(function () {
@@ -1849,11 +1847,11 @@ function loadPipelines() {
 function abortPipeline(id) {
     if (!confirm('Abort pipeline ' + id.slice(0, 8) + '…?'))
         return;
-    fetch('/api/pipelines/' + id + '/abort', { method: 'POST' })
+    fetch('/api/pipelines/' + encodeURIComponent(id) + '/abort', { method: 'POST' })
         .then(function (r) { return r.json(); })
         .then(function (data) {
         if (data.ok) {
-            showToast('Pipeline aborted');
+            showToast(data.message || 'Pipeline aborted');
             loadPipelines();
         }
         else {
@@ -2701,7 +2699,7 @@ function compactNow() {
                         loadAnalytics(project); // refresh stats
                     }
                     else {
-                        showToast('❌ Compaction failed', true);
+                        showToast('❌ ' + (d.error || 'Compaction failed'), true);
                     }
                     return [3 /*break*/, 6];
                 case 4:
@@ -3402,8 +3400,10 @@ function loadGraph() {
                     e_11 = _a.sent();
                     if (readSequence !== graphReadSequence) return [2 /*return*/];
                     console.error('Graph error', e_11);
-                    graphStatisticsElement(container).textContent = dashboardReadMessages.graphUnavailable;
-                    container.textContent = dashboardReadMessages.graphUnavailable;
+                    // Without its library only a new page load helps, not the refresh button.
+                    var problem = window.vis ? dashboardReadMessages.graphUnavailable : dashboardReadMessages.graphLibraryUnavailable;
+                    graphStatisticsElement(container).textContent = problem;
+                    container.textContent = problem;
                     return [3 /*break*/, 5];
                 case 5: return [2 /*return*/];
             }
@@ -3436,7 +3436,7 @@ function submitNodeEdit() {
                 case 2:
                     res = _a.sent();
                     if (!res.ok)
-                        throw new Error('Failed to update node');
+                        throw new Error('HTTP ' + res.status);
                     showToast(newId ? 'Node renamed successfully' : 'Node deleted successfully');
                     document.getElementById('nodeEditorPanel').style.display = 'none';
                     // Refresh graph and lists
@@ -3447,7 +3447,7 @@ function submitNodeEdit() {
                     return [3 /*break*/, 5];
                 case 3:
                     err_2 = _a.sent();
-                    showToast(err_2.message || 'Error updating node', true);
+                    showToast(notSavedText(err_2), true);
                     return [3 /*break*/, 5];
                 case 4:
                     btn.disabled = false;
@@ -3757,7 +3757,7 @@ function loadSkillForRole(role) {
 }
 function saveCurrentSkill() {
     return __awaiter(this, void 0, void 0, function () {
-        var role, content, e_14;
+        var role, content, res, e_14;
         return __generator(this, function (_a) {
             switch (_a.label) {
                 case 0:
@@ -3772,13 +3772,15 @@ function saveCurrentSkill() {
                             body: JSON.stringify({ role: role, content: content })
                         })];
                 case 2:
-                    _a.sent();
+                    res = _a.sent();
+                    if (!res.ok)
+                        throw new Error('HTTP ' + res.status);
                     _skillsCache[role] = content;
-                    showFixedToast('✅ Skill saved for ' + role, true);
+                    showFixedToast('Skill saved for ' + role, true);
                     return [3 /*break*/, 4];
                 case 3:
                     e_14 = _a.sent();
-                    showFixedToast('❌ Save failed', false);
+                    showToast(notSavedText(e_14), true);
                     return [3 /*break*/, 4];
                 case 4: return [2 /*return*/];
             }
@@ -3787,7 +3789,7 @@ function saveCurrentSkill() {
 }
 function clearCurrentSkill() {
     return __awaiter(this, void 0, void 0, function () {
-        var role, e_15;
+        var role, res, e_15;
         return __generator(this, function (_a) {
             switch (_a.label) {
                 case 0:
@@ -3797,15 +3799,17 @@ function clearCurrentSkill() {
                     _a.trys.push([1, 3, , 4]);
                     return [4 /*yield*/, fetch('/api/skills/' + role, { method: 'DELETE' })];
                 case 2:
-                    _a.sent();
+                    res = _a.sent();
+                    if (!res.ok)
+                        throw new Error('HTTP ' + res.status);
                     document.getElementById('skillTextarea').value = '';
                     document.getElementById('skillCharCount').textContent = '0 chars';
                     _skillsCache[role] = '';
-                    showFixedToast('🗑️ Skill cleared for ' + role, true);
+                    showFixedToast('Skill cleared for ' + role, true);
                     return [3 /*break*/, 4];
                 case 3:
                     e_15 = _a.sent();
-                    showFixedToast('❌ Clear failed', false);
+                    showToast(notSavedText(e_15), true);
                     return [3 /*break*/, 4];
                 case 4: return [2 /*return*/];
             }
@@ -3897,7 +3901,7 @@ function loadAiProviderSettings() {
                     refreshAnthropicWarning(textProvider, embedProvider);
                     gKey = document.getElementById('input-google-api-key');
                     if (gKey)
-                        gKey.placeholder = s.GOOGLE_API_KEY ? '(key saved — paste to update)' : 'AIza…';
+                        gKey.placeholder = s.google_api_key ? '(key saved — paste to update)' : 'AIza…';
                     aKey = document.getElementById('input-anthropic-api-key');
                     if (aKey)
                         aKey.placeholder = s.anthropic_api_key ? '(key saved — paste to update)' : 'sk-ant-…';
@@ -4220,11 +4224,45 @@ function toggleBootSetting(key, el) {
 var DARK_FACTORY_SETTINGS_UNAVAILABLE_MESSAGE = ${JSON.stringify(DARK_FACTORY_SETTINGS_UNAVAILABLE)};
 var ACTR_SETTINGS_UNAVAILABLE_MESSAGE = ${JSON.stringify(ACTR_SETTINGS_UNAVAILABLE)};
 var DARK_FACTORY_RESTART_MESSAGE = 'Saved. Restart your AI client for this to take effect.';
+// A key is saved when the person leaves the field, and removed when the field was emptied: an empty field that is empty
+// again is no change for the browser. The page always asks first: the field never shows a saved key, which another window
+// may have saved, and a browser or a password manager can fill in a password that must not be stored as a key and sent to
+// a provider. What appears in a tab that is not open cannot come from the person at all.
+function saveKey(key, field) {
+    var value = field.value, saved = field.placeholder.indexOf('(key saved') === 0;
+    if (!value && !saved)
+        return;
+    if (field.closest('.s-tab-panel:not(.active)') || !confirm(!value ? 'Remove the saved key?' : saved ? 'Replace the saved key?' : 'Save this key?')) {
+        field.value = '';
+        return;
+    }
+    saveSetting(key, value).then(function (ok) {
+        if (!ok)
+            return;
+        field.placeholder = value ? '(key saved — paste to update)' : '(no key saved)';
+        showToast(DARK_FACTORY_RESTART_MESSAGE);
+    });
+}
+function saveCheckbox(key, box) {
+    saveSetting(key, box.checked ? 'true' : 'false').then(function (ok) {
+        if (ok)
+            showToast(DARK_FACTORY_RESTART_MESSAGE);
+        else
+            box.checked = !box.checked; // rollback on failure
+    });
+}
 function saveBootSetting(key, value) {
     saveSetting(key, value).then(function (ok) {
         if (ok)
             showToast('Saved. Restart your AI client for this to take effect.');
     });
+}
+// Why a change was not stored, in the same words on every tab.
+function notSavedText(error) {
+    return error.message === 'HTTP 400' ? '⚠️ Not saved: this value is not accepted'
+        : error.message === 'HTTP 401' ? '⚠️ Not saved: reload the page and sign in, or run the command prism dashboard'
+            : error.message === 'HTTP 403' ? '⚠️ Not saved: set PRISM_DASHBOARD_ORIGIN to the address in the browser'
+                : '⚠️ Save failed — check server connection';
 }
 function saveSetting(key, value) {
     return __awaiter(this, void 0, void 0, function () {
@@ -4252,7 +4290,7 @@ function saveSetting(key, value) {
                 case 2:
                     e_21 = _a.sent();
                     console.error('Setting save failed:', e_21);
-                    showToast('⚠️ Save failed — check server connection', true);
+                    showToast(notSavedText(e_21), true);
                     return [2 /*return*/, false];
                 case 3: return [2 /*return*/];
             }
@@ -4266,12 +4304,6 @@ function saveSetting(key, value) {
  */
 function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme || 'dark');
-}
-function showToast(msg) {
-    var toast = document.getElementById('savedToast');
-    toast.textContent = msg || 'Saved ✓';
-    toast.classList.add('show');
-    setTimeout(function () { toast.classList.remove('show'); }, 2000);
 }
 // ─── Hivemind Radar (v5.3 — Health Watchdog) ───
 var hivemindRefreshTimer = null;
@@ -4663,7 +4695,7 @@ function triggerWebScholar() {
                     return [4 /*yield*/, res.json()];
                 case 3:
                     data = _a.sent();
-                    showFixedToast(data.message || (data.ok ? 'Scholar triggered.' : 'Scholar failed.'), data.ok);
+                    showFixedToast(data.message || data.error || (data.ok ? 'Scholar triggered.' : 'Scholar failed.'), data.ok);
                     return [3 /*break*/, 6];
                 case 4:
                     e_25 = _a.sent();
@@ -4793,10 +4825,7 @@ function cleanupIssues() {
     });
 }
 function showFixedToast(msg, ok) {
-    var t = document.getElementById('fixedToast');
-    t.textContent = (ok === false ? '❌ ' : '✅ ') + msg;
-    t.classList.add('show');
-    setTimeout(function () { t.classList.remove('show'); }, 3500);
+    showToast((ok === true ? '✅ ' : '❌ ') + msg, ok !== true);
 }
 // ─── PWA Service Worker Registration ───
 if ('serviceWorker' in navigator) {

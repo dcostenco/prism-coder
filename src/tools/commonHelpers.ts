@@ -3,8 +3,10 @@
 export const SENTINEL_START = "<!-- PRISM:AUTO-RULES:START -->";
 export const SENTINEL_END = "<!-- PRISM:AUTO-RULES:END -->";
 
+import { redactUrl, WEB_ADDRESS_SETTINGS } from "../utils/redactUrl.js";
+
 export const REDACT_PATTERNS = [
-  /api_key/i, /apikey/i, /secret/i, /password/i, /token/i, /jwt/i, /auth/i, /credential/i
+  /api_key/i, /apikey/i, /^supabase.*_key$/i, /secret/i, /password/i, /token/i, /jwt/i, /auth/i, /credential/i
 ];
 
 /**
@@ -63,7 +65,7 @@ export function redactSettings(settings: Record<string, string>): Record<string,
   const redacted: Record<string, string> = Object.create(null);
   for (const [k, v] of Object.entries(settings || {})) {
     if (typeof k !== "string" || k === "__proto__" || k === "constructor" || k === "prototype") continue;
-    redacted[k] = REDACT_PATTERNS.some(p => p.test(k)) ? "**REDACTED**" : v;
+    redacted[k] = REDACT_PATTERNS.some(p => p.test(k)) ? "**REDACTED**" : v && WEB_ADDRESS_SETTINGS.includes(k) ? redactUrl(v) : v;
   }
   return redacted;
 }

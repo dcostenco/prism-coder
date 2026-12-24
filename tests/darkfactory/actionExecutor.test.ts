@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { chmod, mkdir, mkdtemp, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { promises } from 'node:fs';
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { executeActions } from '../../src/darkfactory/actionExecutor.js';
@@ -105,6 +106,84 @@ describe('Factory action executor', () => {
     const disturbed = await apply(at(undisturbed.checks));
     expect(disturbed.text).toBe('edited by the user\n');
     expect(disturbed.result).toMatch(/changed while the patch was prepared/);
+  });
+  const onSource = (hunk: string) => `diff --git a/source.txt b/source.txt\n--- a/source.txt\n+++ b/source.txt\n${hunk}`;
+  // The last check of a run comes after the file is opened and before its text is checked again.
+  const disturbAfterOpening = async (disturb: (file: string, dir: string) => Promise<void>) => {
+    const apply = async (disturbAt: number) => {
+      const { dir, spec } = await setup(); let checks = 0;
+      const result = await executeActions([{ type: 'PATCH_FILE', targetPath: 'source.txt', patch: onSource('@@ -1 +1 @@\n-before\n+patched\n') }], spec, async () => {
+        if (++checks === disturbAt) await disturb(join(dir, 'source.txt'), dir);
+        return true;
+      }, async () => true).catch(String);
+      return { dir, checks, result };
+    };
+    return apply((await apply(0)).checks);
+  };
+  const moveAndEdit = async (file: string, dir: string) => {
+    await rename(file, join(dir, 'moved.txt')); await writeFile(join(dir, 'moved.txt'), 'edited by the user\n'); await writeFile(file, 'before\n');
+  };
+  it('refuses a patch when the name moved to another file and the opened one holds an edit', async () => {
+    const { dir, result } = await disturbAfterOpening(moveAndEdit);
+    expect(await readFile(join(dir, 'moved.txt'), 'utf8')).toBe('edited by the user\n');
+    expect(await readFile(join(dir, 'source.txt'), 'utf8')).toBe('before\n');
+    expect(result).toMatch(/changed while the patch was prepared/);
+  });
+  it('guard: refuses a patch when an editor replaces the file', async () => {
+    const { dir, result } = await disturbAfterOpening(async (file, dir) => {
+      await writeFile(join(dir, 'saved.tmp'), 'edited by the user\n'); await rename(join(dir, 'saved.tmp'), file);
+    });
+    expect(await readFile(join(dir, 'source.txt'), 'utf8')).toBe('edited by the user\n');
+    expect(result).toMatch(/changed while the patch was prepared/);
+  });
+  it.each([
+    { edit: 'a line is added', make: (file: string) => appendFile(file, 'added by the user\n'), kept: 'source.txt', text: 'before\nadded by the user\n' },
+    { edit: 'the name moves to another file and the opened one is edited', make: moveAndEdit, kept: 'moved.txt', text: 'edited by the user\n' },
+  ])('refuses a patch when $edit right after the last question which file it is', async ({ make, kept, text }) => {
+    const { dir, spec } = await setup(); const { open, stat: byName }: any = promises; let asked = 0;
+    const answered = async (answer: unknown) => { if (++asked === 2) await make(join(dir, 'source.txt'), dir); return answer; };
+    vi.spyOn(promises, 'stat').mockImplementation(async (...args: any[]) => answered(await byName(...args)) as any);
+    vi.spyOn(promises, 'open').mockImplementation(async (...args: any[]) => {
+      const handle = await open(...args); const ask = handle.stat.bind(handle);
+      return Object.assign(handle, { stat: async (...options: any[]) => answered(await ask(...options)) });
+    });
+    const result = await executeActions([{ type: 'PATCH_FILE', targetPath: 'source.txt', patch: onSource('@@ -1 +1 @@\n-before\n+patched\n') }], spec, async () => true)
+      .catch(String).finally(() => vi.restoreAllMocks());
+    expect(asked).toBe(2);
+    expect(await readFile(join(dir, kept), 'utf8')).toBe(text);
+    expect(result).toMatch(/changed while the patch was prepared/);
+  });
+  it('guard: fails a patch when the file is deleted, and creates none', async () => {
+    const { dir, result } = await disturbAfterOpening(file => unlink(file));
+    expect(result).toMatch(/ENOENT|changed while the patch was prepared/);
+    expect(await readdir(dir)).toEqual([]);
+  });
+  const binary = Buffer.from([0x00, 0xff, 0xfe, 0x0d, 0x0a]);
+  it.each([
+    { kind: 'shorter', before: 'a rather long first line\n', hunk: '@@ -1 +1 @@\n-a rather long first line\n+x\n', after: 'x\n' },
+    { kind: 'longer', before: 'x\n', hunk: '@@ -1 +1 @@\n-x\n+a rather long first line\n', after: 'a rather long first line\n' },
+    { kind: 'empty', before: 'before\n', hunk: '@@ -1 +0,0 @@\n-before\n', after: '' },
+    { kind: 'letters of several bytes', before: 'grün 日本語 🎉\n', hunk: '@@ -1 +1 @@\n-grün 日本語 🎉\n+ü\n', after: 'ü\n' },
+    { kind: 'bytes that are no text', before: Buffer.concat([Buffer.from('b\nk\nk\nk\n'), binary]), hunk: '@@ -1,4 +1,4 @@\n-b\n+c\n k\n k\n k\n', after: Buffer.concat([Buffer.from('c\nk\nk\nk\n'), binary]) },
+  ])('guard: the patched file holds exactly the new bytes: $kind', async ({ before, hunk, after }) => {
+    const { dir, spec } = await setup(); await writeFile(join(dir, 'source.txt'), before);
+    await executeActions([{ type: 'PATCH_FILE', targetPath: 'source.txt', patch: onSource(hunk) }], spec, async () => true);
+    expect(await readFile(join(dir, 'source.txt'))).toEqual(Buffer.from(after));
+  });
+  // Asked by name, Windows can answer another drive number than for the open file.
+  it.each([
+    { system: 'win32', text: 'patched\n', answer: /: ok$/ },
+    { system: 'linux', text: 'before\n', answer: /changed while the patch was prepared/ },
+  ])('on $system a file with the same number and another drive number: the file then holds $text', async ({ system, text, answer }) => {
+    const { dir, spec } = await setup(); const byName: any = promises.stat; const real = process.platform;
+    vi.spyOn(promises, 'stat').mockImplementation(async (...args: any[]) => {
+      Object.defineProperty(process, 'platform', { value: system });   // only now: git has already run
+      return Object.assign(await byName(...args), { dev: 1n });
+    });
+    const result = await executeActions([{ type: 'PATCH_FILE', targetPath: 'source.txt', patch: onSource('@@ -1 +1 @@\n-before\n+patched\n') }], spec, async () => true)
+      .catch(String).finally(() => { vi.restoreAllMocks(); Object.defineProperty(process, 'platform', { value: real }); });
+    expect(await readFile(join(dir, 'source.txt'), 'utf8')).toBe(text);
+    expect(String(result)).toMatch(answer);
   });
   it('applies a patch without a final newline', async () => {
     const { dir, spec } = await setup();

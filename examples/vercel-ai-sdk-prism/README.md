@@ -64,7 +64,7 @@ prompt. Save happens in `onFinish` so it doesn't add latency to the streamed res
 
 ## Swap the model provider
 
-The route uses `openai('gpt-4o-mini')`. To switch to Anthropic Claude:
+The route uses Prism's default OpenAI model (`config/local-defaults.json`), or `OPENAI_MODEL` if you set it. To switch to Anthropic Claude:
 
 ```bash
 npm install @ai-sdk/anthropic
@@ -75,7 +75,7 @@ npm install @ai-sdk/anthropic
 import { anthropic } from '@ai-sdk/anthropic';
 // ...
 const result = streamText({
-  model: anthropic('claude-sonnet-4-6'),
+  model: anthropic('claude-sonnet-5-5'),
   system: systemPrompt,
   messages: convertToModelMessages(messages),
   onFinish: ...,

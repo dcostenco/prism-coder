@@ -1,4 +1,5 @@
-import { createClient } from "@libsql/client";
+import type { Client } from "@libsql/client";
+import { openDatabase } from "./openDatabase.js";
 import { resolve, dirname } from "path";
 import { homedir } from "os";
 import { existsSync } from "fs";
@@ -24,7 +25,7 @@ const CONFIG_PATH = process.env.PRISM_CONFIG_PATH
   ? resolve(process.env.PRISM_CONFIG_PATH)
   : resolve(homedir(), ".prism-mcp", "prism-config.db");
 
-let configClient: ReturnType<typeof createClient> | null = null;
+let configClient: Client | null = null;
 let initialized = false;
 
 // ─── In-memory settings cache ──────────────────────────────────────
@@ -46,27 +47,12 @@ function getClient() {
       // and enterable regardless of the umask Prism happens to inherit.
       mkdirUsableSync(dir);
     }
-    configClient = createClient({
-      url: `file:${CONFIG_PATH}`,
-    });
-    // Multi-session machines share this one SQLite file across every host
-    // window's server process. libsql's default busy timeout is ZERO, so a
-    // writer meeting another writer fails instantly with SQLITE_BUSY instead
-    // of waiting its turn; on a busy machine that would leave a skill-manifest
-    // sync permanently "partial". Five seconds is far beyond any real
-    // transaction here and turns contention back into queueing.
-    // Fire-and-forget: a failure to set the
-    // pragma must never block storage init, and the first real query would
-    // surface a genuinely broken database anyway.
-    void configClient.execute("PRAGMA busy_timeout = 5000").catch(() => {});
-    // WAL is the half that actually ends the starvation: in the default
-    // rollback-journal mode every reader blocks the writer, and a machine
-    // running many host windows reads this file near-continuously (settings,
-    // drift reminders), so a manifest-apply transaction can wait out ANY
-    // timeout and still lose. WAL lets readers and the single writer proceed
-    // concurrently. The pragma is persistent per-database; issuing it on every
-    // init is an idempotent no-op that also upgrades databases created before
-    // this change.
+    // Every host window's server shares this file, and the library's own waiting time is zero.
+    // Five seconds is far beyond any transaction here and turns contention into queueing.
+    configClient = openDatabase(CONFIG_PATH, ["busy_timeout = 5000"]);
+    // WAL is what ends the starvation: without it every reader blocks the writer, and many windows
+    // read this file near-continuously. It is stored in the file. Fire-and-forget: a failure must
+    // never block storage init.
     void configClient.execute("PRAGMA journal_mode = WAL").catch(() => {});
   }
   return configClient;
@@ -109,6 +95,14 @@ export async function initConfigStorage() {
       user_id TEXT NOT NULL, started_at TEXT NOT NULL, spec_json TEXT NOT NULL,
       created_at INTEGER NOT NULL
     )`);
+    // On its own: a failure here must not leave the settings cache empty.
+    try {
+      await client.execute(`CREATE TABLE IF NOT EXISTS dark_factory_progress (
+        pipeline_id TEXT PRIMARY KEY, status TEXT NOT NULL, progress_json TEXT NOT NULL
+      )`);
+    } catch (err) {
+      console.error(`[configStorage] Failed to create the Factory job record table (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
+    }
     await client.execute(`CREATE TABLE IF NOT EXISTS dark_factory_execution_leases (
       pipeline_id TEXT PRIMARY KEY, token TEXT NOT NULL, expires_at INTEGER NOT NULL, reclaimed INTEGER NOT NULL DEFAULT 0
     )`);
@@ -469,7 +463,9 @@ export async function getAllSettings(): Promise<Record<string, string>> {
   return settings;
 }
 
-export interface FactoryAuthorityPipeline {
+/** How far a job is, as this computer saw it. It counts over what the server's row says. */
+export type FactoryRecord = Pick<PipelineState, 'status' | 'current_step' | 'iteration' | 'eval_revisions' | 'notes' | 'error' | 'contract_payload'>;
+export interface FactoryAuthorityPipeline extends Partial<FactoryRecord> {
   id: string; project: string; user_id: string; started_at: string; spec: unknown;
 }
 export const DEFAULT_FACTORY_LEASE_MS = 30_000;
@@ -544,9 +540,37 @@ function authorityFingerprint(p: FactoryAuthorityPipeline): string {
   const normalized = { id: p.id, project: p.project, user_id: p.user_id, started_at: new Date(parsed).toISOString(), spec: p.spec };
   return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
 }
+/** The stored form of a record. Every key is always there, or the server's value would show through the merge. */
+function recordColumns(r: Partial<FactoryRecord>): [string, string] {
+  return [r.status ?? 'PENDING', JSON.stringify({
+    current_step: r.current_step ?? 'INIT', iteration: r.iteration ?? 0, eval_revisions: r.eval_revisions ?? 0,
+    notes: r.notes ?? null, error: r.error ?? null, contract_payload: r.contract_payload ?? null,
+  })];
+}
+const recordQuery = (id: string) => ({ sql: `SELECT status,progress_json FROM dark_factory_progress WHERE pipeline_id=?`, args: [id] });
+function recordOf(row: Record<string, unknown> | undefined): FactoryRecord | null {
+  return row ? { ...JSON.parse(String(row.progress_json)), status: row.status as FactoryRecord['status'] } : null;
+}
+export async function readFactoryRecord(id: string): Promise<FactoryRecord | null> {
+  await initConfigStorage(); const rs = await getClient().execute(recordQuery(id));
+  return recordOf(rs.rows[0]);
+}
+/** A stop on this computer, in one write: an open record ends as ABORTED, and an ended job loses its lease. */
+export async function stopFactoryRecord(id: string, reason: string): Promise<{ record: FactoryRecord | null; endedNow: boolean }> {
+  await initConfigStorage();
+  const [ended, , read] = await getClient().batch([
+    { sql: `UPDATE dark_factory_progress SET status='ABORTED',progress_json=json_set(progress_json,'$.error',?) WHERE pipeline_id=? AND status IN ('PENDING','RUNNING')`, args: [reason, id] },
+    { sql: `UPDATE dark_factory_execution_leases SET token='',expires_at=0,reclaimed=0 WHERE pipeline_id=? AND EXISTS (SELECT 1 FROM dark_factory_progress WHERE pipeline_id=? AND status IN ('COMPLETED','FAILED','ABORTED'))`, args: [id, id] },
+    recordQuery(id),
+  ], 'write');
+  return { record: recordOf(read.rows[0]), endedNow: ended.rowsAffected === 1 };
+}
 export async function registerFactoryAuthority(p: FactoryAuthorityPipeline): Promise<string> {
   await initConfigStorage(); const fingerprint = authorityFingerprint(p);
-  await getClient().execute({ sql: `INSERT INTO dark_factory_authority (pipeline_id,fingerprint,project,user_id,started_at,spec_json,created_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(pipeline_id) DO NOTHING`, args: [p.id, fingerprint, p.project, p.user_id, p.started_at, JSON.stringify(p.spec), Date.now()] });
+  await getClient().batch([
+    { sql: `INSERT INTO dark_factory_authority (pipeline_id,fingerprint,project,user_id,started_at,spec_json,created_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(pipeline_id) DO NOTHING`, args: [p.id, fingerprint, p.project, p.user_id, p.started_at, JSON.stringify(p.spec), Date.now()] },
+    { sql: `INSERT INTO dark_factory_progress (pipeline_id,status,progress_json) SELECT ?,?,? FROM dark_factory_authority WHERE pipeline_id=? AND fingerprint=? ON CONFLICT(pipeline_id) DO NOTHING`, args: [p.id, ...recordColumns(p), p.id, fingerprint] },
+  ], 'write');
   const existing = await getClient().execute({ sql: `SELECT fingerprint FROM dark_factory_authority WHERE pipeline_id=?`, args: [p.id] });
   if (existing.rows[0]?.fingerprint !== fingerprint) throw new Error("Factory authority fingerprint mismatch");
   return fingerprint;
@@ -555,12 +579,12 @@ export async function isFactoryAuthorized(p: FactoryAuthorityPipeline): Promise<
   await initConfigStorage(); const rs = await getClient().execute({ sql: `SELECT fingerprint FROM dark_factory_authority WHERE pipeline_id=?`, args: [p.id] });
   return rs.rows.length === 1 && rs.rows[0].fingerprint === authorityFingerprint(p);
 }
-export async function claimFactoryLease(p: FactoryAuthorityPipeline, leaseMs = DEFAULT_FACTORY_LEASE_MS): Promise<{ token: string; reclaimed: boolean; isHeld: () => Promise<boolean>; renew: () => Promise<boolean>; acknowledgeRecovery: () => Promise<void>; release: () => Promise<void> } | null> {
+export async function claimFactoryLease(p: FactoryAuthorityPipeline, leaseMs = DEFAULT_FACTORY_LEASE_MS): Promise<{ token: string; reclaimed: boolean; isHeld: () => Promise<boolean>; renew: () => Promise<boolean>; record: (next: FactoryRecord) => Promise<boolean>; acknowledgeRecovery: () => Promise<void>; release: () => Promise<void> } | null> {
   await initConfigStorage(); const token = randomUUID(); const now = Date.now(); const expires = now + leaseMs; const client = getClient();
   const result = await client.execute({ sql: `INSERT INTO dark_factory_execution_leases (pipeline_id,token,expires_at,reclaimed) SELECT ?,?,?,0 FROM dark_factory_authority WHERE pipeline_id=? AND fingerprint=? ON CONFLICT(pipeline_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at,reclaimed=CASE WHEN dark_factory_execution_leases.reclaimed=1 OR (dark_factory_execution_leases.token <> '' AND dark_factory_execution_leases.expires_at <= ?) THEN 1 ELSE 0 END WHERE dark_factory_execution_leases.expires_at <= ? RETURNING reclaimed`, args: [p.id, token, expires, p.id, authorityFingerprint(p), now, now] });
   if (!result.rows.length) return null;
   const reclaimed = Number(result.rows[0].reclaimed) === 1;
-  return { token, reclaimed, isHeld: async () => { const heldNow = Date.now(); const held = await client.execute({ sql: `SELECT 1 FROM dark_factory_execution_leases WHERE pipeline_id=? AND token=? AND expires_at>? AND EXISTS (SELECT 1 FROM dark_factory_authority WHERE pipeline_id=? AND fingerprint=?)`, args: [p.id, token, heldNow, p.id, authorityFingerprint(p)] }); return held.rows.length === 1; }, renew: async () => { const renewNow = Date.now(); const renewed = await client.execute({ sql: `UPDATE dark_factory_execution_leases SET expires_at=? WHERE pipeline_id=? AND token=? AND expires_at>? AND EXISTS (SELECT 1 FROM dark_factory_authority WHERE pipeline_id=? AND fingerprint=?)`, args: [renewNow + leaseMs, p.id, token, renewNow, p.id, authorityFingerprint(p)] }); return renewed.rowsAffected === 1; }, acknowledgeRecovery: async () => { await client.execute({sql:`UPDATE dark_factory_execution_leases SET reclaimed=0 WHERE pipeline_id=? AND token=?`,args:[p.id,token]}); }, release: async () => { await client.execute({ sql: `UPDATE dark_factory_execution_leases SET expires_at=0,token='' WHERE pipeline_id=? AND token=?`, args: [p.id, token] }); } };
+  return { token, reclaimed, isHeld: async () => { const heldNow = Date.now(); const held = await client.execute({ sql: `SELECT 1 FROM dark_factory_execution_leases WHERE pipeline_id=? AND token=? AND expires_at>? AND EXISTS (SELECT 1 FROM dark_factory_authority WHERE pipeline_id=? AND fingerprint=?)`, args: [p.id, token, heldNow, p.id, authorityFingerprint(p)] }); return held.rows.length === 1; }, renew: async () => { const renewNow = Date.now(); const renewed = await client.execute({ sql: `UPDATE dark_factory_execution_leases SET expires_at=? WHERE pipeline_id=? AND token=? AND expires_at>? AND EXISTS (SELECT 1 FROM dark_factory_authority WHERE pipeline_id=? AND fingerprint=?)`, args: [renewNow + leaseMs, p.id, token, renewNow, p.id, authorityFingerprint(p)] }); return renewed.rowsAffected === 1; }, record: async (next: FactoryRecord) => { const written = await client.execute({ sql: `UPDATE dark_factory_progress SET status=?,progress_json=? WHERE pipeline_id=? AND status IN ('PENDING','RUNNING') AND EXISTS (SELECT 1 FROM dark_factory_execution_leases WHERE pipeline_id=? AND token=? AND expires_at>?)`, args: [...recordColumns(next), p.id, p.id, token, Date.now()] }); return written.rowsAffected === 1; }, acknowledgeRecovery: async () => { await client.execute({sql:`UPDATE dark_factory_execution_leases SET reclaimed=0 WHERE pipeline_id=? AND token=?`,args:[p.id,token]}); }, release: async () => { await client.execute({ sql: `UPDATE dark_factory_execution_leases SET expires_at=0,token='' WHERE pipeline_id=? AND token=?`, args: [p.id, token] }); } };
 }
 
 /**

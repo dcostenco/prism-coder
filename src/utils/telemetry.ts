@@ -66,6 +66,7 @@ import { resourceFromAttributes } from "@opentelemetry/resources";
 import { SEMRESATTRS_SERVICE_NAME } from "@opentelemetry/semantic-conventions";
 import { getSettingSync } from "../storage/configStorage.js";
 import { sanitizeForLog } from "./logger.js";
+import { redactUrl } from "./redactUrl.js";
 
 // ─── Module-level singleton ───────────────────────────────────────────────────
 // Null when OTel is disabled or before initTelemetry() is called.
@@ -125,13 +126,13 @@ export function resolveOtelEndpoint(): string {
     // Strip any trailing slash to avoid "//" in the resulting URL.
     return `${baseEndpoint.replace(/\/$/, "")}/v1/traces`;
   }
-  return getSettingSync("otel_endpoint", "http://localhost:4318/v1/traces");
+  return getSettingSync("otel_endpoint", "").trim() || "http://localhost:4318/v1/traces";
 }
 
 export function resolveOtelServiceName(): string {
   const fromEnv = process.env.OTEL_SERVICE_NAME?.trim();
   if (fromEnv) return fromEnv;
-  return getSettingSync("otel_service_name", "prism-mcp-server");
+  return getSettingSync("otel_service_name", "").trim() || "prism-mcp-server";
 }
 
 /**
@@ -189,7 +190,7 @@ export function initTelemetry(): void {
 
     console.error(
       `[Telemetry] OpenTelemetry initialized. ` +
-      `Service: "${sanitizeForLog(serviceName)}", Endpoint: "${sanitizeForLog(endpoint)}"`
+      `Service: "${sanitizeForLog(serviceName)}", Endpoint: "${sanitizeForLog(redactUrl(endpoint))}"`
     );
   } catch (err) {
     // OTel init errors must NEVER crash the server. Log and continue.

@@ -581,9 +581,13 @@ lease database and filesystem; the next action must pass a new check.
 The runner reads context, plans, contracts, applies validated file actions,
 evaluates, runs the repository verification command, and finalizes or reports
 failure. Test and patch commands execute without a shell and monitor liveness
-during execution. A failed check or runner shutdown cancels the command; the
-monitor checks local leases every 100 ms and remote status every second, with a
-5-second deadline for an unavailable check.
+during execution. A lost lease, a stop that the backend reports, or a runner
+shutdown cancels the command; the monitor checks local leases every 100 ms and the
+status on the backend every second. A backend that does not answer within 4 seconds
+does not cancel the running step. The next step waits for the backend. If its last
+heartbeat is more than five minutes old when the backend answers again, the next
+scan ends the job as FAILED, unless a window has already gone on with it. A stop
+pressed on another computer counts from that moment too.
 On macOS/Linux, cancellation and parent exit reap the inherited process group,
 including children that ignore SIGTERM. Windows uses process-tree termination;
 its descendant cleanup has not been runtime-verified. Cancellation is bounded

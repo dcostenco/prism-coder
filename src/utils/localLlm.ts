@@ -24,28 +24,13 @@
 
 import { debugLog } from "./logger.js";
 import { normalizeToolCallFormat } from "./normalizeToolCallFormat.js";
+import { redactUrl } from "./redactUrl.js";
 import {
   PRISM_LOCAL_LLM_ENABLED,
   PRISM_LOCAL_LLM_MODEL,
   PRISM_LOCAL_LLM_URL,
   PRISM_LOCAL_LLM_TIMEOUT_MS,
 } from "../config.js";
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-/** Redact credentials from a URL for safe logging (strips user:pass@). */
-function redactUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.username || parsed.password) {
-      parsed.username = "***";
-      parsed.password = "***";
-    }
-    return parsed.toString().replace(/\/$/, "");
-  } catch {
-    return "[invalid URL]";
-  }
-}
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 

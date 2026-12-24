@@ -103,7 +103,7 @@ This proves the architecture is **decoupled** — the LangGraph agent orchestrat
 ## Technology Stack
 
 - **Agent Framework**: LangGraph (Python)
-- **LLM**: Google Gemini 2.5 Flash Lite (`langchain-google-genai`)
+- **LLM**: Google Gemini, Prism's default model or `GEMINI_MODEL` (`langchain-google-genai`)
 - **MCP Protocol**: Raw JSON-RPC 2.0 over stdio (no SDK, Python 3.9+)
 - **Knowledge Base**: Curated Prism Coder documentation (12 entries, 13 glossary terms)
 - **Web Search**: Brave Search API (optional, via `BRAVE_API_KEY`)

@@ -208,21 +208,21 @@ describe("LLM Provider Factory — Split Architecture", () => {
   // ── Anthropic split (auto-bridge) ─────────────────────────────────────────
 
   it("Anthropic + auto → AnthropicAdapter for text, GeminiAdapter for embeddings", () => {
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockProviders("anthropic", "auto", { anthropic_api_key: "sk-ant-test" });
     getLLMProvider();
     expect(AnthropicAdapter).toHaveBeenCalledOnce(); // text
     expect(GeminiAdapter).toHaveBeenCalledOnce();    // embedding fallback
     expect(OpenAIAdapter).not.toHaveBeenCalled();
     // Should log the auto-bridge info message
-    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining("routing embeddings to GeminiAdapter"));
-    infoSpy.mockRestore();
+    expect(noteSpy).toHaveBeenCalledWith(expect.stringContaining("routing embeddings to GeminiAdapter"));
+    noteSpy.mockRestore();
   });
 
   // ── Explicit split provider ───────────────────────────────────────────────
 
   it("Anthropic text + OpenAI embeddings → AnthropicAdapter + OpenAIAdapter", () => {
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockProviders("anthropic", "openai", {
       anthropic_api_key: "sk-ant-test",
       openai_base_url: "http://localhost:11434/v1", // Ollama
@@ -232,24 +232,35 @@ describe("LLM Provider Factory — Split Architecture", () => {
     expect(OpenAIAdapter).toHaveBeenCalledOnce();    // embedding
     expect(GeminiAdapter).not.toHaveBeenCalled();
     // Should log the split info message
-    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining("Split provider: text=anthropic, embedding=openai"));
-    infoSpy.mockRestore();
+    expect(noteSpy).toHaveBeenCalledWith(expect.stringContaining("Split provider: text=anthropic, embedding=openai"));
+    noteSpy.mockRestore();
   });
 
   it("Gemini text + explicit OpenAI embeddings → split adapter", () => {
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockProviders("gemini", "openai", { openai_base_url: "http://localhost:11434/v1" });
     getLLMProvider();
     expect(GeminiAdapter).toHaveBeenCalledOnce();  // text
     expect(OpenAIAdapter).toHaveBeenCalledOnce();  // embedding
-    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining("Split provider: text=gemini, embedding=openai"));
-    infoSpy.mockRestore();
+    expect(noteSpy).toHaveBeenCalledWith(expect.stringContaining("Split provider: text=gemini, embedding=openai"));
+    noteSpy.mockRestore();
   });
+
+  it.each(["gemini", "openai", "anthropic"].flatMap(text => ["auto", "gemini", "openai", "voyage"].map(embedding => [text, embedding])))(
+    "%s text + %s embeddings: nothing goes to stdout, the channel of the MCP protocol", (text, embedding) => {
+      const stdout = (["log", "info", "debug"] as const).map(name => vi.spyOn(console, name).mockImplementation(() => {}));
+      const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      mockProviders(text, embedding, { anthropic_api_key: "sk-ant-test", openai_api_key: "sk-test", voyage_api_key: "pa-test" });
+      getLLMProvider();
+      const written = stdout.flatMap(spy => spy.mock.calls);
+      for (const spy of [...stdout, noteSpy]) spy.mockRestore();
+      expect(written).toEqual([]);
+    });
 
   // ── Voyage AI embedding provider ─────────────────────────────────────────
 
   it("Anthropic text + Voyage embeddings → AnthropicAdapter + VoyageAdapter", () => {
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockProviders("anthropic", "voyage", {
       anthropic_api_key: "sk-ant-test",
       voyage_api_key: "pa-test",
@@ -259,57 +270,57 @@ describe("LLM Provider Factory — Split Architecture", () => {
     expect(mockVoyageAdapter).toHaveBeenCalledOnce(); // embedding
     expect(GeminiAdapter).not.toHaveBeenCalled();
     expect(OpenAIAdapter).not.toHaveBeenCalled();
-    expect(infoSpy).toHaveBeenCalledWith(
+    expect(noteSpy).toHaveBeenCalledWith(
       expect.stringContaining("Split provider: text=anthropic, embedding=voyage")
     );
-    infoSpy.mockRestore();
+    noteSpy.mockRestore();
   });
 
   it("Gemini text + Voyage embeddings → GeminiAdapter + VoyageAdapter", () => {
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockProviders("gemini", "voyage", { voyage_api_key: "pa-test" });
     getLLMProvider();
     expect(GeminiAdapter).toHaveBeenCalledOnce();     // text
     expect(mockVoyageAdapter).toHaveBeenCalledOnce(); // embedding
     expect(OpenAIAdapter).not.toHaveBeenCalled();
-    expect(infoSpy).toHaveBeenCalledWith(
+    expect(noteSpy).toHaveBeenCalledWith(
       expect.stringContaining("Split provider: text=gemini, embedding=voyage")
     );
-    infoSpy.mockRestore();
+    noteSpy.mockRestore();
   });
 
   it("Anthropic + auto auto-bridge message mentions Voyage as recommended option", () => {
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockProviders("anthropic", "auto", { anthropic_api_key: "sk-ant-test" });
     getLLMProvider();
-    expect(infoSpy).toHaveBeenCalledWith(
+    expect(noteSpy).toHaveBeenCalledWith(
       expect.stringContaining("embedding_provider=voyage")
     );
-    infoSpy.mockRestore();
+    noteSpy.mockRestore();
   });
 
   // ── Local embedding provider ──────────────────────────────────────────────
 
   it("embedding_provider=local → LocalEmbeddingAdapter for embeddings", () => {
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockProviders("gemini", "local");
     getLLMProvider();
     expect(mockLocalEmbeddingAdapter).toHaveBeenCalledOnce();
     expect(GeminiAdapter).toHaveBeenCalledOnce(); // text only
-    expect(infoSpy).toHaveBeenCalledWith(
+    expect(noteSpy).toHaveBeenCalledWith(
       expect.stringContaining("Split provider: text=gemini, embedding=local")
     );
-    infoSpy.mockRestore();
+    noteSpy.mockRestore();
   });
 
   it("text_provider=none, embedding_provider=local → DisabledTextAdapter + LocalEmbeddingAdapter", () => {
-    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockProviders("none", "local");
     getLLMProvider();
     expect(mockDisabledTextAdapter).toHaveBeenCalledOnce();
     expect(mockLocalEmbeddingAdapter).toHaveBeenCalledOnce();
     expect(GeminiAdapter).not.toHaveBeenCalled();
-    infoSpy.mockRestore();
+    noteSpy.mockRestore();
   });
 
   // ── Singleton ─────────────────────────────────────────────────────────────
@@ -419,23 +430,23 @@ describe("LLM Provider Factory — Split Architecture", () => {
       // semantics so users with stale shells don't get unexpected behavior.
       mockProviders("anthropic", "auto", { anthropic_api_key: "sk-ant-test" });
       process.env.PRISM_TEXT_PROVIDER = "   ";
-      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       getLLMProvider();
       expect(AnthropicAdapter).toHaveBeenCalled();
-      infoSpy.mockRestore();
+      noteSpy.mockRestore();
     });
 
     it("both env vars together compose split providers", () => {
       mockProviders("gemini", "auto");
       process.env.PRISM_TEXT_PROVIDER = "anthropic";
       process.env.PRISM_EMBEDDING_PROVIDER = "voyage";
-      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+      const noteSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       getLLMProvider();
       expect(AnthropicAdapter).toHaveBeenCalled();
       expect(mockVoyageAdapter).toHaveBeenCalled();
       // Should log the split-provider info line
-      expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining("Split provider: text=anthropic"));
-      infoSpy.mockRestore();
+      expect(noteSpy).toHaveBeenCalledWith(expect.stringContaining("Split provider: text=anthropic"));
+      noteSpy.mockRestore();
     });
 
     it("PRISM_TEXT_PROVIDER unset → dashboard wins", () => {

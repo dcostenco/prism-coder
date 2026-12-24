@@ -1797,8 +1797,8 @@ export async function sessionLoadContextHandler(
       if (fs.existsSync(dbPath)) {
         let altClient: any = null;
         try {
-          const { createClient } = await import("@libsql/client");
-          altClient = createClient({ url: `file:${dbPath}` });
+          const { openDatabase } = await import("../storage/openDatabase.js");
+          altClient = openDatabase(dbPath, []);
           const result = await altClient.execute(
             `SELECT version FROM session_handoffs WHERE project = ? LIMIT 1`,
             [project]

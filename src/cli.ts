@@ -439,7 +439,7 @@ program
             console.log(`• Gemini CLI: would ${nativeStartup.status === 'would-install' ? 'install' : 'refresh'} native startup instructions (${nativeStartup.path})`);
           }
           if (agentPolicy.status === 'would-install' || agentPolicy.status === 'would-refresh') {
-            console.log(`• Gemini CLI: would ${agentPolicy.status === 'would-install' ? 'disable native agents for' : 'refresh'} local-first policy (${agentPolicy.path})`);
+            console.log(`• Gemini CLI: would ${agentPolicy.status === 'would-install' ? 'install' : 'refresh'} local-first policy (${agentPolicy.path})`);
           }
         }
         if (connectedCodex) {
@@ -550,7 +550,7 @@ program
               console.log(`✓ Gemini CLI: ${nativeStartup.status} hook-free native startup instructions`);
             }
             if (agentPolicy.status === 'installed' || agentPolicy.status === 'refreshed') {
-              console.log(`✓ Gemini CLI: ${agentPolicy.status} local-first policy; native agents disabled`);
+              console.log(`✓ Gemini CLI: ${agentPolicy.status} local-first policy with an economy model for codebase_investigator`);
             }
           }
           if (connectedCodex) {

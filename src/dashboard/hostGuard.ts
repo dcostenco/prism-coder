@@ -14,7 +14,8 @@
  * Matching by hostname only (port-agnostic) is deliberate and safe: the attack
  * requires an attacker-controlled *name*, so `localhost` / `127.0.0.1` / `[::1]`
  * are trustworthy on any port — which also keeps the guard correct when the
- * server falls back to PORT+1/PORT+2 on an address-in-use conflict.
+ * server falls back to PORT+1/PORT+2 on an address-in-use conflict. For a
+ * request that changes something the port counts too: see isOwnPage.
  */
 
 export interface HostGuardConfig {
@@ -99,4 +100,23 @@ export function isTrustedRequest(
   cfg: HostGuardConfig,
 ): boolean {
   return isTrustedHost(headers.host, cfg) && isTrustedOrigin(headers.origin, cfg);
+}
+
+/**
+ * True when a request that changes something comes from the dashboard's own page
+ * (or from no page at all: other programs send no Origin). A page on another port
+ * of this computer has a trusted name too, and the browser sends it the
+ * dashboard's cookie along, because the port does not count for cookies.
+ */
+export function isOwnPage(headers: { host?: string; origin?: string; fetchSite?: string }, cfg: HostGuardConfig): boolean {
+  // Browsers say it themselves, also behind a proxy that changes the Host, and no page can set this header.
+  if (headers.fetchSite) return headers.fetchSite === "same-origin";
+  if (!headers.origin) return true;
+  try {
+    const { host, origin } = new URL(headers.origin);
+    return host === new URL(`http://${headers.host}`).host
+      || (!!cfg.configuredOrigin && origin === new URL(cfg.configuredOrigin).origin);
+  } catch {
+    return false;
+  }
 }

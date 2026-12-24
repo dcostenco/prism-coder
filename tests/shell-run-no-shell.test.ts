@@ -64,10 +64,11 @@ describe("shell_run", () => {
 });
 
 describe("the executable is never model-derived", () => {
-  it("spawns only literals from a fixed table", () => {
-    expect(SRC).toMatch(/const SHELL_BINARIES = Object\.freeze\(/);
-    expect(SRC).toMatch(/const file = SHELL_BINARIES\[requested\]/);
-    expect(SRC).not.toMatch(/execFileSync\(requested/);
+  it("names its program at every call that starts one", () => {
+    const starts = SRC.split("\n").map((line) => line.trim())
+      .filter((line) => /child_process|execFileSync|\bshell\s*:/.test(line) && !/^(?:\/\/|\/?\*)/.test(line));
+    expect(starts).toEqual(['import { execFileSync } from "node:child_process";',
+      ...["npm", "npx", "pytest", "cargo", "git"].map((name) => `${name}: (words, options) => execFileSync("${name}", words, options),`)]);
   });
 
   it("refuses an executable outside the table even if the allowlist regex passed", () => {

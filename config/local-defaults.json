@@ -8,12 +8,12 @@
     "voyage": "voyage-3.5"
   },
   "text": {
-    "anthropic": "claude-sonnet-4-20250514",
-    "gemini": "gemini-2.5-flash",
-    "openai": "gpt-4o-mini"
+    "anthropic": "claude-sonnet-5-5",
+    "gemini": "gemini-3.5-flash-lite",
+    "openai": "gpt-6-luna"
   },
   "managed_hosts": {
-    "codex_economy_subagent": "gpt-5.6-luna",
+    "codex_economy_subagent": "gpt-6-luna",
     "gemini_economy_subagent": "gemini-3.6-flash"
   }
 }

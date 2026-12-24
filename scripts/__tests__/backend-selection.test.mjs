@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -26,12 +26,13 @@ function fixture(t, { config, assignment, replies, rounds = 2, model, timeout, b
   planCeiling, ceiling, availableBytes = 16 * GiB, ollamaParams = 9e9, ollamaWeight = 2 * GiB,
   ollamaUrl = "http://127.0.0.1:19992/", prompt = "Read the fixture.", exerciseCodeQuality = false,
   facts = "synthetic-tool-result", ollamaCapabilities = ["completion", "tools"], ollamaStatus = 200,
-  ollamaAnswer = "Ollama fixture answer", existingOutput }) {
+  ollamaAnswer = "Ollama fixture answer", existingOutput, flags = [], prepare }) {
   const dir = mkdtempSync(join(tmpdir(), "prism-agent-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const tracePath = join(dir, "trace.jsonl");
   writeFileSync(join(dir, "facts.txt"), facts);
   writeFileSync(tracePath, "");
+  prepare?.(dir);
   const outputPath = join(dir, "answer.txt");
   if (existingOutput !== undefined) writeFileSync(outputPath, existingOutput);
   if (malformedOmlxSettings) {
@@ -150,7 +151,7 @@ function fixture(t, { config, assignment, replies, rounds = 2, model, timeout, b
       }
     };
   `);
-  const cliArgs = [...(ceiling ? ["--ceiling", ceiling] : []),
+  const cliArgs = [...flags, ...(ceiling ? ["--ceiling", ceiling] : []),
     ...(existingOutput !== undefined ? ["-o", outputPath] : []), prompt];
   const child = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, fileURLToPath(entry), ...cliArgs], {
     cwd: dir, encoding: "utf8", timeout: 15_000,
@@ -361,4 +362,64 @@ test("oMLX CLI timeout reaches the inference caller signal", t => {
   assert.equal(run.trace.length, 2);
   assert.equal(run.trace[0].transport, "omlx");
   assert.deepEqual(run.trace[1], { stopped: true });
+});
+
+for (const [name, flags, offered, answer] of [
+  ["without --allow-run runs no command", [], false, /commands are off/],
+  ["with --allow-run runs the command", ["--allow-run"], true, /Command failed: git status/],
+]) {
+  test(`a start ${name}`, t => {
+    const shell = 'PRISM_TOOL_REQUESTS\n[{"name":"shell_run","arguments":{"command":"git status"}}]';
+    const run = fixture(t, { config: omlx, flags, replies: [{ output: shell }, { output: "Final fixture answer" }] });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, offered ? /commands=on\n/ : /commands=off \(--allow-run turns them on\)\n/);
+    assert.equal(run.trace[0].args.system.includes('"name":"shell_run"'), offered);
+    assert.equal(run.trace[0].args.prompt, "Read the fixture.");
+    assert.match(run.trace[1].codingToolEvidence, answer);
+  });
+}
+
+test("a final answer is printed without terminal codes and saved with them", t => {
+  const answer = "Ollama \u001b[2Jfixture\u202e answer";
+  const printed = fixture(t, { config: ollama, replies: [], ollamaAnswer: answer });
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.equal(printed.stdout, "\nOllama \ufffd[2Jfixture\ufffd answer\n");
+  const saved = fixture(t, { config: ollama, replies: [], ollamaAnswer: answer, existingOutput: "old" });
+  assert.equal(saved.output, answer);
+  const named = fixture(t, { config: ollama, replies: [], flags: ["-o", "out\u001b[2K.txt"] });
+  assert.equal(named.status, 0, named.stderr);
+  assert.doesNotMatch(named.stderr, /\u001b/);
+});
+
+for (const [name, target, link] of [
+  ["a link in the project", () => "out\u001b[2J.py", (dir, outside) => symlinkSync(join(outside, "victim.txt"), join(dir, "out\u001b[2J.py"))],
+  ["a file in a linked folder", () => "linked/victim.txt", (dir, outside) => symlinkSync(outside, join(dir, "linked"))],
+  ["the same file, by another name of the project", outside => join(outside, "project", "linked", "victim.txt"), (dir, outside) => {
+    symlinkSync(outside, join(dir, "linked"));
+    symlinkSync(dir, join(outside, "project"));
+  }],
+  ["the same file, by another name of a folder in the project", outside => join(outside, "part", "linked", "victim.txt"), (dir, outside) => {
+    mkdirSync(join(dir, "part"));
+    symlinkSync(outside, join(dir, "part", "linked"));
+    symlinkSync(join(dir, "part"), join(outside, "part"));
+  }],
+]) {
+  test(`-o on ${name} writes nothing and sends nothing`, { skip: process.platform === "win32" }, t => {
+    const outside = mkdtempSync(join(tmpdir(), "prism-agent-outside-"));
+    t.after(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(join(outside, "victim.txt"), "keep me");
+    const run = fixture(t, { config: ollama, replies: [], flags: ["-o", target(outside)], prepare: dir => link(dir, outside) });
+    assert.equal(readFileSync(join(outside, "victim.txt"), "utf8"), "keep me", run.stderr);
+    assert.equal(run.status, 1, run.stderr);
+    assert.deepEqual(run.trace, []);
+    assert.doesNotMatch(run.stderr, /\u001b/);
+  });
+}
+
+test("-o writes to a place outside the folder that the person names", t => {
+  const outside = mkdtempSync(join(tmpdir(), "prism-agent-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const run = fixture(t, { config: ollama, replies: [], flags: ["-o", join(outside, "answer.txt")] });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(join(outside, "answer.txt"), "utf8"), "Ollama fixture answer");
 });

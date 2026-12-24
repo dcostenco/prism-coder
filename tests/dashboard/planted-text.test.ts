@@ -56,6 +56,8 @@ describe("dashboard stored texts", () => {
 
     expect(liveFields(doc)).toEqual([]);
     const list = doc.getElementById("factoryList")!;
+    // The id is shown cut to eight characters, too short for the marker, so look for any element it could open.
+    expect(list.querySelectorAll("b")).toHaveLength(0);
     for (const field of ["status", "project", "objective", "iteration", "maxIterations", "current_step", "error"]) {
       expect(list.textContent).toContain(planted(field));
     }

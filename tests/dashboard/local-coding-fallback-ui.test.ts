@@ -10,7 +10,11 @@ import { LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, LOCAL_CODING_
 
 const GIB = 1024 ** 3;
 const PRIMARY = "synthetic-page-primary";
-const MODELS = ["synthetic-page-one", "synthetic-page-two", "synthetic-page-three", "synthetic-page-four"];
+const MODEL_ONE = "synthetic-page-one";
+const MODEL_TWO = "synthetic-page-two";
+const MODEL_THREE = "synthetic-page-three";
+const MODEL_FOUR = "synthetic-page-four";
+const MODELS = [MODEL_ONE, MODEL_TWO, MODEL_THREE, MODEL_FOUR];
 const CLASSIFIER = "synthetic-page-classifier";
 const windows: JSDOM[] = [];
 afterEach(() => { windows.splice(0).forEach(dom => dom.window.close()); });
@@ -59,9 +63,9 @@ function fixture(options: Options = {}) {
 
 describe("fallback models", () => {
     it("shows the saved lists in order with the admission inputs, and no promise of fit", async () => {
-        const f = fixture({ lists: { coder: [MODELS[1], MODELS[0]] } });
+        const f = fixture({ lists: { coder: [MODEL_TWO, MODEL_ONE] } });
         await f.load();
-        expect(f.items("coder")).toEqual([MODELS[1], MODELS[0]]);
+        expect(f.items("coder")).toEqual([MODEL_TWO, MODEL_ONE]);
         const detail = f.el("local-fallback-coder-list").querySelector("li .setting-desc")!.textContent!;
         expect(detail).toContain("Server size 6.0 GiB");
         expect(detail).toContain("context 32768 tokens");
@@ -72,46 +76,46 @@ describe("fallback models", () => {
         expect(section).not.toMatch(/guarantee|always fits|fits for sure/i);
     });
     it("offers only models with a known size and context, never the primary or one already listed", async () => {
-        const f = fixture({ lists: { coder: [MODELS[0]] }, inventory: [
-            { id: PRIMARY, loaded: false, weightBytes: GIB, contextTokens: 8192 }, { id: MODELS[0], loaded: false, weightBytes: GIB, contextTokens: 8192 },
-            { id: MODELS[1], loaded: false, weightBytes: GIB, contextTokens: 8192 }, { id: "synthetic-no-context", loaded: false, weightBytes: GIB },
+        const f = fixture({ lists: { coder: [MODEL_ONE] }, inventory: [
+            { id: PRIMARY, loaded: false, weightBytes: GIB, contextTokens: 8192 }, { id: MODEL_ONE, loaded: false, weightBytes: GIB, contextTokens: 8192 },
+            { id: MODEL_TWO, loaded: false, weightBytes: GIB, contextTokens: 8192 }, { id: "synthetic-no-context", loaded: false, weightBytes: GIB },
             { id: "synthetic-no-size", loaded: false, contextTokens: 8192 }] });
         await f.load();
         const options = [...(f.el("local-fallback-coder-add") as HTMLSelectElement).options].map(option => option.value).filter(Boolean);
-        expect(options).toEqual([MODELS[1]]);
+        expect(options).toEqual([MODEL_TWO]);
     });
     it("adds, removes and reorders, and saves the order shown", async () => {
         const f = fixture();
         await f.load();
-        f.add("coder", MODELS[2]); f.add("coder", MODELS[0]); f.add("coder", MODELS[3]);
-        expect(f.items("coder")).toEqual([MODELS[2], MODELS[0], MODELS[3]]);
-        f.button("coder", "Move up", MODELS[3]).click();
-        f.button("coder", "Remove", MODELS[2]).click();
-        expect(f.items("coder")).toEqual([MODELS[3], MODELS[0]]);
-        expect(f.button("coder", "Move up", MODELS[3]).disabled).toBe(true);
-        expect(f.button("coder", "Move down", MODELS[0]).disabled).toBe(true);
-        f.add("reviewer", MODELS[1]);
+        f.add("coder", MODEL_THREE); f.add("coder", MODEL_ONE); f.add("coder", MODEL_FOUR);
+        expect(f.items("coder")).toEqual([MODEL_THREE, MODEL_ONE, MODEL_FOUR]);
+        f.button("coder", "Move up", MODEL_FOUR).click();
+        f.button("coder", "Remove", MODEL_THREE).click();
+        expect(f.items("coder")).toEqual([MODEL_FOUR, MODEL_ONE]);
+        expect(f.button("coder", "Move up", MODEL_FOUR).disabled).toBe(true);
+        expect(f.button("coder", "Move down", MODEL_ONE).disabled).toBe(true);
+        f.add("reviewer", MODEL_TWO);
         await f.save();
-        expect(f.posts).toEqual([{ path: "/fallback-preferences", body: { fallbacks: { omlx: { coder: [MODELS[3], MODELS[0]], reviewer: [MODELS[1]] } }, revision: "a".repeat(64) } }]);
-        expect(f.items("coder")).toEqual([MODELS[3], MODELS[0]]);
+        expect(f.posts).toEqual([{ path: "/fallback-preferences", body: { fallbacks: { omlx: { coder: [MODEL_FOUR, MODEL_ONE], reviewer: [MODEL_TWO] } }, revision: "a".repeat(64) } }]);
+        expect(f.items("coder")).toEqual([MODEL_FOUR, MODEL_ONE]);
         expect(f.el("local-fallback-status").textContent).toContain("Saved");
     });
     it("stops adding at the limit and says why", async () => {
-        const f = fixture({ limit: 2, lists: { coder: [MODELS[0], MODELS[1]] } });
+        const f = fixture({ limit: 2, lists: { coder: [MODEL_ONE, MODEL_TWO] } });
         await f.load();
         expect((f.el("local-fallback-coder-add") as HTMLSelectElement).disabled).toBe(true);
         expect(f.el("local-fallback-coder-detail").textContent).toContain("at its limit");
-        f.add("coder", MODELS[2]);
-        expect(f.items("coder")).toEqual([MODELS[0], MODELS[1]]);
+        f.add("coder", MODEL_THREE);
+        expect(f.items("coder")).toEqual([MODEL_ONE, MODEL_TWO]);
     });
     it("reports a revision conflict and keeps the edit for another try", async () => {
         const f = fixture();
         await f.load();
-        f.add("coder", MODELS[0]);
+        f.add("coder", MODEL_ONE);
         f.setRevision("e".repeat(64));
         await f.save();
         expect(f.el("local-fallback-status").textContent).toContain("Preferences changed");
-        expect(f.items("coder")).toEqual([MODELS[0]]);
+        expect(f.items("coder")).toEqual([MODEL_ONE]);
         expect((f.el("local-fallback-save") as HTMLButtonElement).disabled).toBe(false);
         await f.load();
         expect(f.items("coder")).toEqual([]);
@@ -225,18 +229,18 @@ describe("safety model", () => {
         const f = fixture({ saved: null });
         await f.load();
         const select = f.el("local-classifier-select") as HTMLSelectElement;
-        select.value = MODELS[0];
+        select.value = MODEL_ONE;
         select.onchange!(new f.w.Event("change"));
         expect(f.el("local-classifier-detail").textContent).toContain("not qualified as a safety classifier");
         expect(f.el("local-classifier-detail").textContent).toContain("classifier_qualified=false");
         await f.w.saveLocalClassifier({ preventDefault() {} });
-        expect(f.posts).toEqual([{ path: "/classifier-preference", body: { model: MODELS[0], revision: "a".repeat(64) } }]);
+        expect(f.posts).toEqual([{ path: "/classifier-preference", body: { model: MODEL_ONE, revision: "a".repeat(64) } }]);
         select.value = CLASSIFIER;
         select.onchange!(new f.w.Event("change"));
         expect(f.el("local-classifier-detail").textContent).toBe("");
     });
     it("shows the warning for a saved unqualified model as soon as the page loads", async () => {
-        const f = fixture({ saved: MODELS[1] });
+        const f = fixture({ saved: MODEL_TWO });
         await f.load();
         expect(f.el("local-classifier-detail").textContent).toContain("not qualified as a safety classifier");
     });
@@ -249,16 +253,16 @@ describe("safety model", () => {
         expect(f.el("local-classifier-detail").textContent).toBe("");
     });
     it("a lock shows the locked model and keeps the draft, which returns when the lock lifts", async () => {
-        const f = fixture({ saved: MODELS[1] });
+        const f = fixture({ saved: MODEL_TWO });
         await f.load();
         const select = f.el("local-classifier-select") as HTMLSelectElement;
-        select.value = MODELS[0]; select.dispatchEvent(new f.w.Event("change", { bubbles: true }));
-        const classifier = { registered: [...MODELS, CLASSIFIER], qualified: [CLASSIFIER], saved: MODELS[1], effective: CLASSIFIER };
+        select.value = MODEL_ONE; select.dispatchEvent(new f.w.Event("change", { bubbles: true }));
+        const classifier = { registered: [...MODELS, CLASSIFIER], qualified: [CLASSIFIER], saved: MODEL_TWO, effective: CLASSIFIER };
         f.w.renderLocalClassifier({ canManage: true, classifier: { ...classifier, locked: "environment" } }, true); f.w.controlsLocalClassifier();
         expect(select.value).toBe(CLASSIFIER);
         expect(select.disabled).toBe(true);
-        f.w.renderLocalClassifier({ canManage: true, classifier: { ...classifier, effective: MODELS[1], locked: null } }, true); f.w.controlsLocalClassifier();
-        expect(select.value).toBe(MODELS[0]);
+        f.w.renderLocalClassifier({ canManage: true, classifier: { ...classifier, effective: MODEL_TWO, locked: null } }, true); f.w.controlsLocalClassifier();
+        expect(select.value).toBe(MODEL_ONE);
         expect(select.disabled).toBe(false);
     });
     it("does not post an empty choice", async () => {

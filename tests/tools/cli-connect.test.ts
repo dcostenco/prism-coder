@@ -763,7 +763,7 @@ describe("prism connect", () => {
     expect(codex.agents).toMatchObject({
       max_threads: 1,          // "at most one" — the policy's own words
       max_depth: 1,            // "no nesting"
-      default_subagent_model: "gpt-5.6-luna",
+      default_subagent_model: "gpt-6-luna",
       default_subagent_reasoning_effort: "low",
       job_max_runtime_seconds: 900,
     });
@@ -2140,7 +2140,7 @@ it("reports the Claude project migration on default and refresh dry runs only af
       expect(result.stdout).toContain("Gemini CLI: installed hook-free native startup instructions");
       expect(result.stdout).toContain("Codex: installed hook-free native startup instructions");
       expect(result.stdout).toContain("Claude Code: refreshed local-first policy with Sonnet fallback");
-      expect(result.stdout).toContain("Gemini CLI: refreshed local-first policy; native agents disabled");
+      expect(result.stdout).toContain("Gemini CLI: refreshed local-first policy with an economy model for codebase_investigator");
       expect(result.stdout).toContain("Codex: refreshed hard local-first agent limits");
 
       // Free Codex and Gemini CLI share only the public startup package in the
@@ -2232,7 +2232,7 @@ it("reports the Claude project migration on default and refresh dry runs only af
         agents: {
           max_threads: 1,
           max_depth: 1,
-          default_subagent_model: "gpt-5.6-luna",
+          default_subagent_model: "gpt-6-luna",
           default_subagent_reasoning_effort: "low",
         },
       });

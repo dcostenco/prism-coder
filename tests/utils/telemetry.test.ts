@@ -122,6 +122,14 @@ describe("resolveOtelEndpoint — precedence", () => {
   });
 });
 
+describe("a field that was emptied in the dashboard", () => {
+  it("means the default", () => {
+    mockSettings.otel_endpoint = "";
+    mockSettings.otel_service_name = "  ";
+    expect([resolveOtelEndpoint(), resolveOtelServiceName()]).toEqual(["http://localhost:4318/v1/traces", "prism-mcp-server"]);
+  });
+});
+
 describe("resolveOtelServiceName — precedence", () => {
   it("defaults to prism-mcp-server", () => {
     expect(resolveOtelServiceName()).toBe("prism-mcp-server");

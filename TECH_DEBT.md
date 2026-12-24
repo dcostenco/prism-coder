@@ -135,13 +135,13 @@ match.
 
 ## 6. Gemini's agent flag lives in a namespace designed to be temporary
 
-**Symptom.** `prism connect` disables Gemini's native subagents by writing
-`experimental.enableAgents = false`. That is the path Gemini defines today, but
+**Symptom.** `prism connect` writes Gemini's `experimental.enableAgents` (`true`
+since 20.6.0, `false` before). That is the path Gemini defines today, but
 `experimental` exists precisely so that flags graduate out of it.
 
 **Impact.** If Gemini promotes the flag, Prism keeps writing the old path and
-Gemini reads the new one. Host subagents turn back on, nothing errors, no test
-fails, and the settings file still reads `false`. The failure is silent and the
+Gemini reads the new one. A person's own `false` then counts no more, nothing errors,
+no test fails, and the settings file still reads `false`. The failure is silent and the
 config looks correct — the hardest shape to diagnose from the outside.
 
 **Why not fixed.** There is nothing to detect against until Gemini moves it, and

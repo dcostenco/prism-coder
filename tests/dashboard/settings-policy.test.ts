@@ -52,6 +52,16 @@ describe("dashboard settings write policy", () => {
     ["default_role", "dev"],
     ["autoload_projects", "prism-mcp,synalux-pos"],
     ["max_tokens", "100000"],
+    ["text_provider", "gemini"],
+    ["text_provider", "openai"],
+    ["text_provider", "anthropic"],
+    ["otel_enabled", "false"],
+    ["openai_base_url", ""],
+    ["openai_base_url", "http://localhost:11434/v1"],
+    ["openai_base_url", "http://192.168.1.5:1234/v1"],
+    ["otel_endpoint", "https://collector.example.test/v1/traces"],
+    ["openai_api_key", ""],
+    ["openai_api_key", "sk-made-up_1234.x"],
   ])("accepts valid %s values", (key, value) => {
     expect(isDashboardSettingValueAllowed(key, value)).toBe(true);
   });
@@ -68,6 +78,19 @@ describe("dashboard settings write policy", () => {
     ["PRISM_ACTR_ENABLED", "TRUE"],
     ["PRISM_ACTR_ENABLED", ""],
     ["PRISM_ACTR_ENABLED", "1"],
+    ["text_provider", "other"],
+    ["text_provider", ""],
+    ["otel_enabled", "yes"],
+    ["openai_base_url", "gateway"],
+    ["openai_base_url", "ftp://x.example.test/"],
+    ["openai_base_url", "javascript:alert(1)"],
+    ["openai_base_url", "https://name:secret@x.example.test/v1"],
+    ["otel_endpoint", "https://secret@x.example.test"],
+    ["otel_endpoint", "https://x.example.test/v1/traces?token=secret"],
+    ["openai_base_url", "https://x.example.test/v1#secret"],
+    ["openai_api_key", "sk made up"],
+    ["anthropic_api_key", "sk-\u2028x"],
+    ["google_api_key", "schlüssel"],
   ])("rejects invalid or injectable %s values", (key, value) => {
     expect(isDashboardSettingValueAllowed(key, value)).toBe(false);
   });

@@ -19,6 +19,7 @@ vi.mock('../../src/config.js', async original => ({
 import { OpenAIAdapter } from '../../src/utils/llm/adapters/openai.js';
 import { TracingLLMProvider } from '../../src/utils/llm/adapters/traced.js';
 import { invokeClawAgent } from '../../src/darkfactory/clawInvocation.js';
+import { localDefaults } from '../../src/utils/localDefaults.js';
 
 beforeEach(() => {
   create.mockReset(); googleGenerate.mockReset(); anthropicCreate.mockReset(); sdkOptions.mockClear();
@@ -90,7 +91,7 @@ describe('Factory structured model requests', () => {
     await new OpenAIAdapter().generateText('Explain the code.');
     const request = create.mock.calls[0][0];
     expect(request).not.toHaveProperty('response_format');
-    expect(request.model).toBe('gpt-4o-mini');
+    expect(request.model).toBe(localDefaults().text.openai);
   });
   it('preserves JSON/model/output-budget options through the actual tracing decorator', async () => {
     const decorated = new TracingLLMProvider(new OpenAIAdapter(), 'openai');
@@ -129,14 +130,15 @@ describe('provider structured generation requests', () => {
     expect(googleGenerate).toHaveBeenCalledWith(expect.objectContaining({ model: expect.any(String) }), 'plain');
     expect(googleGenerate.mock.calls[0][0]).not.toHaveProperty('generationConfig');
   });
-  it('Anthropic forces emit_json tool use and returns serialized input', async () => {
-    anthropicCreate.mockResolvedValue({ content: [{ type: 'tool_use', input: { ok: true } }] });
+  it('Anthropic asks for JSON without a tool and returns it', async () => {
+    anthropicCreate.mockResolvedValue({ content: [{ type: 'text', text: '{"ok":true}' }] });
     const { AnthropicAdapter } = await import('../../src/utils/llm/adapters/anthropic.js');
     const value = await new AnthropicAdapter().generateText('json', undefined, { json: true, model: 'claude-test', maxOutputTokens: 222 });
-    expect(anthropicCreate).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-test', max_tokens: 222, tool_choice: { type: 'tool', name: 'emit_json' }, tools: [expect.objectContaining({ name: 'emit_json' })] }));
+    expect(anthropicCreate).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-test', max_tokens: 222 + 8192, system: expect.stringMatching(/one JSON object/) }));
+    expect(anthropicCreate.mock.calls[0][0]).not.toHaveProperty('tools');
     expect(value).toBe('{"ok":true}');
   });
-  it('Anthropic rejects JSON responses without the required tool block and preserves ordinary text', async () => {
+  it('Anthropic rejects a JSON answer that is not an object and preserves ordinary text', async () => {
     anthropicCreate.mockResolvedValueOnce({ content: [{ type: 'text', text: 'wrong' }] });
     const { AnthropicAdapter } = await import('../../src/utils/llm/adapters/anthropic.js');
     await expect(new AnthropicAdapter().generateText('json', undefined, { json: true })).rejects.toThrow(/Structured response missing/);

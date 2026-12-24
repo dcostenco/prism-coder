@@ -23,6 +23,17 @@
  *     const llm = getLLMProvider();
  */
 
+/** Current cloud models count their thinking in the same limit as the answer: this is added to a caller's limit for the answer. */
+export const THINKING_ROOM = 8_192;
+
+/** A 404 for a model request names the model and where it is chosen; every other error passes unchanged. */
+export function explainMissingModel(error: unknown, provider: string, model: string,
+  change = "choose another one where this one was set: the Prism dashboard (AI Providers), an environment variable or the job itself"): unknown {
+  if ((error as { status?: unknown } | null)?.status !== 404) return error;
+  const said = (error as Error).message.replace(/\.$/, "");
+  return new Error(`${provider} answered 404 for the model "${model}": ${said}. If it is no longer offered, ${change}.`, { cause: error });
+}
+
 export interface TextGenerationOptions {
   json?: boolean;
   model?: string;
@@ -74,7 +85,7 @@ export interface LLMProvider {
 
   /**
    * OPTIONAL — Generate a rich natural-language description of an image.
-   * Implemented by vision-capable adapters (Gemini, OpenAI gpt-4o+, Anthropic).
+   * Implemented by vision-capable adapters (Gemini, OpenAI, Anthropic).
    * Text-only adapters omit this method entirely.
    *
    * USED BY:

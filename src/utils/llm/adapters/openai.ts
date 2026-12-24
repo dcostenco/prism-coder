@@ -50,7 +50,8 @@
 import OpenAI from "openai";
 import { getSettingSync } from "../../../storage/configStorage.js";
 import { debugLog } from "../../logger.js";
-import type { LLMProvider, TextGenerationOptions } from "../provider.js";
+import { redactUrl } from "../../redactUrl.js";
+import { explainMissingModel, THINKING_ROOM, type LLMProvider, type TextGenerationOptions } from "../provider.js";
 import { localDefaults } from "../../localDefaults.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -68,17 +69,31 @@ export class OpenAIAdapter implements LLMProvider {
   // The OpenAI SDK client — stateful, holds the API key + base URL.
   // One instance per factory singleton = one instance per MCP server process.
   private client: OpenAI;
+  private openAIItself: boolean;
+  private local: boolean;
+  private providerName: string;   // for messages: "OpenAI", else the server's host
 
   constructor({ localOnly = false } = {}) {
     // Priority: dashboard setting → environment variable → empty string.
     // This lets users configure keys via the dashboard without touching .env.
-    const apiKey  = getSettingSync("openai_api_key",  process.env.OPENAI_API_KEY ?? "");
-    const baseURL = getSettingSync("openai_base_url", "https://api.openai.com/v1");
+    let baseURL = getSettingSync("openai_base_url", "").trim() || "https://api.openai.com/v1";
     const endpoint = new URL(baseURL);
     const isLocal = ["http:", "https:"].includes(endpoint.protocol)
       && ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
+    this.openAIItself = endpoint.protocol === "https:" && /(^|\.)api\.openai\.com$/.test(endpoint.hostname);
+    // For OpenAI an emptied key field means the environment's key. Somebody who emptied it for another server wants no key there.
+    const environmentKey = process.env.OPENAI_API_KEY ?? "";
+    const savedKey = getSettingSync("openai_api_key", environmentKey);
+    const apiKey = this.openAIItself ? savedKey.trim() || environmentKey : savedKey;
+    this.local = isLocal;
+    this.providerName = this.openAIItself ? "OpenAI" : endpoint.host;
     if (localOnly && (!isLocal || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)) {
       throw new Error("Local-only model overrides require a loopback endpoint.");
+    }
+    // Older versions could save a name and a password in the address. No request can carry them: it goes to the chosen server without.
+    if (endpoint.username || endpoint.password) {
+      endpoint.username = endpoint.password = "";
+      baseURL = endpoint.href;
     }
 
     // Fail construction if no key AND we're pointing at a real API endpoint.
@@ -98,7 +113,18 @@ export class OpenAIAdapter implements LLMProvider {
       ...(localOnly ? { fetch: (input, init) => globalThis.fetch(input, { ...init, redirect: "error" }) } : {}),
     });
 
-    debugLog(`[OpenAIAdapter] Initialized — baseURL=${baseURL}, keyless=${!apiKey}`);
+    debugLog(`[OpenAIAdapter] Initialized — baseURL=${redactUrl(baseURL)}, keyless=${!apiKey}`);
+  }
+
+  // OpenAI's current models refuse max_tokens and count reasoning in the limit; other servers know max_tokens.
+  // The packaged default is such a model, also when a gateway leads to it. A server on this computer has models of its own.
+  private limit(model: string, tokens: number) {
+    return this.openAIItself || (!this.local && model === localDefaults().text.openai)
+      ? { max_completion_tokens: tokens + THINKING_ROOM } : { max_tokens: tokens };
+  }
+
+  private missing(model: string) {
+    return (error: unknown): never => { throw explainMissingModel(error, this.providerName, model); };
   }
 
   // ─── Text Generation ─────────────────────────────────────────────────────
@@ -106,7 +132,7 @@ export class OpenAIAdapter implements LLMProvider {
   async generateText(prompt: string, systemInstruction?: string, options?: TextGenerationOptions): Promise<string> {
     // Read model at call time (not constructor) so the user can hot-swap
     // the model setting without restarting the server.
-    const model = options?.model || getSettingSync("openai_model", localDefaults().text.openai);
+    const model = options?.model || getSettingSync("openai_model", "").trim() || localDefaults().text.openai;
 
     // Build message array: optional system message first, then user prompt.
     // This maps cleanly to Gemini's systemInstruction + user prompt pattern.
@@ -119,10 +145,10 @@ export class OpenAIAdapter implements LLMProvider {
     debugLog(`[OpenAIAdapter] generateText — model=${model}, messages=${messages.length}`);
 
     const request = { model, messages, ...(options?.json ? { response_format: { type: "json_object" as const } } : {}),
-      ...(options?.maxOutputTokens ? { max_tokens: options.maxOutputTokens } : {}) };
-    const response = options?.signal
-      ? await this.client.chat.completions.create(request, { signal: options.signal })
-      : await this.client.chat.completions.create(request);
+      ...(options?.maxOutputTokens ? this.limit(model, options.maxOutputTokens) : {}) };
+    const response = await (options?.signal
+      ? this.client.chat.completions.create(request, { signal: options.signal })
+      : this.client.chat.completions.create(request)).catch(this.missing(model));
 
     const choice = response.choices[0];
     if (options?.requireCompleteResponse && (choice?.finish_reason !== "stop" || choice.message?.refusal != null)) {
@@ -147,7 +173,7 @@ export class OpenAIAdapter implements LLMProvider {
     }
 
     const trimmedText = text.trim();
-    const model = getSettingSync("openai_embedding_model", localDefaults().embedding.openai);
+    const model = getSettingSync("openai_embedding_model", "").trim() || localDefaults().embedding.openai;
     const cacheKey = `${model}|${trimmedText.substring(0, 500)}|L${trimmedText.length}`;
     const entry = OpenAIAdapter._embeddingCache.get(cacheKey);
     if (entry && Date.now() - entry.ts < OpenAIAdapter.EMBED_CACHE_TTL_MS) {
@@ -201,7 +227,10 @@ export class OpenAIAdapter implements LLMProvider {
       // without the full 1536-dim generation + local truncation overhead.
       // ONLY works with text-embedding-3-* models. ada-002 ignores this field.
       dimensions: EMBEDDING_DIMS,
-    });
+      // Without it the library asks for base64 and unpacks the answer unchecked. A server that sends plain
+      // numbers whatever is asked then becomes a wrong vector of 192 values.
+      encoding_format: "float",
+    }).catch(this.missing(model));
 
     const embedding = response.data[0]?.embedding;
 
@@ -247,14 +276,14 @@ export class OpenAIAdapter implements LLMProvider {
     mimeType: string,
     context?: string,
   ): Promise<string> {
-    const model = getSettingSync("openai_model", localDefaults().text.openai);
+    const model = getSettingSync("openai_model", "").trim() || localDefaults().text.openai;
     const prompt = context
       ? `Describe this image in rich detail for a developer knowledge base. User context: "${context}"`
       : "Describe this image in rich detail for a developer knowledge base. Include: UI elements, visible text, architectural components, and key observations.";
 
     const response = await this.client.chat.completions.create({
       model,
-      max_tokens: 1024,
+      ...this.limit(model, 1024),
       messages: [{
         role: "user",
         content: [
@@ -266,7 +295,7 @@ export class OpenAIAdapter implements LLMProvider {
           { type: "text", text: prompt },
         ],
       }],
-    });
+    }).catch(this.missing(model));
 
     return response.choices[0]?.message?.content ?? "";
   }

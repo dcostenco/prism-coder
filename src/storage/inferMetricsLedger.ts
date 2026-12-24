@@ -16,7 +16,8 @@
  *     the Phase-1 failure contract without a schema migration.
  */
 
-import { createClient } from "@libsql/client";
+import type { Client } from "@libsql/client";
+import { openDatabase } from "./openDatabase.js";
 import { resolve, dirname } from "path";
 import { homedir } from "os";
 import { existsSync, mkdirSync } from "fs";
@@ -74,7 +75,7 @@ export interface InferMetricRow {
     classifier_qualified?: number;
 }
 
-let client: ReturnType<typeof createClient> | null = null;
+let client: Client | null = null;
 let ensured: Promise<void> | null = null;
 let disabled = false;
 let initFailures = 0;
@@ -103,11 +104,9 @@ function ensureTable(): Promise<void> {
             const path = dbPath();
             const dir = dirname(path);
             if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-            client = createClient({ url: `file:${path}` });
-            // Shared file with configStorage — wait out short write locks
-            // instead of failing (transient SQLITE_BUSY must not kill the
-            // ledger). Best-effort: an unsupported PRAGMA must not disable us.
-            await client.execute(`PRAGMA busy_timeout = 2000`).catch(() => {});
+            // Shared file with configStorage: wait out short write locks
+            // (a transient SQLITE_BUSY must not kill the ledger).
+            client = openDatabase(path, ["busy_timeout = 2000"]);
             await client.execute(`
                 CREATE TABLE IF NOT EXISTS infer_metrics (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

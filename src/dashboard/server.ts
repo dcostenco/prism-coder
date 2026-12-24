@@ -27,7 +27,7 @@ import { createServer, getAllPossibleTools } from "../server.js";
 import { activeStorageBackend } from "../storage/index.js";
 import { readDashboardLedger } from "./ledgerReader.js";
 import { PRISM_USER_ID, SERVER_CONFIG } from "../config.js";
-import { renderDashboardHTML, renderDashboardLocalOpenHTML } from "./ui.js";
+import { GRAPH_LIBRARY, renderDashboardHTML, renderDashboardLocalOpenHTML } from "./ui.js";
 import { registerDashboardAccessUrl } from "./dashboardAccess.js";
 import {
   createDashboardProbeResponse,
@@ -46,9 +46,10 @@ import { handleAccountRoutes } from "./accountRouter.js";
 import { handleLocalCodingRoutes } from "./localCodingRouter.js";
 import { createDashboardStorageAccessor } from "./storageAccessor.js";
 import { DASHBOARD_READ_MESSAGES } from "./readMessages.js";
-import { isDashboardSettingKeyAllowed, isDashboardSettingValueAllowed } from "./settingsPolicy.js";
-import { isTrustedRequest, isRebindGuardedPath } from "./hostGuard.js";
+import { isDashboardSettingKeyAllowed, isDashboardSettingValueAllowed, settingForPage } from "./settingsPolicy.js";
+import { isTrustedRequest, isOwnPage, isRebindGuardedPath } from "./hostGuard.js";
 import { darkFactoryEnablementState, DARK_FACTORY_SETTINGS_UNAVAILABLE } from "../darkfactory/enablement.js";
+import { stopPipeline, withLocalRecord } from "../darkfactory/executionAuthority.js";
 import { actrEnablementState } from "../utils/actrEnablement.js";
 import {
   resolveDashboardToken,
@@ -164,7 +165,7 @@ export async function startDashboardServer(): Promise<void> {
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Prism MCP — Login</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet" crossorigin="anonymous">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:#0a0e1a;color:#f1f5f9;font-family:'Inter',sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center}
@@ -197,7 +198,9 @@ body{background:#0a0e1a;color:#f1f5f9;font-family:'Inter',sans-serif;min-height:
 async function handleLogin(e){e.preventDefault();
 var u=document.getElementById('user').value,p=document.getElementById('pass').value;
 var r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:u,pass:p})});
-if(r.ok){window.location.reload();}else{document.getElementById('error').style.display='block';}
+if(r.ok){window.location.reload();}else{var line=document.getElementById('error');
+line.textContent=r.status===403?'This address is not allowed: set PRISM_DASHBOARD_ORIGIN to the address in the browser':'Invalid credentials';
+line.style.display='block';}
 return false;}
 </script></body></html>`;
   }
@@ -273,6 +276,18 @@ return false;}
 
     // ─── v5.1: Auth login endpoint (always accessible) ───
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host}`);
+
+    // Changes are taken only from the dashboard's own page.
+    if (
+      reqUrl.pathname.startsWith("/api/") && req.method !== "GET" && req.method !== "HEAD" &&
+      !isOwnPage(
+        { host: req.headers.host, origin: req.headers.origin, fetchSite: req.headers["sec-fetch-site"] as string | undefined },
+        { configuredOrigin: process.env.PRISM_DASHBOARD_ORIGIN },
+      )
+    ) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: "Changes are accepted only from the dashboard's own page. If this is your dashboard, set PRISM_DASHBOARD_ORIGIN to the address in the browser." }));
+    }
 
     // Authenticate the recorded listener before the CLI opens a browser. The
     // request and response use domain-separated HMACs over a fresh nonce, so a
@@ -813,7 +828,7 @@ return false;}
         try {
           const { getAllSettings, initConfigStorage } = await import("../storage/configStorage.js");
           await initConfigStorage();
-          const settings = await getAllSettings();
+          const settings = Object.fromEntries(Object.entries(await getAllSettings()).map(([key, value]) => [key, settingForPage(key, value)]));
           res.writeHead(200, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ settings, darkFactory: darkFactoryEnablementState(), actr: actrEnablementState() }));
         } catch {
@@ -827,28 +842,32 @@ return false;}
         try {
           const body = await readBody(req);
           const parsed = JSON.parse(body);
-          if (typeof parsed.key === "string" && parsed.key && parsed.value !== undefined) {
+          if (typeof parsed?.key === "string" && parsed.key && ["string", "number", "boolean"].includes(typeof parsed.value)) {
             // SECURITY: Allowlist of dashboard-settable keys to prevent
             // credential overwrite (SUPABASE_KEY, STRIPE_SECRET_KEY, etc.)
             if (!isDashboardSettingKeyAllowed(parsed.key)) {
               res.writeHead(403, { "Content-Type": "application/json" });
               return res.end(JSON.stringify({ error: `Setting key "${parsed.key}" is not allowed via the dashboard.` }));
             }
-            const value = String(parsed.value);
-            if (!isDashboardSettingValueAllowed(parsed.key, value)) {
+            const value = String(parsed.value).trim();
+            // A browser or a password manager may fill the sign-in into a key field: that password must not reach a provider.
+            const ownPassword = !!AUTH_PASS && value === AUTH_PASS && parsed.key.endsWith("_api_key");
+            if (ownPassword || !isDashboardSettingValueAllowed(parsed.key, value)) {
               res.writeHead(400, { "Content-Type": "application/json" });
               return res.end(JSON.stringify({ error: `Invalid value for setting "${parsed.key}".` }));
             }
             const { setSetting } = await import("../storage/configStorage.js");
             await setSetting(parsed.key, value);
             res.writeHead(200, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ ok: true, key: parsed.key, value: parsed.value }));
+            return res.end(JSON.stringify({ ok: true, key: parsed.key, value: settingForPage(parsed.key, value) }));
           }
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "Missing key or value" }));
         } catch (err) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "Invalid JSON body" }));
+          // The page tells a refused value (400) from a value that could not be stored.
+          const unreadable = err instanceof SyntaxError;
+          res.writeHead(unreadable ? 400 : 500, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: unreadable ? "Invalid JSON body" : "The setting could not be saved" }));
         }
 
       }
@@ -1215,11 +1234,11 @@ return false;}
           const pipelines = await s.listPipelines(projectFilter, statusFilter, PRISM_USER_ID);
 
           // Parse spec JSON for frontend consumption
-          const enriched = pipelines.map((p: any) => {
+          const enriched = await Promise.all(pipelines.map(async (p: any) => {
             let parsedSpec = null;
             try { parsedSpec = JSON.parse(p.spec); } catch { /* corrupt spec */ }
-            return { ...p, parsedSpec };
-          });
+            return { ...await withLocalRecord(p.id, p), parsedSpec };
+          }));
 
           res.writeHead(200, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ pipelines: enriched }));
@@ -1255,7 +1274,7 @@ return false;}
           try { parsedSpec = JSON.parse(pipeline.spec); } catch { /* corrupt spec */ }
 
           res.writeHead(200, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ...pipeline, parsedSpec }));
+          return res.end(JSON.stringify({ ...await withLocalRecord(pipelineId, pipeline), parsedSpec }));
         } catch (err) {
           console.error("[Dashboard] Pipeline detail error:", err);
           res.writeHead(500, { "Content-Type": "application/json" });
@@ -1268,29 +1287,28 @@ return false;}
         try {
           const pipelineId = url.pathname.replace("/api/pipelines/", "").replace("/abort", "");
 
-          const s = await getStorageSafe();
-          if (!s) {
+          const outcome = await stopPipeline(pipelineId, "Manually aborted via dashboard kill switch.", getStorageSafe);
+
+          if (outcome.kind === "not-ready") {
             res.writeHead(503, { "Content-Type": "application/json" });
             return res.end(JSON.stringify({ error: "Storage initializing..." }));
           }
 
-          const pipeline = await s.getPipeline(pipelineId, PRISM_USER_ID);
-          if (!pipeline) {
+          if (outcome.kind === "not-found") {
             res.writeHead(404, { "Content-Type": "application/json" });
             return res.end(JSON.stringify({ error: "Pipeline not found" }));
           }
 
           // Already terminated?
-          if (["COMPLETED", "FAILED", "ABORTED"].includes(pipeline.status)) {
+          if (outcome.kind === "ended") {
             res.writeHead(200, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ ok: true, status: pipeline.status, message: `Pipeline already in terminal state: ${pipeline.status}` }));
+            return res.end(JSON.stringify({ ok: true, status: outcome.status, message: `Pipeline already in terminal state: ${outcome.status}` }));
           }
 
-          await s.savePipeline({
-            ...pipeline,
-            status: "ABORTED",
-            error: "Manually aborted via dashboard kill switch.",
-          });
+          if (outcome.kind === "stopped-here") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ ok: true, status: "ABORTED", message: "Pipeline stopped on this computer, the server will be told later." }));
+          }
 
           console.error(`[Dashboard] Pipeline ${pipelineId} aborted via dashboard.`);
 
@@ -1307,7 +1325,7 @@ return false;}
       // ─── PWA: Service Worker (v5.4) ───
       if (url.pathname === "/sw.js" && req.method === "GET") {
         const swContent = `
-const CACHE_NAME = 'prism-pwa-v2.1';
+const CACHE_NAME = 'prism-pwa-v2.2';
 const ASSETS = [
   '/',
   '/manifest.json',
@@ -1342,9 +1360,19 @@ self.addEventListener('fetch', (e) => {
   if (e.request.url.includes('/api/')) {
     e.respondWith(fetch(e.request).catch(() => new Response(JSON.stringify({ error: "Offline" }), { headers: { "Content-Type": "application/json" }, status: 503 })));
   } else {
-    e.respondWith(caches.match(e.request).then((res) => res || fetch(e.request).then((fres) => {
+    // The checksum on the page does not reach this worker. Without its own check it would store a changed library,
+    // and the graph would stay off. The browser's own cache may keep a changed copy too, for a year: what fails at
+    // once is asked for again, past that cache. After a long wait it is not: the page stays blank while it waits.
+    const integrity = '${GRAPH_LIBRARY.integrity}';
+    const asked = Date.now();
+    const load = () => e.request.url !== '${GRAPH_LIBRARY.url}' ? fetch(e.request)
+      : fetch(e.request, { integrity }).catch((err) => {
+        if (Date.now() - asked > 3000) throw err;
+        return fetch(e.request, { integrity, cache: 'reload' });
+      });
+    e.respondWith(caches.match(e.request, { cacheName: CACHE_NAME }).then((res) => res || load().then((fres) => {
       // Cache dynamically fetched non-API assets
-      return caches.open(CACHE_NAME).then(c => { c.put(e.request, fres.clone()); return fres; });
+      return caches.open(CACHE_NAME).then(c => { if (fres.ok) c.put(e.request, fres.clone()); return fres; });
     }).catch(() => null)));
   }
 });
@@ -1373,7 +1401,7 @@ self.addEventListener('message', (e) => {
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#0a0e1a">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet" crossorigin="anonymous">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {

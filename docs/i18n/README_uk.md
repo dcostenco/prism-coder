@@ -2,13 +2,12 @@
 
 **Give your AI agent memory that lasts — and see the cloud tokens it never had to spend.** Persistent sessions, knowledge graphs, local tool-routing, and an auditable savings meter. Memory is fully local and free.
 
-> **Current release: v20.24.1 — a session keeps its memory after a compaction**
-> When Claude Code or Codex compacts a long conversation, Prism gives the session
-> back its project and conversation id, so the next save lands in the same place.
-> After updating, run `prism connect --refresh --no-models` once and restart your
-> agents. In Codex, also trust the three Prism entries under `/hooks`. The plugin
-> alone does not include this; it needs `prism connect`.
-> [What's new](#whats-new-in-v20241)
+> **Current release: v20.24.2 — saved means saved, and your provider settings work again**
+> When two windows wrote to the memory on your computer at the same moment, entries could be called saved and be
+> missing later. That is repaired. The default models for your own Claude, OpenAI or Gemini key are current again, and
+> the dashboard saves your provider settings. A Factory job now follows only the computer that started it: finish or
+> stop running jobs before you update, then restart your agents.
+> [What's new](#whats-new-in-v20242)
 
 [![npm](https://img.shields.io/npm/v/prism-mcp-server?color=cb0000&label=npm)](https://www.npmjs.com/package/prism-mcp-server)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed-00ADD8)](https://github.com/modelcontextprotocol/servers)
@@ -288,35 +287,51 @@ run `prism connect`, not both.
 ### What `prism connect` changes about host subagents
 
 `connect` steers bounded work to `prism_infer` on your machine rather than to
-host-spawned agents. What it writes differs per host, and **it does not disable
-subagents everywhere** — Claude Code keeps them and is pointed at an economy
-model instead. Prism's local workers stay available over MCP in every case.
+host-spawned agents. It does not switch subagents off: a host may still start one
+as a last resort. Prism's local workers stay available over MCP in every case.
 
 | Host | Setting written | Effect |
 |---|---|---|
 | Claude Code | `env.CLAUDE_CODE_SUBAGENT_MODEL = "sonnet"` in `~/.claude/settings.json` | Subagents stay **enabled**, pinned to an economy model. Fan-out is discouraged by policy text, not by config |
-| Gemini CLI | `experimental.enableAgents = false` in `~/.gemini/settings.json` | Subagents **off**. Gemini exposes one boolean, so that is all there is to set |
-| Codex | `features.multi_agent = false` in `$CODEX_HOME/config.toml` (default `~/.codex`), plus a bounded fallback: 2 threads, depth 1, cheap subagent model, 900s cap | Subagents **off**, with a bounded profile underneath so a deliberate re-enable lands somewhere sane |
+| Gemini CLI | `experimental.enableAgents = true` in `~/.gemini/settings.json`, and an economy model for the built-in `codebase_investigator` | Subagents stay **enabled**; the general helper and your own agents use your main model, or the one you gave them. An `enableAgents = false` stays, also one that a Prism version before 20.6.0 wrote: set it to `true` if you want the agents |
+| Codex | `features.multi_agent = true` in `$CODEX_HOME/config.toml` (default `~/.codex`), and under `[agents]` one thread, depth 1, an economy model and low effort | At most **one** helper at a time, and it cannot start others |
 
-Two things worth knowing:
-
-- **`experimental` is Gemini's namespace, not ours.** Prism is not enabling
-  anything experimental — it writes `false` to a flag Gemini already defines at
-  that path. Writing anywhere else would have no effect.
-- **That namespace is by definition temporary.** If Gemini promotes
-  `enableAgents` out of `experimental`, Prism keeps writing the old path, Gemini
-  reads the new one, and host subagents quietly turn back on. Nothing errors and
-  the settings file still looks correct. If you see host subagents running while
-  `enableAgents` reads `false`, check whether the key has moved before assuming
-  `connect` failed to write it.
-
-Both writes are idempotent in the sense that a host already configured this way
-is left untouched — but they are **re-applied on every `prism connect` run**,
-not only on `--refresh`. If you deliberately re-enable host subagents, the next
-`connect` will turn them off again. Keep them on by not re-running `connect`,
-or by re-enabling after each run.
+`prism connect` writes these settings after it has synchronized the skills: when it
+registers a host, and with `--refresh` for the hosts that it registered. For Claude
+Code and Gemini a plain run also writes them while the Prism entry is current. They
+replace values that you have set there yourself; the one exception is Gemini's
+`enableAgents = false`. `experimental` is Gemini's own namespace: if Gemini moves
+`enableAgents` elsewhere, Prism writes the old place until it is updated.
 
 ---
+
+## What's New in v20.24.2
+
+- **Saved means saved.** When two windows wrote to the memory on your computer at the same moment, entries
+  could be called saved and be missing later, above all at the first start of a new memory. Now a save that
+  does not get through says so, and everything saved after it is in the file.
+- **A Factory job follows only the computer that started it.** Its step, notes, limits and end are kept on
+  that computer. The memory backend still shows the job and can stop it, but it can no longer choose the next
+  step or put text into the model's prompt. If it calls a job from this computer finished although its test
+  did not pass here, the status says so in one line.
+- **Stop works at once.** The running step changes no more files, its test command is ended, and no later step
+  runs, also when the backend cannot be reached. A job of this version that has ended never runs again.
+- **Current default models for your own keys.** `claude-sonnet-5-5`, `gpt-6-luna` and `gemini-3.5-flash-lite`.
+  The former Claude default had ended and failed on every request. Current Claude and OpenAI models now also
+  work for Factory steps and picture descriptions. A model you chose yourself stays, and if it is no longer
+  offered, the message says which one and where to choose another.
+- **The dashboard saves your provider settings again.** Provider, address, keys and tracing on the tabs AI
+  Providers and Observability were refused since April without a word. Now they are saved, and the page says
+  so, or says that a value is not accepted.
+- **Security.** The dashboard takes changes only from its own page, and saved keys no longer reach that page.
+  Before, a web page on another port of the same computer could store an instruction for your agents. The
+  graph library is one exact version with a checksum. Factory no longer writes its contract file through a
+  link to a place outside the job's folder. Factory looks at a file once more right before it writes a patch.
+
+*Before updating:* finish or stop running Factory jobs. *After updating:* restart every open agent, because a
+window of an older version can still lock the memory and lose entries of its own, and open the dashboard again
+with `prism dashboard`. A Google key that you saved on the dashboard earlier was never used; paste it again if
+you want it.
 
 ## What's New in v20.24.1
 
@@ -377,8 +392,8 @@ The same connection installs the local-first orchestration contract:
 
 | Host | Managed containment |
 |---|---|
-| Codex | `features.multi_agent=false`; a 2-thread, depth-1 Terra/low fallback profile is retained for explicit re-enable |
-| Gemini CLI | `experimental.enableAgents=false` |
+| Codex | At most one helper: `features.multi_agent=true` with one thread, depth 1, an economy model and low effort |
+| Gemini CLI | `experimental.enableAgents=true`, and an economy model for the built-in `codebase_investigator`; a `false` stays |
 | Claude Code | `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`; managed instructions reserve it for last-resort fallback |
 | Cursor | Canonical policy delivered through MCP initialize instructions |
 | Claude Desktop | Canonical policy delivered through MCP initialize instructions |
@@ -2151,7 +2166,8 @@ RAM-safe model at call time. The router forwards complexity but does not choose
 the model; `prism_infer` owns the final decision using memory and context fit,
 installed models, live RAM, entitlements, and explicit caller overrides.
 
-Codex and Gemini native agent fan-out are disabled during connect. Codex keeps
+Codex and Gemini native agent fan-out are disabled during connect (changed in
+20.6.0, see [host subagents](#what-prism-connect-changes-about-host-subagents)). Codex keeps
 a two-thread, one-level Terra/low fallback profile if the developer explicitly
 re-enables native agents later. Claude Code keeps native agents as a last-resort
 path but pins their model to Sonnet. Cursor and Claude Desktop do not expose a

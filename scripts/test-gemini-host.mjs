@@ -3,7 +3,7 @@
  * test-gemini-host.mjs
  *
  * Tests Arc 1 server-side gates and Arc 2 routing from a non-Claude host
- * (Gemini 2.0 Flash) using Gemini's native function-calling API.
+ * (Gemini) using Gemini's native function-calling API.
  *
  * Arc 1 tests:
  *   T1: call session_save_ledger with NO prior session_load_context → gate hard-blocks

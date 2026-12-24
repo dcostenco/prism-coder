@@ -3,7 +3,7 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * PURPOSE:
  *   Implements LLMProvider using Anthropic's official @anthropic-ai/sdk.
- *   Covers Claude 3.5 Sonnet, Claude 3 Haiku, Claude 3 Opus, etc.
+ *   Covers the Claude models of the Messages API.
  *
  * EMBEDDING LIMITATION:
  *   Anthropic does NOT offer a native text embedding API.
@@ -13,8 +13,8 @@
  *   this should never be called in practice (see factory.ts).
  *
  * VLM CAPABILITY:
- *   Claude 3.5 Sonnet, Opus, and Haiku all support vision natively via the
- *   Messages API `image` content block. This adapter implements
+ *   Claude models support vision natively via the Messages API `image`
+ *   content block. This adapter implements
  *   `generateImageDescription` (5MB base64 payload limit enforced in
  *   imageCaptioner.ts before the API call reaches this adapter).
  *
@@ -32,29 +32,48 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { getSettingSync } from "../../../storage/configStorage.js";
 import { debugLog } from "../../logger.js";
-import type { LLMProvider, TextGenerationOptions } from "../provider.js";
+import { explainMissingModel, THINKING_ROOM, type LLMProvider, type TextGenerationOptions } from "../provider.js";
 import { localDefaults } from "../../localDefaults.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-let _defaultModel: string | null = null;
 let _maxTokens: number | null = null;
 
+// An empty saved value or variable counts as not set: a dashboard field can be cleared.
 function getDefaultModel(): string {
-  if (!_defaultModel) _defaultModel = getSettingSync("anthropic_model", process.env.PRISM_ANTHROPIC_MODEL ?? localDefaults().text.anthropic);
-  return _defaultModel;
+  return getSettingSync("anthropic_model", "").trim() || process.env.PRISM_ANTHROPIC_MODEL || localDefaults().text.anthropic;
 }
 
 function getMaxTokens(): number {
-  if (!_maxTokens) _maxTokens = parseInt(getSettingSync("anthropic_max_tokens", process.env.PRISM_ANTHROPIC_MAX_TOKENS ?? "4096"), 10);
+  if (!_maxTokens) _maxTokens = parseInt(getSettingSync("anthropic_max_tokens", process.env.PRISM_ANTHROPIC_MAX_TOKENS ?? "16000"), 10);
   return _maxTokens;
 }
+
+// Asked for in words: current models refuse a forced tool.
+const JSON_ONLY = "Reply with exactly one JSON object, with no text around it and no code fence.";
+
+/** A thinking model puts other blocks before the text, so every text block counts, wherever it stands. */
+const textOf = (response: Anthropic.Message): string =>
+  response.content.map(block => block.type === "text" ? block.text : "").join("");
+
+/** The JSON object in the answer, from the first brace to the last: a sentence or a code fence may stand around it. */
+function jsonObjectText(answer: string): string | null {
+  const text = answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1);
+  try {
+    JSON.parse(text);
+    return text;
+  } catch {
+    return null;
+  }
+}
+
+const missing = (model: string) => (error: unknown): never => { throw explainMissingModel(error, "Anthropic", model); };
 
 export class AnthropicAdapter implements LLMProvider {
   private client: Anthropic;
 
   constructor() {
-    const apiKey = getSettingSync("anthropic_api_key", process.env.ANTHROPIC_API_KEY ?? "");
+    const apiKey = getSettingSync("anthropic_api_key", "").trim() || process.env.ANTHROPIC_API_KEY || "";
 
     if (!apiKey) {
       throw new Error(
@@ -63,52 +82,44 @@ export class AnthropicAdapter implements LLMProvider {
       );
     }
 
-    this.client = new Anthropic({ apiKey });
+    // With a set timeout the SDK sends every request: without one it refuses some names by their limit, unsent.
+    this.client = new Anthropic({ apiKey, timeout: 600_000 });
     debugLog("[AnthropicAdapter] Initialized");
   }
 
   // ─── Text Generation ─────────────────────────────────────────────────────
 
   async generateText(prompt: string, systemInstruction?: string, options?: TextGenerationOptions): Promise<string> {
-    const model = options?.model || getSettingSync("anthropic_model", getDefaultModel());
+    const model = options?.model || getDefaultModel();
 
     debugLog(`[AnthropicAdapter] generateText — model=${model}`);
 
     // Anthropic's Messages API uses system as a top-level field (not a message role).
     // This maps cleanly to LLMProvider's systemInstruction parameter.
+    const system = [systemInstruction, options?.json ? JSON_ONLY : ""].filter(Boolean).join("\n\n");
     const request: Anthropic.MessageCreateParamsNonStreaming = {
       model,
-      max_tokens: options?.maxOutputTokens || getMaxTokens(),
-      ...(systemInstruction ? { system: systemInstruction } : {}),
+      max_tokens: options?.maxOutputTokens ? options.maxOutputTokens + THINKING_ROOM : getMaxTokens(),
+      ...(system ? { system } : {}),
       messages: [{ role: "user", content: prompt }],
-      ...(options?.json ? {
-        tools: [{ name: "emit_json", description: "Return the requested JSON object.", input_schema: { type: "object", additionalProperties: true } }],
-        tool_choice: { type: "tool", name: "emit_json" },
-      } : {}),
     };
-    const response = options?.signal
-      ? await this.client.messages.create(request, { signal: options.signal })
-      : await this.client.messages.create(request);
+    const response = await (options?.signal
+      ? this.client.messages.create(request, { signal: options.signal })
+      : this.client.messages.create(request)).catch(missing(model));
 
-    if (options?.requireCompleteResponse) {
-      const complete = options.json
-        ? response.stop_reason === "tool_use"
-        : response.stop_reason === "end_turn" || response.stop_reason === "stop_sequence";
-      if (!complete) throw new Error("[AnthropicAdapter] Text generation did not complete.");
+    if (options?.requireCompleteResponse && response.stop_reason !== "end_turn" && response.stop_reason !== "stop_sequence") {
+      throw new Error("[AnthropicAdapter] Text generation did not complete.");
     }
 
-    // Extract text from the first ContentBlock.
-    // Anthropic returns an array of content blocks; we only use text blocks.
-    const block = response.content[0];
-    if (options?.json && block?.type === "tool_use") return JSON.stringify(block.input);
-    if (options?.json) throw new Error("[AnthropicAdapter] Structured response missing emit_json tool use");
-    if (!block || block.type !== "text") {
-      throw new Error(
-        `[AnthropicAdapter] Unexpected response content type: ${block?.type ?? "empty"}`
-      );
+    const text = textOf(response);
+    const stopped = `stop reason: ${response.stop_reason}${response.stop_reason === "refusal" ? ", the model declined the request" : ""}`;
+    if (options?.json) {
+      const object = jsonObjectText(text);
+      if (!object) throw new Error(`[AnthropicAdapter] Structured response missing: not a JSON object (${stopped}).`);
+      return object;
     }
-
-    return block.text;
+    if (!text) throw new Error(`[AnthropicAdapter] The answer has no text (${stopped}).`);
+    return text;
   }
 
   // ─── Embedding Generation (Not Supported) ────────────────────────────────
@@ -136,7 +147,7 @@ export class AnthropicAdapter implements LLMProvider {
 
   /**
    * Describe an image using the Anthropic Messages API vision capability.
-   * Claude 3.5 Sonnet (and Haiku/Opus) accept `image` content blocks with a
+   * Claude models accept `image` content blocks with a
    * base64 `source`. imageCaptioner.ts enforces the 5MB payload limit before
    * this method is ever called.
    */
@@ -145,7 +156,7 @@ export class AnthropicAdapter implements LLMProvider {
     mimeType: string,
     context?: string,
   ): Promise<string> {
-    const model = getSettingSync("anthropic_model", getDefaultModel());
+    const model = getDefaultModel();
     const prompt = context
       ? `Describe this image in rich detail for a developer knowledge base. User context: "${context}"`
       : "Describe this image in rich detail for a developer knowledge base. Include: UI elements, visible text, architectural components, and key observations.";
@@ -154,7 +165,7 @@ export class AnthropicAdapter implements LLMProvider {
 
     const response = await this.client.messages.create({
       model,
-      max_tokens: 1024,
+      max_tokens: 1024 + THINKING_ROOM,
       messages: [{
         role: "user",
         content: [
@@ -172,9 +183,8 @@ export class AnthropicAdapter implements LLMProvider {
           { type: "text", text: prompt },
         ],
       }],
-    });
+    }).catch(missing(model));
 
-    const block = response.content[0];
-    return block?.type === "text" ? block.text : "";
+    return textOf(response);
   }
 }

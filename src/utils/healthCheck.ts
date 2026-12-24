@@ -16,7 +16,7 @@
  * DESIGN DECISIONS:
  *   - Duplicate detection uses Jaccard word-set similarity in JS
  *     (SQLite's libsql doesn't support fuzzystrmatch C extensions)
- *   - Prompt injection scan uses Gemini 2.5-flash (fire-and-forget)
+ *   - Prompt injection scan uses the text provider's model (fire-and-forget)
  *   - Security prompt is tuned to avoid false positives on normal
  *     dev commands (e.g. "delete file", "reset database")
  * ═══════════════════════════════════════════════════════════════════

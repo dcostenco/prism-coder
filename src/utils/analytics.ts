@@ -9,7 +9,8 @@
  */
 
 import { debugLog } from "./logger.js";
-import { createClient, type Client } from "@libsql/client";
+import type { Client } from "@libsql/client";
+import { openDatabase } from "../storage/openDatabase.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
@@ -66,7 +67,8 @@ function getDb(): Client {
     const dbPath = getDbPath();
     const dir = dirname(dbPath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    _db = createClient({ url: `file:${dbPath}` });
+    // The memory is in the same file: wait for it as long as the memory does.
+    _db = openDatabase(dbPath, ["busy_timeout = 5000"]);
     return _db;
 }
 

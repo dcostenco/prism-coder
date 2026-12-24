@@ -1,4 +1,5 @@
 import { ollamaCatalogueTag } from "./utils/ollamaCatalogue.js";
+import { redactUrl } from "./utils/redactUrl.js";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -525,20 +526,6 @@ export const PRISM_LOCAL_LLM_TIMEOUT_MS = (() => {
  */
 export const PRISM_STRICT_LOCAL_MODE =
   process.env.PRISM_STRICT_LOCAL_MODE === "true";
-
-/** Redact credentials from a URL for safe logging (strips user:pass@). */
-function redactUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.username || parsed.password) {
-      parsed.username = "***";
-      parsed.password = "***";
-    }
-    return parsed.toString().replace(/\/$/, "");
-  } catch {
-    return "[invalid URL]";
-  }
-}
 
 if (PRISM_LOCAL_LLM_ENABLED) {
   console.error(

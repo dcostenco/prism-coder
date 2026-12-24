@@ -2,6 +2,88 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.2 — 2026-12-23
+
+- Memory on this computer: what Prism calls saved is in the file. After "database is locked" the connection of the
+  database library stayed broken: the entries saved next were reported as saved, no other window saw them, none could
+  write, and they were lost when the window was closed. At the first start of a new memory file it was enough that
+  another window wrote at the same moment; later it took a lock of more than five seconds. Now the connection is
+  replaced before anything else is written, and a save that did not get through is reported as failed. The settings, the
+  metrics and the usage statistics use the same repair; the statistics now wait up to five seconds for the file, as the
+  memory does. Restart all windows after the update: one that still runs an older version can lock the file and lose
+  entries of its own.
+- Factory, security: a job continues only from its record on this computer. Its step, counters, notes, contract and end
+  are kept in the local settings database and no longer taken from the answer of the server that holds your memory
+  (Synalux or Supabase). Before, whoever controlled that answer could choose the next step, put text into the model's
+  prompt, reset the limits or start a finished job again. That server still shows a job and can stop it. Finish or stop
+  running jobs before you update; a job that is running at that moment ends as FAILED, at the latest about five minutes
+  after the restart, and has to be started again.
+- Factory: Stop works at once, also when the server cannot be reached. The running step changes no more files, its test
+  command is ended and no later step runs; the server is told then or later. A job of this version that has ended is
+  never run again. A stop while the test command runs no longer counts as a failed test. While the server does not
+  answer, the running step is finished and the next one waits. If the server heard nothing from the job for more than
+  five minutes, the job can end as FAILED when the server answers again; look at its status before you start it again. A
+  stop pressed on another computer counts as soon as the server answers again. The dashboard shows no jobs while the
+  server is away; your agent can still stop one by its full ID.
+- Factory: the status tool, the dashboard's job list and the job's detail show how far a job is from the record on this
+  computer. For a job that this version started on this computer, one line is added when the server calls it finished
+  although its test did not pass here, when it has ended here and the server shows another status, and when the server's
+  copy of it was changed.
+- Factory, security: `contract_rubric.json` is written as a new file that takes the name over. A link of this name in
+  the job's folder is replaced and no longer followed. Before, it let Factory write a file outside the folder.
+- Factory: before a patched file is written, its text is read once more through the open file and not by its name. An
+  edit is no longer lost when the name was moved to another file in between, and a line added in the last moment is
+  noticed. The patch is then refused.
+- Default models for people with their own provider key: `claude-sonnet-5-5`, `gpt-6-luna` and `gemini-3.5-flash-lite`.
+  The former Anthropic default ended on 2026-06-15 and answered every request with 404; the former OpenAI default ends
+  on 2027-01-14. A model you chose yourself is never replaced. Current Claude models now work: the answer is also read
+  when thinking stands before it, JSON is asked for in words instead of with a forced tool, and the default of
+  `anthropic_max_tokens` is 16000. OpenAI and its default model get `max_completion_tokens`; every other server and
+  every address on your own computer gets `max_tokens` as before. A gateway on your own computer that only passes
+  requests on to OpenAI therefore needs a saved model that still takes `max_tokens`. If a model is no longer offered,
+  the message names it and says where to choose another one.
+- With your own provider: Prism writes its notes about the chosen provider to the log and no longer to the protocol
+  channel that it shares with your agent. Semantic search now also works with a server of your own that sends embeddings
+  as plain numbers whatever format is asked for; before, such a vector was read wrongly and not stored.
+- Dashboard: the tabs AI Providers and Observability save what you enter again. Since 9.4.0 (2026-04-12) the provider,
+  the models, the OpenAI address, the OpenAI and Claude keys and the tracing fields were refused, and the page did not
+  say so. Now it says what happened, on every tab. Keys and addresses are saved when you leave the field. The page asks
+  before it saves, replaces or removes a key; to remove one, type a letter into its field and delete it. A Google key
+  saved there is used from now on when Google is the provider, for the memory search with Claude, and when no provider
+  is set or one that Prism does not know; one that an older version saved was never used and stays unused. An address or
+  a model that you empty counts as not set. An OpenAI address that an older version saved with a name and a password in
+  it is used without them.
+- Dashboard, security: the page no longer receives saved keys, tokens and passwords, only the fact that one is saved.
+  Before, the Synalux account key and the provider keys were in the page's data. Exports leave out a saved
+  `SUPABASE_KEY` and passwords inside addresses too.
+- Dashboard, security: a change is taken only from the dashboard's own page; programs that are no browser work as
+  before. Before, a web page on another port of the same computer, for example a development site with foreign code in
+  it, could store a custom instruction for your agents or change a setting. Behind a proxy that you reach over plain
+  http under another name than localhost, write `PRISM_DASHBOARD_ORIGIN` exactly as the browser shows the address, with
+  its port, or the page can neither save nor sign you in; its message names this setting.
+- Dashboard: the graph library is one exact version with a checksum, on the page and in the service worker. A changed
+  file is refused and the page says that the graph is unavailable. One bad stored file or answer no longer keeps the
+  graph off, and the stores of older versions are deleted at the first load. The update asks for the library once:
+  without internet at the first opening there is no graph until the first opening with internet.
+- Dashboard: short messages outside the Settings window, such as "Pipeline aborted", are visible again. Since 3.1 they
+  were drawn inside the closed Settings window.
+- `scripts/prism-agent.mjs` (in the repository only, not in the npm package), security: it opens only addresses that
+  stand in your question or in the results of its own search, and it runs tests, builds and git only when you start it
+  with `--allow-run`. Git leaves out what `read_file` refuses, also in whole commits, but not a stored file that is
+  named by its Git object number; `list_directory` stays in the folder, and no link leads `-o` out of it; what is
+  printed holds no control characters. Before, a web page or a file could make it send text of your question or your
+  files away inside an address, or run the project's test command with your whole environment. With `--allow-run`, tests
+  and builds still run the project's own code with your rights.
+- Codex: the model for the one low-cost helper that `prism connect` sets is `gpt-6-luna` instead of `gpt-5.6-luna`,
+  which Codex's own model list calls legacy. Run `prism connect --refresh` once to write it; this also replaces a model
+  that you set there by hand. README, guides and the output of `prism connect` now say what it does about helpers: since
+  20.6.0 it does not switch them off for Codex and Gemini.
+- hono, which the MCP library brings in, is 4.13.26 in this repository (GHSA-fchq-xxfc-3c5m, low). Prism does not use
+  the affected part. A new npm install picks its own version, today a corrected one.
+- Before you go back to 20.24.1: finish or stop running Factory jobs, and fill every address, model and key that you had
+  emptied on the tabs AI Providers and Observability. The older version cannot use empty ones, and its page cannot
+  change them.
+
 ## 20.24.1 — 2026-12-22
 
 - A session keeps its Prism project and `conversation_id` when Claude Code or Codex compacts the conversation. The

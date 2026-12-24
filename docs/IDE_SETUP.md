@@ -56,8 +56,11 @@ explicit overrides. A failed, refused, or degraded local result returns
 control to the current host thread; routine fan-out and nested agents are
 forbidden.
 
-Codex receives a hard `multi_agent=false` setting plus bounded Terra/low
-fallback values. Gemini CLI receives `experimental.enableAgents=false`.
+Codex may start at most one helper, on an economy model with low effort, and
+that helper cannot start others. Gemini CLI keeps its agents: Prism sets an economy
+model only for the built-in `codebase_investigator`. The general helper and your own
+agents use your main model, or the one you gave them. An
+`experimental.enableAgents=false` stays.
 Claude Code's last-resort subagent model is set to Sonnet. Cursor and Claude
 Desktop do not expose a supported global subagent-policy file, so their policy
 is delivered through MCP initialize instructions. This is one workflow
@@ -503,6 +506,11 @@ To control it:
 The `Host`/`Origin` allow-list runs in every mode (even with `PRISM_DASHBOARD_NO_TOKEN=1`),
 so a DNS-rebound browser is refused regardless. Configuring Basic Auth or JWKS
 below replaces the token with that stronger gate.
+
+Changes are taken only from the dashboard's own page. Behind a proxy, write
+`PRISM_DASHBOARD_ORIGIN` exactly as the browser shows the address, with its port.
+Otherwise the page may refuse to save and to sign you in; its message then names this
+setting.
 
 **Basic Auth** — add to your MCP config env:
 

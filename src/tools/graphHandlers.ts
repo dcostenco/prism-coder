@@ -1613,7 +1613,7 @@ Example:
 
     return { questions: parsed };
   } catch (err: any) {
-    if (err.message?.includes("API key") || err.message?.includes("auth")) {
+    if (err.cause?.status !== 404 && (err.message?.includes("API key") || err.message?.includes("auth"))) {
       return { questions: [], reason: "no_api_key" };
     }
     return { questions: [], reason: "generation_failed" };

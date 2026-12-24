@@ -195,7 +195,7 @@ This button works **regardless** of whether automatic scheduling is enabled — 
 flowchart TD
     A["🎯 Topic Selection<br/><i>configurable, task-aware</i>"] --> B["🔍 Discovery<br/><i>Brave, or free academic</i>"]
     B --> C["📄 Local Scraper<br/><i>built-in, 15K cap</i>"]
-    C --> D["🧠 Gemini LLM<br/><i>2.5 Flash</i>"]
+    C --> D["🧠 Synthesis<br/><i>your text provider</i>"]
     D --> E["💾 Ledger Inject<br/><i>+ Telepathy broadcast</i>"]
 
     style A fill:#4a9eff,color:#fff
@@ -282,9 +282,9 @@ echo "BRAVE_API_KEY=${BRAVE_API_KEY:+SET}"
 
 ### "Model not found" / 404 Error
 
-**Cause:** The Gemini model name has been deprecated by Google.
+**Cause:** The provider no longer offers the model that was asked for.
 
-**Fix:** Update `src/utils/llm/adapters/gemini.ts` — change `TEXT_MODEL` to the latest Gemini Flash model. As of v5.4.0, Prism uses `gemini-2.5-flash`. Rebuild with `npx tsc`.
+**Fix:** The default model comes with Prism, so updating Prism brings current defaults. To choose another one, set `PRISM_TEXT_MODEL` (Gemini) or pick it in the dashboard under AI Providers (OpenAI, Anthropic).
 
 ### No Debug Output
 
@@ -305,7 +305,7 @@ export DEBUG=true
 | Web search — own `BRAVE_API_KEY` | 1 search query | ~$0.005 |
 | Free academic path | PubMed + ERIC + Semantic Scholar, then Yahoo | $0 |
 | Local scrape | 1-3 pages | $0 |
-| Gemini 2.5 Flash | 1 synthesis call | ~$0.001 |
+| Gemini (Prism's default model) | 1 synthesis call | ~$0.001 |
 | **Total per run** | | **~$0.001-0.006** |
 
 ### Monthly Estimates

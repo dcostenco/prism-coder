@@ -387,12 +387,14 @@ describe('Factory closes a verified run without a model', () => {
   }, 60_000);
 
   it('stays aborted when cancelled while the test command runs', async () => {
-    const id = await start(npmTest(`const fs = require('node:fs'); fs.writeFileSync('ready', 'yes'); setTimeout(() => fs.writeFileSync('late', 'bad'), 3000);`));
+    // At the last iteration a failed test would end the job: a stop must not be taken for one.
+    const id = await start(npmTest(`const fs = require('node:fs'); fs.writeFileSync('ready', 'yes'); setTimeout(() => fs.writeFileSync('late', 'bad'), 3000);`), { iteration: 1 });
     await vi.waitFor(() => expect(existsSync(join(folder, 'ready'))).toBe(true), { timeout: 15_000, interval: 20 });
     await storage.savePipeline({ ...await read(id), status: 'ABORTED' });
     await new Promise(resolve => setTimeout(resolve, 3_500));
     expect((await read(id)).status).toBe('ABORTED');
     expect(existsSync(join(folder, 'late'))).toBe(false);
+    expect((await authority.readPipelineRecord?.(id))?.status).toBe('ABORTED');
   }, 60_000);
 
   it('stays aborted when cancelled between a passing VERIFY and FINALIZE', async () => {
