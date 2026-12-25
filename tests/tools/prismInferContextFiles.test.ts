@@ -122,10 +122,10 @@ describe("the classifier reads the whole packet, and its verdict is final", () =
 
 describe("a call that ends without a verdict is read by every rule first", () => {
 
-    it("serves rule-clean, keyword-clean text on the classifier-error path, as a request without files does", async () => {
+    it("refuses rule-clean, keyword-clean text the classifier gave no answer for, as a request without files is refused", async () => {
         const r = rig({ decide: () => "error" });
         const result = await runInfer(ask([file(filler(3))]), r.deps);
-        expect(result).toMatchObject({ gate_outcome: { status: "success" }, used_cloud: false });
+        expect(result).toMatchObject({ backend: "refused", gate_outcome: { status: "refused", reason: "layer1_error" }, used_cloud: false });
         expect(result.attempts).toContainEqual({ tier: "layer1", reason: "layer1_error" });
     });
 

@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.3 — 2026-12-24
+
+- Handoffs, memory on this computer: loading a project no longer changes its handoff. Before, the load wrote the handoff
+  again: a save with the version Prism had just named could be refused, or reported as merged although nobody else had
+  written, and a quick load could empty the summary, the decisions, the key context and the branch.
+- Handoffs, memory on this computer: a save keeps what it does not mention. Open tasks, decisions, branch and key context
+  stay, also when two sessions save at the same time. To clear the open tasks, send an empty list. An empty key context
+  counts as not mentioned.
+- Memory on this computer together with your own Supabase: at the start the newer copy of a handoff now wins in every
+  time zone. The copy no longer clears the key context and the branch, which the table as we ship it does not store.
+- `prism sync push` (memory on your computer, copied to your own Supabase): handoffs now arrive in the table as we ship
+  it, and the last 20 ledger entries of each project with a saved handoff are sent for the first time. The command says
+  what did not arrive and why, and ends with exit code 1 when something failed. Before, it said "already up-to-date" even
+  when nothing had arrived. The key context and the branch stay on your computer, because the table has no columns for
+  them. If you use more than one computer: before the first `prism sync push`, save the handoff of each project again on
+  the computer whose text you want to keep. A handoff that an older version has copied from your Supabase counts as saved
+  at the time of the copying, and could replace a newer one from another computer.
+- Dashboard: the Skills tab shows the rules you saved for a role again, also when another window saved them. Before, the
+  field was empty and the next save replaced the earlier rules. If the rules cannot be read, the page says so and saves
+  nothing over them.
+- Local models through Ollama, safety: if the safety model gives no answer, a text request that has to be checked is no
+  longer answered by the local model. Prism asks the cloud when your plan and your settings allow it, and otherwise says
+  that the request was not checked. Prism now also waits until the safety model is loaded, up to 45 seconds, before
+  asking it.
+- Local models through Ollama, safety: the same holds when the safety model is not installed. The message and the dashboard
+  then show the command that installs it, or say where to choose another one. `prism connect` and `prism update-models`
+  say that it is missing when one of Prism's own models is installed or the safety model you chose is gone. Memory
+  compaction by a local model needs the safety model too; without it your entries stay as they are.
+- Local models through Ollama, safety: an image request stays on your computer as before. It is refused when the safety
+  model is not installed. When the safety model gives no answer, an image model that you chose does not answer it;
+  without such a choice, the local model still does. Coding sessions and oMLX keep their own rules.
+
 ## 20.24.2 — 2026-12-23
 
 - Memory on this computer: what Prism calls saved is in the file. After "database is locked" the connection of the

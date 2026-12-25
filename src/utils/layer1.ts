@@ -22,13 +22,14 @@ import { SIGNED_OUT_ONLY, type Layer1Rules, type ScreenValue } from "./thinPolic
  *                          with a distinct audit marker ("too long to classify"
  *                          ≠ "semantically uncertain")
  *   ERROR                → cloud when it is allowed and answers; otherwise
- *                          the full-text keyword net decides and keyword-
- *                          clean text is served locally (the one path that
- *                          is not fail-closed: an availability policy; on a
- *                          history screen a served run in a row becomes UNCERTAIN;
- *                          with a current image callLayer1 maps ERROR to
- *                          UNCERTAIN and the handler refuses one that
- *                          reaches it, so an image ERROR is never served)
+ *                          refused: what the classifier gave no answer for,
+ *                          or could not be asked about because it is not
+ *                          installed, is not answered here either (an over-
+ *                          length text included: strictErrors). On a history
+ *                          screen a run of errors becomes UNCERTAIN. With a
+ *                          current image callLayer1 maps ERROR to UNCERTAIN,
+ *                          so the request is answered on this device, never
+ *                          by the cloud.
  *
  * The rules, the classifier's instruction and the screen's windows and budgets
  * are not in this package: Synalux serves them as the pinned "layer1-rules"
@@ -269,7 +270,7 @@ async function callLayer1Unleased(
         deterministic?: boolean;
         /** The account's classifier-input policy, when it has one (only the classifier's copy follows it). */
         classifierInput?: ClassifierInputPolicy | null;
-        /** Report a classifier failure on an oversize excerpt as ERROR (explicit oMLX). */
+        /** Report a classifier failure on an oversize excerpt as ERROR (explicit oMLX, and an installed Ollama classifier). */
         strictErrors?: boolean;
         /** Return the first provider failure for callers that must stop on it. */
         retryOnError?: boolean;
@@ -288,6 +289,9 @@ async function callLayer1Unleased(
         authoritativePolicy?: boolean;
         /** The request carries supplied files (Prism's own split). */
         floorSplit?: FloorSplit;
+        /** Called once before the first model request of this read, with the read's transport (never when the rules decide). false: the
+         *  model is still loading, so no request is sent and the read has no answer. */
+        beforeRead?: (fetchImpl: typeof fetch) => Promise<boolean>;
         /** The read's own limits on waiting for the device (callLayer1 only). */
         leaseDeadlineMs?: number;
         leaseSignal?: AbortSignal;
@@ -381,6 +385,9 @@ async function callLayer1Unleased(
             if (data?.error || thinkingCutOff(data)) return "ERROR";
             return parseLayer1(data?.message?.content, opts?.requireExactVerdict);
         };
+
+        if (opts?.beforeRead && !await opts.beforeRead(fetchImpl))
+            return decide<Layer1Verdict>("layer1After", rules, prompt, "ERROR", hasImages ? "unknown" : "no", hasImages, opts.strictErrors === true);
 
         // The picture is screened first, one image per call, each read with its served number of attempts; the module reads each
         // answer and decides when to stop. Sequential: ollama serves vision with `-np 1`.

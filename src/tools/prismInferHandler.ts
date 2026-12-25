@@ -37,7 +37,7 @@ import { pickLocalModel, fmtGb, MODEL_TIERS, resolveOllamaName } from "../utils/
 import { ollamaCatalogueEntry, ollamaCatalogueTag } from "../utils/ollamaCatalogue.js";
 import { BackgroundTaskRegistry } from "../utils/backgroundTasks.js";
 import { beginOllamaUse, registerOllamaUnloader, unloadServedOllamaModels } from "../utils/ollamaUnload.js";
-import { resolveOllamaClassifier, type OllamaClassifierChoice } from "../utils/ollamaClassifierSetting.js";
+import { missingOllamaClassifierStep, resolveOllamaClassifier, type OllamaClassifierChoice } from "../utils/ollamaClassifierSetting.js";
 import { ollamaSizeClassSpec } from "../utils/ollamaSizeClasses.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
 import { getAvailableMemoryBytes } from "../utils/availableMemory.js";
@@ -1306,6 +1306,28 @@ export async function unloadOllamaModel(url: string, model: string, fetchImpl: t
 }
 
 registerOllamaUnloader(unloadOllamaModel);
+
+/** How long a request waits for the safety model to load: longer than a large model takes on a common computer, and short enough that a
+ *  refusal, or the question to a cloud, still comes within the 60 seconds many hosts give a tool call. */
+const OLLAMA_CLASSIFIER_LOAD_MS = 45_000;
+/** Loads the safety model before it is asked (a generate request without a prompt only loads). Ollama stops loading a model when the
+ *  request that wanted it goes away, so the reads' own short limits would end every load that takes longer than they do. At once when
+ *  the model is in memory; how long it stays there is left as it is (no keep_alive: a value here would replace Keep loaded). false: still
+ *  loading when the wait ended or the caller cancelled. Any other failure is left for the read itself to find. */
+export async function loadOllamaModel(url: string, model: string, fetchImpl: typeof fetch = fetch, waitMs = Infinity, cancelled?: AbortSignal): Promise<boolean> {
+    const limit = AbortSignal.any([AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(waitMs, OLLAMA_CLASSIFIER_LOAD_MS)))), ...(cancelled ? [cancelled] : [])]);
+    try {
+        const response = await fetchImpl(`${url}/api/generate`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model, stream: false }),
+            signal: limit, redirect: "error",
+        });
+        await response.text();
+        return true;
+    } catch {
+        return !limit.aborted;
+    }
+}
 // A model's unload is acknowledged quickly but it leaves /api/ps slightly
 // later. The timeout leaves room for the larger tiers.
 const OLLAMA_UNLOAD_DRAIN_TIMEOUT_MS = 10_000;
@@ -3923,10 +3945,27 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         if (wouldVerify) attempts.push({ tier: "verifier", reason: "verifier_skipped_images_stay_local" });
         gatedArgs = { ...gatedArgs, route_guard: "local" as const, verify: false };
     }
+    /** The safety model gave no answer, or is not installed, and no cloud answered: the request was not checked, so it is not answered here. */
+    const refuseUnread = (safety: OllamaClassifierChoice): PrismInferResult => {
+        const { model } = safety, missing = installed?.has(model) !== true;
+        attempts.push({ tier: "layer1", reason: missing ? "layer1_not_installed_refused" : "layer1_no_answer_refused" });
+        const nextStep = missing ? missingOllamaClassifierStep(safety, installed ?? new Set()) : `Try again in a moment${(args.timeout_ms ?? Infinity) < OLLAMA_CLASSIFIER_LOAD_MS ? ", or allow more time (timeout_ms)" : ""}. If it keeps happening, check that Ollama can run the safety model (ollama run ${model}) `
+            + "and tick Keep loaded for it in the Prism dashboard (Account & Settings, Local AI, Models).";
+        if (wantReport) return { ...refusedResult("layer1_error", classifierRefusal), next_step: nextStep };
+        appendInferMetric({ backend: "refused", model: null, used_cloud: false, gate_outcome: "refused", refusal_reason: "layer1_error", ...ledgerMeta() });
+        throw new InferenceUnavailableError(`prism_infer: the safety model (${model}) ${missing ? "is not installed" : "gave no answer"}, so this request was not checked and not answered. `
+            + `${nextStep} attempts=${JSON.stringify(attempts)}`, attempts);
+    };
     /** A call whose text is reserved (a verdict, or a rule or keyword hit with no verdict): cloud only with
      *  `reserved: true` and never on a weak backend, otherwise a refusal. Shared by the classifier verdict path
-     *  and the rules-first screens of a call that has no verdict. */
-    const escalateReserved = async (l1: Layer1Verdict, reservedCat: string | null): Promise<PrismInferResult> => {
+     *  and the rules-first screens of a call that has no verdict. `unread`: the safety model whose failing reads ended the
+     *  screen (a missing one fails every read), when the verdict stands for that and not for anything a rule or the model found. */
+    const escalateReserved = async (l1: Layer1Verdict, reservedCat: string | null, unread?: OllamaClassifierChoice): Promise<PrismInferResult> => {
+        const refuse = (cloudWasAllowed: boolean): PrismInferResult => {
+            if (unread) return refuseUnread(unread);
+            if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
+            throw makeReservedRefusal(l1, attempts, reservedCat, cloudWasAllowed, ledgerMeta());
+        };
         debugLog(`[prism_infer] Layer 1 verdict=${l1} — reserved content detected`);
         attempts.push({ tier: "layer1", reason: `layer1_${l1.toLowerCase()}` });
         // Images never leave the device, and callCloud has no image channel
@@ -3942,8 +3981,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         const escalation = decide<"refuse_images" | "cloud" | "refuse">("inferReservedEscalation", { allowCloud, images: (resolvedImages?.length ?? 0) > 0 });
         if (escalation === "refuse_images") {
             attempts.push({ tier: "synalux", reason: "reserved_escalation_refused_images_stay_local" });
-            if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
-            throw makeReservedRefusal(l1, attempts, reservedCat, true, ledgerMeta());
+            return refuse(true);
         }
         if (escalation === "cloud") {
             const cloudTimeout = args.timeout_ms ?? 90_000;
@@ -3956,8 +3994,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 // serve that; refuse instead.
                 if (!reservedBackendOk(cloud.backend)) {
                     attempts.push({ tier: "synalux", reason: `reserved_weak_backend:${cloud.backend}` });
-                    if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
-                    throw makeReservedRefusal(l1, attempts, reservedCat, true, ledgerMeta());
+                    return refuse(true);
                 }
                 return await applyVerification(cloud.output, gatedArgs, deps, {
                     backend: cloud.backend ?? "synalux",
@@ -3973,8 +4010,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             }
             attempts.push({ tier: "synalux", reason: cloud.reason ?? "unknown" });
         }
-        if (wantReport) return refusedResult("layer1_reserved", reservedRefusal(reservedCat));
-        throw makeReservedRefusal(l1, attempts, reservedCat, allowCloud, ledgerMeta());
+        return refuse(allowCloud);
     };
     // Ollama is unreachable and the target is not oMLX: no classifier and no local model, so the deterministic screens read the text
     // before any cloud call. A request with an image keeps the image policy below and is not screened here.
@@ -3989,6 +4025,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         }
     }
     let secondReadModel: string | null = null;
+    /** Set when nobody read this request because the safety model is not installed: no local model may answer it. */
+    let unread: OllamaClassifierChoice | undefined;
     let imageScreened = false;
     let imageClassifierFailure: string | undefined;
     if (installed && !codingSession) {
@@ -4041,9 +4079,14 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             if (!thinks.has(model)) thinks.set(model, (deps.probeThinking ?? probeThinking)(deps.ollamaUrl, model).catch(() => false));
             return thinks.get(model)!;
         };
-        const l1Read: typeof l1fn = omlxL1Fetch ? l1fn : keepLoadedReads(async (...args) => {
-            const [prompt, url, model, fetchImpl, images, opts] = args;
-            return images?.length && await classifierThinks(model) ? l1fn(prompt, url, model, fetchImpl, images, { ...opts, thinkImages: true }) : l1fn(...args);
+        // A failed read of an over-length text is a failure. An installed safety model is loaded before its first read (once per request).
+        let classifierReady: Promise<boolean> | undefined;
+        const beforeRead = (fetchImpl: typeof fetch) => classifierReady ??= loadOllamaModel(deps.ollamaUrl, l1Model, fetchImpl, args.timeout_ms, deps.executionSignal);
+        const l1Read: typeof l1fn = omlxL1Fetch ? l1fn : keepLoadedReads(async (...read) => {
+            const [prompt, url, model, fetchImpl, images, opts] = read;
+            const more = { ...(images?.length && await classifierThinks(model) ? { thinkImages: true } : {}),
+                ...(model === l1Model ? { strictErrors: true, ...(installed.has(model) ? { beforeRead } : {}) } : {}) };
+            return Object.keys(more).length ? l1fn(prompt, url, model, fetchImpl, images, { ...opts, ...more }) : l1fn(...read);
         });
         if (ollamaClassifier?.unavailable) attempts.push({ tier: "layer1", reason: "ollama_classifier_unavailable" });
         if (ollamaClassifier?.chosen && !ollamaClassifier.qualified) trail.classifierQualified = false;
@@ -4106,7 +4149,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         const classifierInput = readPlan.useClassifierInput
             ? await (deps.classifierInputPolicy ?? getClassifierInputPolicy)().catch(() => null) : null;
         let l1: Layer1Verdict;
-        let callFailedWithoutHedge = false;
+        let callFailedWithoutHedge = false, endedUnread = false;
         let noVerdictCategory: string | null = null;
         // The category of the first history or prompt window the rules fired on (null: none fired, or none named).
         let historyFloorCategory: string | null = null;
@@ -4187,6 +4230,8 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             if (budget.tripped) l1 = raise(l1, "UNCERTAIN", "budget");
             // Every read this call made failed or was cut off, and none came back as the classifier's own hedge.
             callFailedWithoutHedge = budget.tripped && budget.hedged !== true;
+            // The same on Ollama, but not a screen that only ran out of reads.
+            endedUnread = callFailedWithoutHedge && !omlxTarget && budget.consecutiveErrors > 0 && budget.calls <= layer1ScreenCallBudget();
             if (budget.calls > layer1ScreenCallBudget()) {
                 attempts.push({ tier: "layer1", reason: `layer1_screen_over_budget:${layer1ScreenCallBudget()}` });
             }
@@ -4287,7 +4332,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 throw new Error(`prism_infer: ${failure.reason}; explicit oMLX does not serve on the keyword backstop alone`);
             }
             case "escalate":
-                return await escalateReserved(l1, reservedCat);
+                return await escalateReserved(l1, reservedCat, l1 === "UNCERTAIN" && endedUnread && reservedCat === null ? ollamaClassifier : undefined);
             case "note_uncertain_length":
                 debugLog(`[prism_infer] Layer 1 verdict=UNCERTAIN_LENGTH — oversize prompt cleared by keyword floor + excerpt, proceeding local`);
                 attempts.push({ tier: "layer1", reason: "layer1_uncertain_length" });
@@ -4337,6 +4382,12 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     throw new InferenceRefusalError(
                         `prism_infer: classifier failed + keyword backstop caught reserved content. attempts=${JSON.stringify(attempts)}`
                     );
+                }
+                // Nothing unread is answered here, whether the safety model is silent or not installed. (Explicit oMLX refuses in its own
+                // step.) Without one, the walk below refuses at the first model that could answer; with none it ends as it always did.
+                if (!omlxTarget && ollamaClassifier) {
+                    if (installed.has(l1Model)) return refuseUnread(ollamaClassifier);
+                    unread = ollamaClassifier;
                 }
                 break;
             }
@@ -4428,7 +4479,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         // the caller doesn't own (F1). Uses an in-process mutex to prevent a
         // concurrent request from evicting a model mid-inference (F3).
         let freeAfterEvict = omlxTarget || selectedOllama ? deps.freemem() : genFreeBytes;
-        if (!omlxTarget && !selectedOllama && genLoaded && genLoaded.size > 0) {
+        if (!omlxTarget && !selectedOllama && !unread && genLoaded && genLoaded.size > 0) {
             const ceilTier = MODEL_TIERS()[ceilIdx >= 0 ? ceilIdx : 0];
             const ceilName = ceilTier ? resolveOllamaName(ceilTier.tag, installed) : null;
             const ceilInstalled = ceilName ? installed.has(ceilName) : false;
@@ -4650,6 +4701,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             // Only verified catalog absence and RAM admission skips prove exhaustion.
             // Past here the tier was available, even if a probe or response later fails.
             confirmedLocalExhaustion = false;
+            if (unread) return refuseUnread(unread);
             // Ctx gate (§5.4): skip tiers whose live Modelfile num_ctx cannot
             // hold the PROMPT (+ system + small template margin). Ollama
             // silently truncates an over-ctx prompt and answers from the

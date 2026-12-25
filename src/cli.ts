@@ -1086,16 +1086,24 @@ syncCmd
       if (options.json) {
         console.log(JSON.stringify(result, null, 2));
       } else {
-        if (result.handoffsPushed === 0 && result.ledgerEntriesPushed === 0) {
-          console.log('✅ Supabase is already up-to-date with local data.');
-        } else {
+        if (result.handoffsPushed > 0 || result.ledgerEntriesPushed > 0) {
           console.log(`✅ Pushed ${result.handoffsPushed} handoff(s) + ${result.ledgerEntriesPushed} ledger entries to Supabase`);
           if (result.projects.length > 0) {
             console.log(`   Projects: ${result.projects.join(', ')}`);
           }
+        } else if (result.failed.length === 0) {
+          console.log(result.checked > 0
+            ? '✅ Supabase is already up-to-date with your handoffs and the last 20 ledger entries of each project with a saved handoff.'
+            : 'Nothing to push: this computer has no saved handoff of this user.');
         }
+        for (const { project, fields } of result.notStored) {
+          const names = fields.map(field => field.replace('active_', '').replace('_', ' ')).join(' and ');
+          console.log(`ℹ️  ${project}: the ${names} stayed on this computer, because your Supabase table has no column for that. Once it has, they go with the next handoff you save.`);
+        }
+        for (const { what, reason } of result.failed) console.error(`❌ Not pushed: ${what}. ${reason}`);
       }
 
+      if (result.failed.length > 0) process.exitCode = 1;
       await closeStorage();
     } catch (err) {
       console.error(`Error during sync push: ${err instanceof Error ? err.message : String(err)}`);

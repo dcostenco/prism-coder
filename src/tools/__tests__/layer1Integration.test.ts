@@ -221,18 +221,17 @@ describe("Layer 1 handler integration", () => {
         expect(result.used_cloud).toBe(true);
     });
 
-    it("ERROR + no cloud + clean prompt → keyword backstop allows local", async () => {
+    it("ERROR + no cloud + clean prompt → nothing local answers", async () => {
         const callLocal = vi.fn().mockResolvedValue({ ok: true, text: "local response", doneReason: "stop" });
         const callLayer1Mock = vi.fn().mockResolvedValue("ERROR");
 
-        const result = await runInfer(
+        await expect(runInfer(
             { prompt: "what is 2+2", mode: "route", cloud_fallback: false, max_tokens: 64 },
             makeBaseDeps({ callLocal, callLayer1: callLayer1Mock }),
-        );
+        )).rejects.toThrow(/not checked and not answered/);
 
         expect(callLayer1Mock).toHaveBeenCalledOnce();
-        expect(callLocal).toHaveBeenCalled();
-        expect(result.used_cloud).toBe(false);
+        expect(callLocal).not.toHaveBeenCalled();
     });
 
     it("OBVIOUS_NOT_RESERVED → proceeds to local tier", async () => {

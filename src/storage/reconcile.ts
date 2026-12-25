@@ -30,8 +30,9 @@
  */
 
 import { supabaseGet } from "../utils/supabaseApi.js";
-import { debugLog } from "../utils/logger.js";
+import { debugLog, sanitizeForLog } from "../utils/logger.js";
 import { PRISM_USER_ID } from "../config.js";
+import { getSetting, setSetting } from "./configStorage.js";
 import type { StorageBackend } from "./interface.js";
 
 /** Timeout for each Supabase REST call (ms). Prevents startup freeze. */
@@ -60,6 +61,34 @@ function safeParseArray(val: unknown): string[] {
     }
   }
   return [];
+}
+
+/**
+ * The memory file writes the time of a handoff in UTC without a zone mark ("2026-12-24 19:40:05").
+ * JavaScript reads such a text as the time of the computer's own zone. Ledger entries carry the mark.
+ */
+function utcTime(value: string): Date {
+  return new Date(value.endsWith("Z") ? value : `${value.replace(" ", "T")}Z`);
+}
+
+/** The other way round: a time of the cloud as the memory file writes it, to the millisecond. */
+function fileTime(value: string): string {
+  return new Date(value).toISOString().replace("T", " ").replace("Z", "");
+}
+
+/** A value the cloud does not have is not a wish to clear the local one: the shipped table has no key_context and no active_branch. */
+function listOrMissing(value: unknown): string[] | null {
+  return value === null || value === undefined ? null : safeParseArray(value);
+}
+
+/** Where this computer notes the time of the user's cloud copy it has sent or taken over last. With any other time, somebody else has saved there. */
+export const cloudCopyKey = (project: string, role: string) => `cloud_copy:${PRISM_USER_ID}::${project}::${role}`;
+
+/** A failure must not stop the copy: the next start with the same time on both sides notes it again. */
+async function noteCloudCopy(project: string, role: string, time: string): Promise<void> {
+  const key = cloudCopyKey(project, role);
+  await getSetting(key).then(noted => (noted === time ? undefined : setSetting(key, time)))
+    .catch(err => debugLog(`[Reconcile] Could not note the cloud copy of "${project}": ${err instanceof Error ? err.message : String(err)}`));
 }
 
 /**
@@ -136,7 +165,7 @@ export async function reconcileHandoffs(
 
       // Sync if: local doesn't exist, or remote is newer
       const needsSync = !localUpdatedAt
-        || (remoteUpdatedAt && new Date(remoteUpdatedAt) > new Date(localUpdatedAt));
+        || (remoteUpdatedAt && new Date(remoteUpdatedAt) > utcTime(localUpdatedAt));
 
       if (needsSync) {
         // FIX #4: safeParseArray prevents JSON.parse crash from aborting all projects
@@ -145,13 +174,14 @@ export async function reconcileHandoffs(
           user_id: PRISM_USER_ID,
           role,
           last_summary: (remote.last_summary as string) ?? null,
-          pending_todo: safeParseArray(remote.pending_todo),
-          active_decisions: safeParseArray(remote.active_decisions),
-          keywords: safeParseArray(remote.keywords),
+          pending_todo: listOrMissing(remote.pending_todo),
+          active_decisions: listOrMissing(remote.active_decisions),
+          keywords: listOrMissing(remote.keywords),
           key_context: (remote.key_context as string) ?? null,
           active_branch: (remote.active_branch as string) ?? null,
           metadata: typeof remote.metadata === "object" && remote.metadata !== null ? remote.metadata as Record<string, unknown> : {},
-        });
+          // With the time of the copying, a computer that only looked would count as the newest.
+        }, null, remoteUpdatedAt ? { savedAt: fileTime(remoteUpdatedAt) } : undefined);
 
         result.synced++;
         result.projects.push(project);
@@ -160,6 +190,10 @@ export async function reconcileHandoffs(
           `[Reconcile] Synced handoff "${project}" (role: ${role}) — ` +
           `remote: ${remoteUpdatedAt}, local: ${localUpdatedAt || "missing"}`
         );
+      }
+      // Taken over just now, or the same time on both sides: exactly this copy is known here.
+      if (remoteUpdatedAt && (needsSync || new Date(remoteUpdatedAt).getTime() === utcTime(localUpdatedAt!).getTime())) {
+        await noteCloudCopy(project, role, remoteUpdatedAt);
       }
     }
 
@@ -309,15 +343,39 @@ async function reconcileLedger(
 // Design:
 //   - Read-only on local SQLite (never modifies local data)
 //   - Upserts newer handoffs to Supabase
-//   - Pushes recent ledger entries that don't exist in Supabase
+//   - Pushes recent ledger entries that don't exist in Supabase, looked up on every run:
+//     an entry that failed goes with the next run, although its handoff has arrived
 //   - 5-second timeout per Supabase call
-//   - Non-blocking: errors are logged, never thrown
+//   - Never throws: what did not arrive is in `failed`, with the reason
 // ═══════════════════════════════════════════════════════════════
 
 export interface PushReconcileResult {
   handoffsPushed: number;
   ledgerEntriesPushed: number;
   projects: string[];
+  /** Saved handoffs on this computer. 0: there was nothing to compare. */
+  checked: number;
+  /** What did not arrive, and why. */
+  failed: { what: string; reason: string }[];
+  /** Fields that stayed on this computer because the table has no column for them. */
+  notStored: { project: string; fields: string[] }[];
+}
+
+/** supabase/migrations never gave session_handoffs these two columns, and PostgREST refuses a whole row for one it does not know. */
+const MAY_BE_MISSING = ["key_context", "active_branch"];
+
+/** "project::role" in its two parts; a project may have "::" in its own name. */
+const projectAndRole = (key: string) => [key.slice(0, key.lastIndexOf("::")), key.slice(key.lastIndexOf("::") + 2)];
+
+/** The reason as a person can use it: with the cloud's own sentence, and never with the key. */
+function reasonOf(err: unknown): string {
+  const { message = String(err), body, cause } = err as { message?: string; body?: string; cause?: { code?: string } };
+  const key = process.env.SUPABASE_KEY?.trim(); // Node trims it too before it names it
+  const withoutKey = (text: string) => (key ? text.replaceAll(key, "[key]") : text);
+  let said = cause?.code;
+  try { said = JSON.parse(body ?? "").message ?? said; } catch { /* not every answer is JSON */ }
+  // The key first: with a line break in it, half of it would stay in the first line.
+  return sanitizeForLog(withoutKey([withoutKey(message).split("\n")[0], said].filter(Boolean).join(": ")));
 }
 
 /**
@@ -330,7 +388,7 @@ export async function pushReconciliation(
   localStorage: StorageBackend,
   getLocalTimestamps?: () => Promise<Map<string, string>>,
 ): Promise<PushReconcileResult> {
-  const result: PushReconcileResult = { handoffsPushed: 0, ledgerEntriesPushed: 0, projects: [] };
+  const result: PushReconcileResult = { handoffsPushed: 0, ledgerEntriesPushed: 0, projects: [], checked: 0, failed: [], notStored: [] };
 
   try {
     // Step 1: Get all local handoffs
@@ -342,6 +400,7 @@ export async function pushReconciliation(
       return result;
     }
 
+    result.checked = localTimestamps.size;
     if (localTimestamps.size === 0) {
       debugLog("[Push Reconcile] No local handoffs — nothing to push");
       return result;
@@ -351,62 +410,83 @@ export async function pushReconciliation(
     const remoteHandoffs = await withTimeout(
       supabaseGet("session_handoffs", {
         user_id: `eq.${PRISM_USER_ID}`,
-        select: "project,role,updated_at",
+        select: "project,role,updated_at,version",
       }),
       RECONCILE_TIMEOUT_MS,
       "fetch remote handoff timestamps",
     ) as Record<string, unknown>[];
+    if (!Array.isArray(remoteHandoffs)) throw new Error("The address in SUPABASE_URL answers, but not as Supabase does");
 
     const remoteTimestamps = new Map<string, string>();
-    if (Array.isArray(remoteHandoffs)) {
-      for (const r of remoteHandoffs) {
-        const key = `${r.project}::${(r.role as string) || "global"}`;
-        remoteTimestamps.set(key, r.updated_at as string);
-      }
+    const remoteVersions = new Map<string, number>();
+    for (const r of remoteHandoffs) {
+      const key = `${r.project}::${(r.role as string) || "global"}`;
+      remoteTimestamps.set(key, r.updated_at as string);
+      remoteVersions.set(key, Number(r.version) || 0);
     }
 
     // Step 3: Find local handoffs that are newer than remote
-    const projectsToPush = new Set<string>();
+    const missingColumns = new Set<string>();
     for (const [key, localUpdatedAt] of localTimestamps) {
       const remoteUpdatedAt = remoteTimestamps.get(key);
       const localIsNewer = !remoteUpdatedAt
-        || (localUpdatedAt && new Date(localUpdatedAt) > new Date(remoteUpdatedAt));
+        || (localUpdatedAt && utcTime(localUpdatedAt) > new Date(remoteUpdatedAt));
 
       if (localIsNewer) {
-        const [project, role] = key.split("::");
-        projectsToPush.add(project);
+        const [project, role] = projectAndRole(key);
 
-        // Load the full handoff from local storage
-        const ctx = await localStorage.loadContext(project, "quick", PRISM_USER_ID, role || "global");
+        // Load the full handoff from local storage. The level "quick" has no summary, decisions, key context or branch.
+        const ctx = await localStorage.loadContext(project, "standard", PRISM_USER_ID, role || "global");
         if (!ctx) continue;
 
         // Upsert to Supabase
         try {
           const { supabasePost } = await import("../utils/supabaseApi.js");
-          await withTimeout(
-            supabasePost("session_handoffs", {
-              project,
-              user_id: PRISM_USER_ID,
-              role: role || "global",
-              last_summary: (ctx as any).last_summary ?? null,
-              pending_todo: (ctx as any).pending_todo ?? [],
-              active_decisions: (ctx as any).active_decisions ?? [],
-              keywords: (ctx as any).keywords ?? [],
-              key_context: (ctx as any).key_context ?? null,
-              active_branch: (ctx as any).active_branch ?? null,
-              metadata: (ctx as any).metadata ?? {},
-            }, {
-              on_conflict: "project,user_id,role",
-            }, {
-              "Prefer": "return=representation,resolution=merge-duplicates",
-            }),
-            RECONCILE_TIMEOUT_MS,
-            `push handoff ${project}`,
-          );
+          const row: Record<string, unknown> = {
+            project,
+            user_id: PRISM_USER_ID,
+            role: role || "global",
+            last_summary: (ctx as any).last_summary ?? null,
+            pending_todo: (ctx as any).pending_todo ?? [],
+            active_decisions: (ctx as any).active_decisions ?? [],
+            keywords: (ctx as any).keywords ?? [],
+            key_context: (ctx as any).key_context ?? null,
+            active_branch: (ctx as any).active_branch ?? null,
+            // No metadata: the memory file gives it back empty, and the row in the cloud keeps its own.
+            // Higher than before, so that a program saving in the cloud with the old version is told.
+            version: Math.max(Number((ctx as any).version) || 1, (remoteVersions.get(key) ?? 0) + 1),
+            // The table does not renew its time by itself: without it the new text would count as old.
+            updated_at: utcTime(localUpdatedAt).toISOString(),
+          };
+          const send = async (): Promise<void> => {
+            const known = Object.fromEntries(Object.entries(row).filter(([column]) => !missingColumns.has(column)));
+            try {
+              await withTimeout(
+                supabasePost("session_handoffs", known, {
+                  on_conflict: "project,user_id,role",
+                }, {
+                  "Prefer": "return=representation,resolution=merge-duplicates",
+                }),
+                RECONCILE_TIMEOUT_MS,
+                `push handoff ${project}`,
+              );
+            } catch (err) {
+              const missing = (err as { code?: string }).code === "PGRST204"
+                && MAY_BE_MISSING.find(column => column in known && String(err).includes(`'${column}'`));
+              if (!missing) throw err;
+              missingColumns.add(missing);
+              await send();
+            }
+          };
+          await send();
+          await noteCloudCopy(project, role || "global", row.updated_at as string);
+          const fields = [...missingColumns].filter(column => row[column]);
+          if (fields.length > 0) result.notStored.push({ project, fields });
           result.handoffsPushed++;
           result.projects.push(project);
           debugLog(`[Push Reconcile] Pushed handoff "${project}" (role: ${role || "global"}) to Supabase`);
         } catch (pushErr) {
+          result.failed.push({ what: `handoff of ${project}`, reason: reasonOf(pushErr) });
           debugLog(
             `[Push Reconcile] Failed to push handoff "${project}": ` +
             `${pushErr instanceof Error ? pushErr.message : String(pushErr)}`
@@ -415,74 +495,79 @@ export async function pushReconciliation(
       }
     }
 
-    // Step 4: Push recent ledger entries for pushed projects
-    if (projectsToPush.size > 0) {
-      const { supabasePost, supabaseGet: sbGet } = await import("../utils/supabaseApi.js");
+    // Step 4: Push recent ledger entries, whether or not the handoff was due
+    const { supabasePost, supabaseGet: sbGet } = await import("../utils/supabaseApi.js");
 
-      for (const project of projectsToPush) {
-        try {
-          // Get local recent entries
-          const localEntries = await localStorage.getLedgerEntries({
-            project: `eq.${project}`,
-            user_id: `eq.${PRISM_USER_ID}`,
-            archived_at: "is.null",
-            deleted_at: "is.null",
-            order: "created_at.desc",
-            limit: "20",
-            select: "id,project,conversation_id,summary,user_id,role,todos,files_changed,decisions,keywords,event_type,importance,created_at,session_date",
-          }) as Record<string, unknown>[];
+    for (const project of new Set([...localTimestamps.keys()].map(key => projectAndRole(key)[0]))) {
+      const refused = new Map<string, number>();
+      try {
+        // Get local recent entries
+        const localEntries = await localStorage.getLedgerEntries({
+          project: `eq.${project}`,
+          user_id: `eq.${PRISM_USER_ID}`,
+          archived_at: "is.null",
+          deleted_at: "is.null",
+          order: "created_at.desc",
+          limit: "20",
+          select: "*", // the memory file refuses a list that names role or event_type
+        }) as Record<string, unknown>[];
 
-          if (!Array.isArray(localEntries) || localEntries.length === 0) continue;
+        if (!Array.isArray(localEntries) || localEntries.length === 0) continue;
 
-          // Check which IDs already exist in Supabase
-          const localIds = localEntries.map(e => e.id as string);
-          const remoteExisting = await withTimeout(
-            sbGet("session_ledger", {
-              id: `in.(${localIds.join(",")})`,
-              select: "id",
-            }),
-            RECONCILE_TIMEOUT_MS,
-            `check remote ledger for ${project}`,
-          ) as Record<string, unknown>[];
+        // Check which IDs already exist in Supabase
+        const localIds = localEntries.map(e => e.id as string);
+        const remoteExisting = await withTimeout(
+          sbGet("session_ledger", {
+            id: `in.(${localIds.join(",")})`,
+            select: "id",
+          }),
+          RECONCILE_TIMEOUT_MS,
+          `check remote ledger for ${project}`,
+        ) as Record<string, unknown>[];
 
-          const existingRemoteIds = new Set(
-            (Array.isArray(remoteExisting) ? remoteExisting : []).map((e: any) => e.id)
-          );
+        const existingRemoteIds = new Set(
+          (Array.isArray(remoteExisting) ? remoteExisting : []).map((e: any) => e.id)
+        );
 
-          // Push entries that don't exist remotely
-          for (const entry of localEntries) {
-            if (existingRemoteIds.has(entry.id as string)) continue;
+        // Push entries that don't exist remotely
+        for (const entry of localEntries) {
+          if (existingRemoteIds.has(entry.id as string)) continue;
 
-            try {
-              await supabasePost("session_ledger", {
-                id: entry.id,
-                project: entry.project,
-                conversation_id: entry.conversation_id || "pushed",
-                summary: entry.summary,
-                user_id: PRISM_USER_ID,
-                role: (entry.role as string) || "global",
-                todos: safeParseArray(entry.todos),
-                files_changed: safeParseArray(entry.files_changed),
-                decisions: safeParseArray(entry.decisions),
-                keywords: safeParseArray(entry.keywords),
-                event_type: (entry.event_type as string) || "session",
-                importance: (entry.importance as number) || 0,
-              });
-              result.ledgerEntriesPushed++;
-            } catch (insertErr) {
-              const msg = insertErr instanceof Error ? insertErr.message : String(insertErr);
-              // Skip duplicate key violations silently
-              if (!msg.includes("duplicate") && !msg.includes("23505")) {
-                debugLog(`[Push Reconcile] Failed to push ledger entry ${entry.id}: ${msg}`);
-              }
+          try {
+            const createdAt = utcTime(entry.created_at as string).toISOString();
+            await supabasePost("session_ledger", {
+              id: entry.id,
+              project: entry.project,
+              conversation_id: entry.conversation_id || "pushed",
+              summary: entry.summary,
+              user_id: PRISM_USER_ID,
+              role: (entry.role as string) || "global",
+              todos: safeParseArray(entry.todos),
+              files_changed: safeParseArray(entry.files_changed),
+              decisions: safeParseArray(entry.decisions),
+              keywords: safeParseArray(entry.keywords),
+              event_type: (entry.event_type as string) || "session",
+              importance: (entry.importance as number) || 0,
+              created_at: createdAt,
+              session_date: entry.session_date || createdAt,
+            });
+            result.ledgerEntriesPushed++;
+          } catch (insertErr) {
+            const msg = insertErr instanceof Error ? insertErr.message : String(insertErr);
+            // Skip duplicate key violations silently
+            if ((insertErr as { code?: string }).code !== "23505") {
+              refused.set(reasonOf(insertErr), (refused.get(reasonOf(insertErr)) ?? 0) + 1);
+              debugLog(`[Push Reconcile] Failed to push ledger entry ${entry.id}: ${msg}`);
             }
           }
-        } catch (err) {
-          debugLog(
-            `[Push Reconcile] Ledger push failed for "${project}": ` +
-            `${err instanceof Error ? err.message : String(err)}`
-          );
         }
+        for (const [reason, count] of refused) result.failed.push({ what: `ledger entries of ${project} (${count})`, reason });
+      } catch (err) {
+        result.failed.push({ what: `ledger entries of ${project}`, reason: reasonOf(err) });
+        debugLog(
+          `[Push Reconcile] Ledger push failed for "${project}": ` +
+          `${err instanceof Error ? err.message : String(err)}`
+        );
       }
     }
 
@@ -492,10 +577,11 @@ export async function pushReconciliation(
         `${result.ledgerEntriesPushed > 0 ? ` + ${result.ledgerEntriesPushed} ledger entries` : ""}` +
         ` from SQLite → Supabase: ${result.projects.join(", ")}`
       );
-    } else {
+    } else if (result.failed.length === 0) {
       debugLog("[Push Reconcile] Supabase already up-to-date with local data");
     }
   } catch (err) {
+    result.failed.push({ what: "the upload", reason: reasonOf(err) });
     debugLog(
       `[Push Reconcile] Failed (non-fatal): ` +
       `${err instanceof Error ? err.message : String(err)}`

@@ -1161,6 +1161,28 @@ describe("ledgerHandlers", () => {
       );
     });
 
+    it("hands the store and the history what the save left out, as the other session left it", async () => {
+      const { mergeHandoff } = await vi.importActual<typeof import("../../../src/utils/crdtMerge.js")>("../../../src/utils/crdtMerge.js");
+      vi.mocked((await import("../../../src/utils/crdtMerge.js")).mergeHandoff).mockImplementationOnce(mergeHandoff);
+      storage.saveHandoff
+        .mockResolvedValueOnce({ status: "conflict", current_version: 10 })
+        .mockResolvedValueOnce({ status: "updated", version: 11 });
+      const shared = { last_summary: "base", pending_todo: ["base todo"], keywords: ["base"], key_context: "base context", active_branch: "spring" };
+      // The Synalux server leaves the decisions out of the base.
+      storage.getHandoffAtVersion.mockResolvedValue({ ...shared, active_decisions: null, version: 8 } as any);
+      storage.loadContext.mockResolvedValue({
+        ...shared, pending_todo: ["base todo", "current todo"], active_decisions: ["current decision"], key_context: "current context", version: 10,
+      });
+
+      await sessionSaveHandoffHandler({ project: "test-project", last_summary: "mine", expected_version: 8 });
+
+      const kept = {
+        last_summary: "mine", pending_todo: ["base todo", "current todo"], active_decisions: ["current decision"], key_context: "current context", active_branch: "spring",
+      };
+      expect(storage.saveHandoff.mock.calls[1]![0]).toMatchObject(kept);
+      expect(storage.saveHistorySnapshot.mock.calls[0]![0]).toMatchObject({ ...kept, version: 11 });
+    });
+
     // --- Minimal args ---
 
     it("accepts minimal args (project only)", async () => {

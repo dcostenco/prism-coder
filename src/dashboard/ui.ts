@@ -493,6 +493,7 @@ export function renderDashboardHTML(version: string): string {
     .skill-save-btn { background: var(--accent-purple); color: #fff; border: none; border-radius: var(--radius-sm);
       padding: 0.45rem 1rem; font-size: 0.82rem; font-weight: 600; cursor: pointer; transition: opacity 0.2s; }
     .skill-save-btn:hover { opacity: 0.85; }
+    #spanel-skills :disabled, .skill-upload-btn:has(:disabled) { opacity: 0.5; cursor: not-allowed; }
     #spanel-local .setting-desc { font-size: 0.8rem; line-height: 1.55; }
     #spanel-local a { color: var(--accent-purple); text-underline-offset: 3px; }
     #spanel-local button, #spanel-local select, #spanel-local input { min-height: 40px; }
@@ -3706,7 +3707,6 @@ document.getElementById('settingsModal').addEventListener('click', function (e) 
         closeSettings();
 });
 // ─── Skills Tab JS ───────────────────────────────────────────
-var _skillsCache = {}; // role → content cache
 function switchSettingsTab(tab) {
     ['account', 'settings', 'local', 'skills', 'providers', 'observability'].forEach(function (t) {
         document.getElementById('stab-' + t).classList.toggle('active', t === tab);
@@ -3727,32 +3727,32 @@ function switchSettingsTab(tab) {
         loadOtelSettings();
     }
 }
+var roleRules = { load: 0, role: '' }; // the newest load, and the role whose text stands in the field
+// Without the saved text nothing can be saved: it would replace rules the person cannot see.
+function showRoleRules(role, content, note) {
+    var loaded = typeof content === 'string';
+    if (loaded || role !== roleRules.role)
+        document.getElementById('skillTextarea').value = content || '';
+    roleRules.role = role;
+    document.getElementById('skillCharCount').textContent = loaded ? content.length + ' chars' : note;
+    document.querySelectorAll('#spanel-skills textarea, #spanel-skills button, #spanel-skills input').forEach(function (el) { el.disabled = !loaded; });
+}
 function loadSkillForRole(role) {
-    return __awaiter(this, void 0, void 0, function () {
-        var res, data, content, ta, e_13;
-        return __generator(this, function (_a) {
-            switch (_a.label) {
-                case 0:
-                    _a.trys.push([0, 3, , 4]);
-                    return [4 /*yield*/, fetch('/api/skills')];
-                case 1:
-                    res = _a.sent();
-                    return [4 /*yield*/, res.json()];
-                case 2:
-                    data = _a.sent();
-                    _skillsCache = data.skills || {};
-                    content = _skillsCache[role] || '';
-                    ta = document.getElementById('skillTextarea');
-                    ta.value = content;
-                    document.getElementById('skillCharCount').textContent = content.length + ' chars';
-                    return [3 /*break*/, 4];
-                case 3:
-                    e_13 = _a.sent();
-                    console.warn('Skills load failed:', e_13);
-                    return [3 /*break*/, 4];
-                case 4: return [2 /*return*/];
-            }
-        });
+    // Only the newest load may change the page; an older answer can still come in.
+    var load = ++roleRules.load;
+    showRoleRules(role, null, dashboardReadMessages.roleRulesLoading);
+    return fetch('/api/skills').then(function (res) {
+        if (!res.ok)
+            throw new Error('HTTP ' + res.status);
+        return res.json();
+    }).then(function (data) {
+        var content = data.skills[role] || '';
+        if (load === roleRules.load)
+            showRoleRules(role, content);
+    }).catch(function (e) {
+        console.warn('Skills load failed:', e);
+        if (load === roleRules.load)
+            showRoleRules(role, null, e.message === 'HTTP 401' ? dashboardReadMessages.roleRulesSignIn : dashboardReadMessages.roleRulesUnavailable);
     });
 }
 function saveCurrentSkill() {
@@ -3775,7 +3775,6 @@ function saveCurrentSkill() {
                     res = _a.sent();
                     if (!res.ok)
                         throw new Error('HTTP ' + res.status);
-                    _skillsCache[role] = content;
                     showFixedToast('Skill saved for ' + role, true);
                     return [3 /*break*/, 4];
                 case 3:
@@ -3802,9 +3801,10 @@ function clearCurrentSkill() {
                     res = _a.sent();
                     if (!res.ok)
                         throw new Error('HTTP ' + res.status);
-                    document.getElementById('skillTextarea').value = '';
-                    document.getElementById('skillCharCount').textContent = '0 chars';
-                    _skillsCache[role] = '';
+                    if (role === roleRules.role) {
+                        roleRules.load++;
+                        showRoleRules(role, '');
+                    }
                     showFixedToast('Skill cleared for ' + role, true);
                     return [3 /*break*/, 4];
                 case 3:

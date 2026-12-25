@@ -1,4 +1,4 @@
-import { OLLAMA_CATALOGUE, OLLAMA_LOCAL_FAMILY, OLLAMA_REGISTRY_NAMESPACE } from "./ollamaCatalogue.js";
+import { OLLAMA_CATALOGUE, OLLAMA_LOCAL_FAMILY, OLLAMA_REGISTRY_NAMESPACE, ollamaRegistrySource } from "./ollamaCatalogue.js";
 import { ollamaSizeClasses, type OllamaSizeClass } from "./ollamaSizeClasses.js";
 import { DecisionModuleUnavailable } from "./decisionModule.js";
 /**
@@ -50,7 +50,7 @@ export function convergeNames(tier: OllamaSizeClass): { source: string; alias: s
     const entry = OLLAMA_CATALOGUE().find(e => e.sizeClass === tier && e.roles.includes("tier"));
     const family = LOCAL_PREFIX(), namespace = MODEL_NAMESPACE();
     if (!entry || !family || !namespace || !entry.tag.startsWith(family + ":")) return null;
-    return { source: namespace + entry.tag.slice(family.length), alias: entry.tag };
+    return { source: ollamaRegistrySource(entry.tag), alias: entry.tag };
 }
 
 export interface TagInfo {

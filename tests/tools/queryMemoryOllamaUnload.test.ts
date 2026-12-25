@@ -31,6 +31,17 @@ async function modules() {
     return { query: await import("../../src/tools/queryMemoryNaturalHandler.js"), layer1: await import("../../src/utils/omlxLayer1.js"), usage: await import("../../src/utils/ollamaUnload.js"), keys };
 }
 describe("the memory query's Ollama safety read", () => {
+    it("loads the safety model before it is asked, and reports a failed read of an over-length question as a failure", async () => {
+        const f = await modules();
+        const { callLayer1 } = await import("../../src/utils/layer1.js");
+        vi.mocked(callLayer1).mockClear();
+        await f.query.classifyQueryBoundary(QUESTION);
+        const options = vi.mocked(callLayer1).mock.calls[0][5]!, transport = vi.fn(async () => new Response("{}"));
+        expect(options.strictErrors).toBe(true);
+        expect(await options.beforeRead!(transport as unknown as typeof fetch)).toBe(true);
+        // No keep_alive: this read carries none either, so a value here would replace Keep loaded for the model.
+        expect(transport.mock.calls.map(call => [String((call as unknown[])[0]), JSON.parse(((call as unknown[])[1] as { body: string }).body)])).toEqual([["http://127.0.0.1:11434/api/generate", { model: SAFETY, stream: false }]]);
+    });
     it("is unloaded once, at the end of the query, however many reads it made", async () => {
         const f = await modules();
         await f.layer1.withDeferredOmlxUnloads(async () => {

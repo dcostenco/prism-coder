@@ -23,7 +23,7 @@ import * as path from "path";
 import * as os from "os";
 import { randomUUID } from "crypto";
 import { AccessLogBuffer } from "../utils/accessLogBuffer.js";
-import { PRISM_ACTR_BUFFER_FLUSH_MS } from "../config.js";
+import { PRISM_ACTR_BUFFER_FLUSH_MS, PRISM_USER_ID } from "../config.js";
 import { getSetting as cfgGet, setSetting as cfgSet, getAllSettings as cfgGetAll } from "./configStorage.js";
 import { contextRestoreRequested } from "./interface.js";
 
@@ -1195,14 +1195,15 @@ export class SqliteStorage implements StorageBackend {
 
   // ─── v9.2.4: Cross-Backend Reconciliation Helper ───────────
   //
-  // Returns a Map of "project::role" → "updated_at" for all local handoffs.
+  // Returns a Map of "project::role" → "updated_at" for this user's local handoffs.
   // Used by reconcileHandoffs() for lightweight timestamp comparison.
   // Single SELECT on session_handoffs — no joins, no ledger access.
 
   async getHandoffTimestamps(): Promise<Map<string, string>> {
-    const result = await this.db.execute(
-      `SELECT project, role, updated_at FROM session_handoffs`
-    );
+    const result = await this.db.execute({
+      sql: `SELECT project, role, updated_at FROM session_handoffs WHERE user_id = ?`,
+      args: [PRISM_USER_ID],
+    });
     const map = new Map<string, string>();
     for (const row of result.rows) {
       const project = row.project as string;
@@ -1225,6 +1226,24 @@ export class SqliteStorage implements StorageBackend {
     const restoreContext = contextRestoreRequested(handoff, expectedVersion, options);
     const role = handoff.role || "global"; // v3.0: default to 'global'
 
+    // An update keeps what the save leaves out, as the cloud memory does. Going back to an
+    // earlier version writes every field, the empty ones too.
+    const text = (column: string) => restoreContext ? `${column} = ?` : `${column} = COALESCE(?, ${column})`;
+    const list = (value: string[] | null | undefined) =>
+      value ? JSON.stringify(value) : restoreContext ? "[]" : null;
+    const updateFields = `${["last_summary", "pending_todo", "active_decisions", "keywords", "key_context", "active_branch"].map(text).join(", ")},
+              metadata = ?, version = version + 1, updated_at = COALESCE(?, datetime('now'))`;
+    const updateValues = [
+      handoff.last_summary ?? null,
+      list(handoff.pending_todo),
+      list(handoff.active_decisions),
+      list(handoff.keywords),
+      handoff.key_context ?? null,
+      handoff.active_branch ?? null,
+      JSON.stringify(handoff.metadata ?? {}),
+      options?.savedAt ?? null,
+    ];
+
     // CASE 1: No expectedVersion → UPSERT (create or force-update)
     if (expectedVersion === null || expectedVersion === undefined) {
       // Try INSERT first
@@ -1232,8 +1251,8 @@ export class SqliteStorage implements StorageBackend {
         await this.db.execute({
           sql: `INSERT INTO session_handoffs
             (id, project, user_id, role, last_summary, pending_todo, active_decisions,
-             keywords, key_context, active_branch, version, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+             keywords, key_context, active_branch, version, metadata, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, COALESCE(?, datetime('now')))`,
           args: [
             randomUUID(),
             handoff.project,
@@ -1246,6 +1265,7 @@ export class SqliteStorage implements StorageBackend {
             handoff.key_context ?? null,
             handoff.active_branch ?? null,
             JSON.stringify(handoff.metadata ?? {}),
+            options?.savedAt ?? null,
           ],
         });
         return { status: "created", version: 1 };
@@ -1255,19 +1275,11 @@ export class SqliteStorage implements StorageBackend {
         if (msg.includes("UNIQUE") || msg.includes("constraint")) {
           const result = await this.db.execute({
             sql: `UPDATE session_handoffs
-              SET last_summary = ?, pending_todo = ?, active_decisions = ?,
-                  keywords = ?, key_context = ?, active_branch = ?,
-                  metadata = ?, version = version + 1, updated_at = datetime('now')
+              SET ${updateFields}
               WHERE project = ? AND user_id = ? AND role = ?
               RETURNING version`,
             args: [
-              handoff.last_summary ?? null,
-              JSON.stringify(handoff.pending_todo ?? []),
-              JSON.stringify(handoff.active_decisions ?? []),
-              JSON.stringify(handoff.keywords ?? []),
-              handoff.key_context ?? null,
-              handoff.active_branch ?? null,
-              JSON.stringify(handoff.metadata ?? {}),
+              ...updateValues,
               handoff.project,
               handoff.user_id,
               role,
@@ -1283,19 +1295,11 @@ export class SqliteStorage implements StorageBackend {
     // CASE 2: OCC — update ONLY if version matches expectedVersion
     const result = await this.db.execute({
       sql: `UPDATE session_handoffs
-        SET last_summary = ?, pending_todo = ?, active_decisions = ?,
-            keywords = ?, key_context = ?, active_branch = ?,
-            metadata = ?, version = version + 1, updated_at = datetime('now')
+        SET ${updateFields}
         WHERE project = ? AND user_id = ? AND role = ? AND version = ?
         RETURNING version`,
       args: [
-        handoff.last_summary ?? null,
-        JSON.stringify(handoff.pending_todo ?? []),
-        JSON.stringify(handoff.active_decisions ?? []),
-        JSON.stringify(handoff.keywords ?? []),
-        handoff.key_context ?? null,
-        handoff.active_branch ?? null,
-        JSON.stringify(handoff.metadata ?? {}),
+        ...updateValues,
         handoff.project,
         handoff.user_id,
         role,
@@ -1354,6 +1358,21 @@ export class SqliteStorage implements StorageBackend {
     await this.db.execute({
       sql: `UPDATE session_handoffs SET ${sets.join(", ")} WHERE project = ? AND user_id = ?`,
       args,
+    });
+  }
+
+  async mergeHandoffMetadata(
+    project: string,
+    userId: string,
+    role: string | undefined,
+    version: number,
+    values: Record<string, unknown>,
+  ): Promise<void> {
+    await this.db.execute({
+      sql: `UPDATE session_handoffs
+        SET metadata = json_patch(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, ?)
+        WHERE project = ? AND user_id = ? AND role = ? AND version = ?`,
+      args: [JSON.stringify(values), project, userId, role || "global", version],
     });
   }
 
@@ -1971,7 +1990,8 @@ export class SqliteStorage implements StorageBackend {
               json_object('project',project,'user_id',user_id,'role',role,'version',version,
                 'last_summary',last_summary,'pending_todo',json(pending_todo),
                 'active_decisions',json(active_decisions),'keywords',json(keywords),
-                'key_context',key_context,'active_branch',active_branch,'metadata',json(metadata)), ?
+                'key_context',key_context,'active_branch',active_branch,'metadata',json(metadata)),
+              COALESCE(NULLIF(active_branch, ''), ?)
             FROM session_handoffs
             WHERE project = ? AND user_id = ? AND role = ? AND version = ?
             RETURNING id`,

@@ -327,7 +327,8 @@ describe("the Ollama safety model route", () => {
     it("reports the installed models, the data that qualifies, and whether a saved one is unavailable", async () => {
         ollamaInventory = [{ id: OTHER, loaded: false }, { id: SHIPPED, loaded: false }];
         const f = await load({}, OLLAMA_ONLY);
-        expect((await f.read()).ollamaClassifier).toEqual({ saved: null, invalid: false, registered: [OTHER, SHIPPED], qualified: [SHIPPED], unavailable: false });
+        expect((await f.read()).ollamaClassifier).toEqual({ saved: null, invalid: false, registered: [OTHER, SHIPPED], qualified: [SHIPPED],
+            install: "ollama pull fixture-registry/fixture-coder:lg", unavailable: false });
         await storage.setSetting(keys.OLLAMA_CLASSIFIER_MODEL_KEY, "synthetic-gone-1b");
         expect((await f.read()).ollamaClassifier).toMatchObject({ saved: "synthetic-gone-1b", unavailable: true });
     });

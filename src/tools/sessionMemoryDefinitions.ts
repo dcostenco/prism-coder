@@ -65,7 +65,8 @@ export const SESSION_SAVE_HANDOFF_TOOL: Tool = {
   description:
     "Upsert the latest project handoff state for the next session to consume on boot. " +
     "This is the 'live context' that gets loaded when a new session starts. " +
-    "Calling this replaces the previous handoff for the same project (upsert on project).\n\n" +
+    "Calling this updates the handoff of the project: a field you leave out keeps its stored value; " +
+    "an empty open_todos list clears the open TODOs.\n\n" +
     "**v5.4 CRDT Merge**: On version conflict, a CRDT OR-Map engine automatically merges " +
     "your changes with concurrent work (Add-Wins OR-Set for arrays, Last-Writer-Wins for scalars). " +
     "Pass expected_version to enable concurrency control.\n\n" +

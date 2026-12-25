@@ -138,6 +138,8 @@ export interface SaveHandoffResult {
 export interface SaveHandoffOptions {
   /** Exact-role history restoration with positive OCC; null clears newer context. */
   restoreContextFields?: boolean;
+  /** When a handoff copied from another store was saved there, written as the memory file writes its times. Default: now. */
+  savedAt?: string;
 }
 
 export function contextRestoreRequested(handoff: HandoffEntry, expectedVersion?: number | null, options?: SaveHandoffOptions): boolean {
@@ -466,6 +468,8 @@ export interface StorageBackend {
 
   /**
    * Upsert handoff state with optimistic concurrency control.
+   * A text or list field that is null or missing keeps its stored value; an empty
+   * list clears it. Restoring an earlier version writes every field.
    * Returns status (created/updated/conflict) + new version.
    */
   saveHandoff(handoff: HandoffEntry, expectedVersion?: number | null, options?: SaveHandoffOptions): Promise<SaveHandoffResult>;
@@ -486,6 +490,20 @@ export interface StorageBackend {
    * Patch handoff fields by project + userId (used for embedding backfill).
    */
   patchHandoff(project: string, userId: string, data: Record<string, unknown>): Promise<void>;
+
+  /**
+   * Merge values into the metadata of one handoff (null removes a key) and change
+   * nothing else: no other field, and not the version a load has already named.
+   * Writes nothing when the handoff no longer has this version. The next full save
+   * replaces the metadata. Absent where a save does not send metadata (the cloud stores).
+   */
+  mergeHandoffMetadata?(
+    project: string,
+    userId: string,
+    role: string | undefined,
+    version: number,
+    values: Record<string, unknown>,
+  ): Promise<void>;
 
   /**
    * Delete handoff state for a project (used by knowledge_forget with clear_handoff).

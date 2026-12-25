@@ -20,6 +20,12 @@ export const modelCatalogue = (): ModelCatalogue | null => activePolicySnapshot(
 /** Where the shipped tags are pulled from, and the bare family their local aliases use ("" without a catalogue). */
 export const OLLAMA_REGISTRY_NAMESPACE = (): string => modelCatalogue()?.ollama.registry_namespace ?? "";
 export const OLLAMA_LOCAL_FAMILY = (): string => modelCatalogue()?.ollama.local_family ?? "";
+/** The name a shipped tag is pulled by; any other tag is its own. */
+export function ollamaRegistrySource(tag: string): string {
+    const family = OLLAMA_LOCAL_FAMILY(), namespace = OLLAMA_REGISTRY_NAMESPACE();
+    return family && namespace && tag.startsWith(`${family}:`) ? namespace + tag.slice(family.length) : tag;
+}
+export const ollamaPullCommand = (tag: string): string => `ollama pull ${ollamaRegistrySource(tag)}`;
 export type OllamaCatalogueRole = "tier" | "classifier" | "second_read" | "default";
 export interface OllamaCatalogueEntry {
     tag: string;

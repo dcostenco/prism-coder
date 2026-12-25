@@ -51,13 +51,13 @@ describe("Ollama unreachable, a target that is not oMLX", () => {
 });
 
 describe("a confirmed-exhaustion caller with no classifier installed", () => {
-    /** Ollama lists a serving model but no classifier; every request is recorded. */
-    function stub() {
+    /** Ollama lists one model that serves; the catalogue's classifier is fixture-coder:lg. Every request is recorded. */
+    function stub(installed = "fixture-coder:md") {
         const seen: string[] = [];
         const spy = vi.spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
             const url = new URL(String(input));
             seen.push(url.pathname);
-            if (url.pathname === "/api/tags") return Response.json({ models: [{ name: "fixture-coder:lg", model: "fixture-coder:lg" }] });
+            if (url.pathname === "/api/tags") return Response.json({ models: [{ name: installed, model: installed }] });
             if (url.pathname === "/api/ps") return Response.json({ models: [] });
             if (url.pathname === "/api/show") return Response.json({ capabilities: ["completion"], model_info: { "general.context_length": 32768 } });
             return Response.json({ message: { role: "assistant", content: ANSWER }, response: ANSWER, done: true, done_reason: "stop" });
@@ -65,12 +65,16 @@ describe("a confirmed-exhaustion caller with no classifier installed", () => {
         return { seen, spy };
     }
     const generation = (seen: string[]) => seen.filter(path => path === "/api/chat" || path === "/api/generate");
-    it("serves a clean prompt as before", async () => {
+    it("does not serve a clean prompt: it names the command, and no model is asked for anything", async () => {
         const f = stub();
-        const served = await runInfer({ prompt: CLEAN, mode: "chat", cloud_fallback: false },
-            { ...productionInferDeps(true), entitlements: ent(false), freemem: () => 30 * GIB });
-        expect(served.output).toContain("identity");
-        expect(generation(f.seen).length).toBeGreaterThan(0);
+        await expect(runInfer({ prompt: CLEAN, mode: "chat", cloud_fallback: false },
+            { ...productionInferDeps(true), entitlements: ent(false), freemem: () => 30 * GIB })).rejects.toThrow(/is not installed.*ollama pull fixture-registry\/fixture-coder:lg/);
+        expect(generation(f.seen)).toEqual([]);
+    });
+    it("does not serve it when the classifier is installed and its answer cannot be read", async () => {
+        stub("fixture-coder:lg");
+        await expect(runInfer({ prompt: CLEAN, mode: "chat", cloud_fallback: false },
+            { ...productionInferDeps(true), entitlements: ent(false), freemem: () => 30 * GIB })).rejects.toThrow(/gave no answer/);
     });
 });
 

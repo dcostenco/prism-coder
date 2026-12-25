@@ -44,6 +44,7 @@ import { synaluxScrape } from "../utils/synaluxSearch.js";
 import { knowledgeSearchHandler } from "./graphHandlers.js";
 import {
     listOllamaTags,
+    loadOllamaModel,
     productionInferDeps,
     prismInferHandler,
     type InferExecutionContext,
@@ -345,7 +346,8 @@ export async function classifyQueryBoundary(
     // The read uses this model: no other request unloads it meanwhile, and it is unloaded after the query (unless kept loaded).
     await beginOllamaBoundaryRead(PRISM_LOCAL_LLM_URL, model);
     let read: Layer1Verdict;
-    try { read = await callLayer1(question, PRISM_LOCAL_LLM_URL, model); }
+    try { read = await callLayer1(question, PRISM_LOCAL_LLM_URL, model, undefined, undefined,
+        { strictErrors: true, beforeRead: fetchImpl => loadOllamaModel(PRISM_LOCAL_LLM_URL, model, fetchImpl) }); }
     catch (error) {
         // A read the device lease refused sent nothing to the model: it is not a use, so there is nothing to unload. (Any other
         // failure may have reached the model, and ends as a read does.)

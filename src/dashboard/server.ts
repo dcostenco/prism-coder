@@ -36,7 +36,7 @@ import {
   verifyDashboardProbeRequest,
 } from "./dashboardProbe.js";
 import { computeIntentHealth } from "./intentHealth.js";
-import { getAllSettings, setSetting, getSetting, getSettingSync } from "../storage/configStorage.js";
+import { getAllSettings, refreshConfigStorageCache, setSetting, getSetting, getSettingSync } from "../storage/configStorage.js";
 import { compactLedgerHandler } from "../tools/compactionHandler.js";
 import { getEmbeddingProvider } from "../utils/llm/factory.js";
 import { buildVaultDirectory } from "../utils/vaultExporter.js";
@@ -762,11 +762,15 @@ return false;}
 
       // GET /api/skills → { skills: { dev: "...", qa: "..." } }
       if (url.pathname === "/api/skills" && req.method === "GET") {
+        // Another window may have saved since this one read its settings.
+        await refreshConfigStorageCache();
         const all = await getAllSettings();
         const skills: Record<string, string> = Object.create(null);
-        for (const [k, v] of Object.entries(all)) {
-          if (k.startsWith("skill:") && v) {
-            skills[k.replace("skill:", "")] = v;
+        // The person's own text wins, also after Clear. `skill:<role>` is where
+        // versions before May 2026 kept it; that text is still shown.
+        for (const prefix of ["skill:", "user_skill:"]) {
+          for (const [k, v] of Object.entries(all)) {
+            if (k.startsWith(prefix)) skills[k.slice(prefix.length)] = v;
           }
         }
         res.writeHead(200, { "Content-Type": "application/json" });

@@ -21,7 +21,8 @@ export const LOCAL_FALLBACK_COPY = Object.freeze({
     classifierIntro: "The safety model screens requests before a local model writes. Choose one of the models your oMLX server lists (the same list the roles and fallbacks use). Without a choice, oMLX coding and review are refused.",
     classifierUnqualified: "This model is not qualified as a safety classifier. You can still use it: every result then says classifier_qualified=false.",
     ollamaClassifierIntro: "The safety model screens requests before a local model writes. Choose one of the models Ollama lists as installed. When none is chosen, the installed shipped classifier is used, as before.",
-    ollamaClassifierUnavailable: "The saved Ollama safety model is not installed now. It is not replaced: the request proceeds as it does when that model is missing.",
+    ollamaClassifierUnavailable: "The saved Ollama safety model is not installed now. It is not replaced: until you install it again or choose another one, no local model answers a request that has to be checked first.",
+    ollamaClassifierNone: "No safety model is installed. Until you install Prism's own or choose one of the installed models here, no local model answers a request that has to be checked first. To install it: ",
     thinkingIntro: "Thinking makes the local coder reason before it answers: slower, and it uses more tokens. Auto keeps each backend's default (Ollama: the model's; oMLX: its model settings). Applies only to coding calls that do not choose thinking themselves. On Ollama, On needs a model with the thinking capability: it is not saved while a saved Ollama coder model reports none, and a call on such a model runs as Auto and says so in its result. On oMLX, On needs a thinking budget in the model's oMLX settings, or an answer that is all reasoning is refused think_only.",
     thinkingInvalid: "The stored coder thinking choice could not be read. Auto applies until you save one.",
     classifierServerDown: "The oMLX server did not answer, so its models cannot be listed. Start it (prism local start), then reload this page to choose a safety model.",
@@ -479,6 +480,8 @@ function showOllamaClassifierNote(classifier, chosen, unknown) {
         detail.textContent = chosen === classifier.saved ? localFallbackCopy.ollamaClassifierUnavailable : localFallbackCopy.ollamaClassifierDraftUnavailable;
     }
     else if (chosen && !(classifier.qualified || []).some(function(tag) { return localSameOllamaModel(chosen, tag); })) detail.textContent = localFallbackCopy.classifierUnqualified;
+    else if (!chosen && !unknown && (classifier.registered || []).length && (classifier.qualified || []).length
+        && !classifier.registered.some(function(id) { return classifier.qualified.some(function(tag) { return localSameOllamaModel(id, tag); }); })) detail.textContent = localFallbackCopy.ollamaClassifierNone + classifier.install;
     else detail.textContent = '';
 }
 function renderLocalOllamaClassifier(data, held) {

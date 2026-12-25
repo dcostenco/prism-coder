@@ -138,9 +138,9 @@ The agent is fully oriented before writing a single byte of response.
 **Ledger** (`session_save_ledger`) — append-only. Each entry is immutable once written.
 Captures: summary, decisions, files changed, keywords, session date. Never overwritten.
 
-**Handoff** (`session_save_handoff`) — mutable. Overwritten on each save. Captures live working
-state: what the agent is doing right now, what's blocked, what's next. Versioned via OCC
-(see below) for multi-agent safety.
+**Handoff** (`session_save_handoff`) — mutable. Updated by each save; what a save leaves out
+stays. Captures live working state: what the agent is doing right now, what's blocked, what's
+next. Versioned via OCC (see below) for multi-agent safety.
 
 ### Optimistic Concurrency Control (OCC) on handoffs
 

@@ -1458,8 +1458,7 @@ describe("explicit oMLX through the centralized prism_infer pipeline", () => {
             expect(calls.length, messages ? "history" : "single").toBeGreaterThan(0);
             for (const call of calls) {
                 const opts = (call[5] ?? {}) as Record<string, unknown>;
-                expect(opts).not.toHaveProperty("strictErrors");
-                expect(opts).not.toHaveProperty("readOversizeWhole");
+                expect(Object.keys(opts).filter(key => !["strictErrors", "beforeRead", "deterministic", "classifierInput"].includes(key))).toEqual([]);
             }
             expect(f.omlx.detect).not.toHaveBeenCalled();
         }

@@ -581,6 +581,10 @@ Synalux serves to your account when you sign in to Synalux in the Prism dashboar
 package names them. `prism connect` keeps the installed models up to date, and
 `prism_infer` picks among them automatically. Without the
 catalogue, `prism_infer` hands requests to your host instead of a local model.
+One of them is the safety model, which checks requests before a local model
+answers. If it is not installed, no local model answers a request that has to be
+checked first; the refusal and the dashboard show the command that installs it
+or say where to choose another one, and `prism connect` usually reminds you.
 
 Route mode validates every tool-call envelope against the host's advertised
 tool registry. Where your plan includes it, Synalux can also correct route

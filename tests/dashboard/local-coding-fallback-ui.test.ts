@@ -319,6 +319,23 @@ describe("Ollama safety model", () => {
         expect(select.value).toBe("synthetic-gone-1b");
         expect([...select.options].find(option => option.value === "synthetic-gone-1b")!.textContent).toContain("not installed");
         expect(f.el("local-ollama-classifier-detail").textContent).toContain("not installed now");
+        expect(f.el("local-ollama-classifier-detail").textContent).toContain("no local model answers");
+        expect(f.w.document.body.textContent).not.toMatch(/proceeds as it does/);
+    });
+    it("nothing chosen and none qualified installed: says that it is missing and what that means; silent once one is there or cannot be known", async () => {
+        const f = fixture({ saved: null });
+        await f.load();
+        const show = (registered: string[], discoveryErrors = {}, qualified = ["fixture-coder:lg"]) => {
+            f.w.renderLocalOllamaClassifier({ canManage: true, discoveryErrors, ollamaClassifier: { registered, qualified, install: "ollama pull fixture-registry/fixture-coder:lg", saved: null, unavailable: false } });
+            return f.el("local-ollama-classifier-detail").textContent;
+        };
+        expect(show(["fixture-coder:md"])).toContain("No safety model is installed");
+        expect(show(["fixture-coder:md"])).toContain("no local model answers");
+        expect(show(["fixture-coder:md"])).toContain("ollama pull fixture-registry/fixture-coder:lg");
+        expect(show(["fixture-coder:md", "fixture-registry/fixture-coder:lg"])).toBe("");
+        expect(show([])).toBe("");                                              // no local model at all: nothing to warn about
+        expect(show(["fixture-coder:md"], { ollama: "unreachable" })).toBe("");
+        expect(show(["fixture-coder:md"], {}, [])).toBe("");                    // without the served list nobody knows which one is missing
     });
 });
 

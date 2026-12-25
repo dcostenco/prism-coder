@@ -36,18 +36,18 @@ function run(policy: (() => Promise<ClassifierInputPolicy | null>) | undefined, 
 
 describe("the screen and the classifier-input policy", () => {
 
-    it("makes the call it always made when there is no policy, or the load fails", async () => {
+    it("passes no policy when there is none, or the load fails", async () => {
         for (const policy of [async () => null, async () => { throw new Error("portal down"); }]) {
             const calls = await run(policy);
             expect(calls).toHaveLength(1);
-            expect(calls[0]).toHaveLength(5);
+            expect(calls[0][5]).not.toHaveProperty("classifierInput");
         }
     });
 
     it("with no portal configured, the default loader has no policy and nothing is fetched", async () => {
         const calls = await run(undefined);
         expect(calls).toHaveLength(1);
-        expect(calls[0]).toHaveLength(5);
+        expect(calls[0][5]).not.toHaveProperty("classifierInput");
     });
 
 });

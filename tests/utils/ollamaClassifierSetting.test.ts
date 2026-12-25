@@ -49,6 +49,13 @@ describe("which model reads", () => {
         await m.storage.setSetting(m.keys.OLLAMA_CLASSIFIER_MODEL_KEY, OTHER);
         expect(await m.setting.resolveOllamaClassifier(set(SHIPPED))).toEqual({ model: OTHER, chosen: true, unavailable: true, qualified: false });
     });
+    it("Prism's own, chosen under the name it is pulled by, is the same model as its local name; one from another registry is not", async () => {
+        await m.storage.setSetting(m.keys.OLLAMA_CLASSIFIER_MODEL_KEY, "fixture-registry/fixture-coder:lg");
+        expect(await m.setting.resolveOllamaClassifier(set(SHIPPED))).toEqual({ model: SHIPPED, chosen: true, unavailable: false, qualified: true });
+        expect(await m.setting.resolveOllamaClassifier(set("someones-fork/fixture-coder:lg"))).toMatchObject({ model: "fixture-registry/fixture-coder:lg", unavailable: true });
+        await m.storage.setSetting(m.keys.OLLAMA_CLASSIFIER_MODEL_KEY, "someones-fork/fixture-coder:lg");
+        expect(await m.setting.resolveOllamaClassifier(set(SHIPPED))).toMatchObject({ model: "someones-fork/fixture-coder:lg", unavailable: true });
+    });
     it("a malformed saved value is no choice", async () => {
         await m.storage.setSetting(m.keys.OLLAMA_CLASSIFIER_MODEL_KEY, "not a valid id");
         expect(await m.setting.resolveOllamaClassifier(set(SHIPPED))).toMatchObject({ model: SHIPPED, chosen: false });
@@ -131,12 +138,13 @@ describe("in a request", () => {
         expect(again.mock.calls[0][2]).toBe(SHIPPED);
         expect(Object.keys(clean)).not.toContain("classifier_qualified");
     });
-    it("a chosen model that is not installed is reported in the attempts, and the call goes on as with a missing classifier", async () => {
+    it("a chosen model that is not installed is reported in the attempts, asked for by its own name, and nothing local answers", async () => {
         await m.storage.setSetting(m.keys.OLLAMA_CLASSIFIER_MODEL_KEY, OTHER);
         const read = vi.fn(async () => "ERROR");
         const result = await m.handler.runInfer(ask, deps([SHIPPED, "fixture-coder:md"], read)).catch(error => error as Error);
         const attempts = result instanceof Error ? result.message : JSON.stringify((result as { attempts: unknown }).attempts);
         expect(attempts).toContain("ollama_classifier_unavailable");
+        expect(attempts).toContain("layer1_not_installed_refused");
         expect(read.mock.calls.every(call => call[2] === OTHER)).toBe(true);
     });
 });

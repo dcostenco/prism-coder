@@ -151,6 +151,44 @@ describe("Cross-Backend Handoff & Ledger Reconciliation", () => {
     expect((context as any).pending_todo).toContain("Watch inbox for EV response");
   });
 
+  it("should keep the local text and lists a newer remote handoff has no value for", async () => {
+    await storage.saveHandoff({
+      project: "prism-mcp",
+      user_id: "default",
+      role: "global",
+      last_summary: "Old local summary",
+      pending_todo: ["Finished meanwhile"],
+      active_decisions: ["Withdrawn meanwhile"],
+      keywords: ["old"],
+      key_context: "Out of date",
+      active_branch: "old-branch",
+    });
+    mockSupabaseGet.mockResolvedValueOnce([{
+      project: "prism-mcp",
+      user_id: "default",
+      role: "global",
+      last_summary: null,
+      pending_todo: null,
+      active_decisions: null,
+      keywords: null,
+      key_context: null,
+      active_branch: null,
+      version: 7,
+      metadata: {},
+      updated_at: "2099-01-01T00:00:00Z",
+    }]);
+    mockSupabaseGet.mockResolvedValueOnce([]);
+
+    const result = await reconcileHandoffs(storage, () => storage.getHandoffTimestamps());
+
+    expect(result.synced).toBe(1);
+    // The shipped table has no columns for key_context and active_branch, and no handoff ever says "null" on purpose.
+    expect(await storage.loadContext("prism-mcp", "standard", "default")).toMatchObject({
+      last_summary: "Old local summary", pending_todo: ["Finished meanwhile"], active_decisions: ["Withdrawn meanwhile"],
+      keywords: ["old"], key_context: "Out of date", active_branch: "old-branch",
+    });
+  });
+
   it("should handle Supabase being unreachable (offline mode)", async () => {
     mockSupabaseGet.mockRejectedValueOnce(new Error("Network unreachable"));
 

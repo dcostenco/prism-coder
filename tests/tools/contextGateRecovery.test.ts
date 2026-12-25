@@ -177,9 +177,9 @@ describe("the recovery a refusal names clears the refusal", () => {
 
     const saved = await sessionSaveHandoffHandler(handoff("proj-h", "conv-handoff"));
     expect(saved.isError).toBeFalsy();
-    // The load itself may refresh the cached morning briefing (at most once per
-    // 4 h) with its own fire-and-forget handoff write, so assert on the LAST write.
-    expect(storage.saveHandoff.mock.calls.at(-1)?.[0]).toMatchObject({
+    // The load itself writes no handoff, so this is the only one.
+    expect(storage.saveHandoff).toHaveBeenCalledTimes(1);
+    expect(storage.saveHandoff.mock.calls[0]?.[0]).toMatchObject({
       project: "proj-h",
       last_summary: "Recovered context, then saved",
     });

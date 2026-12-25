@@ -127,6 +127,15 @@ describe("Compaction inference failure boundary", () => {
 
     afterEach(() => vi.unstubAllGlobals());
 
+    it("a safety model without an answer is no answer for a helper, never an error that ends its work; compaction stops", async () => {
+        vi.mocked(keywordBackstop).mockReturnValue("OBVIOUS_NOT_RESERVED");
+        const { inferText } = await import("../../src/tools/prismInferHandler.js");
+        expect(await inferText("Which box holds the paper?")).toBeNull();
+        await expect(inferText("Which box holds the paper?", { callerHandlesFallback: true })).rejects.toThrow(/gave no answer/);
+        const asked = vi.mocked(fetch).mock.calls.map(call => JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? "{}")) as { prompt?: string; messages?: unknown[] });
+        expect(asked.filter(body => body.prompt || body.messages)).toEqual([]);   // unloads only
+    });
+
     it("ReservedRefusalError is exported and identifiable by type", () => {
         // The check must not be a regex over the message — a reworded error
         // would silently reopen the hole.

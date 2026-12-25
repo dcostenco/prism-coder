@@ -16,7 +16,7 @@ import { omlxFallbackPrimary } from "../utils/omlxFallbackPrimary.js";
 import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LOCAL_CODING_KEEP_LOADED_INPUT_MAX, LOCAL_CODING_KEEP_LOADED_STORED_MAX, LOCAL_CODING_TUNING_BOUNDS, LOCAL_CODING_TUNING_DEFAULTS, OMLX_MAX_CALL_MS, OMLX_RESERVE_FLOOR_BYTES } from "../utils/localCodingTuning.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, isOmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { migrateOllamaClassifierSetting } from "../utils/ollamaClassifierSetting.js";
-import { ollamaCatalogueTags } from "../utils/ollamaCatalogue.js";
+import { ollamaCatalogueTags, ollamaPullCommand } from "../utils/ollamaCatalogue.js";
 import { configuredHostProfiles } from "../utils/executionRoles.js";
 import { getEntitlements } from "../utils/entitlements.js";
 import { PRISM_LOCAL_LLM_URL } from "../config.js";
@@ -195,7 +195,7 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
                 keepLoaded: { value: snapshot.keepLoaded.omlx ?? {}, ollama: snapshot.keepLoaded.ollama ?? {}, invalid: snapshot.keepLoadedInvalid, default: LOCAL_CODING_KEEP_LOADED_DEFAULT,
                     limit: LOCAL_CODING_KEEP_LOADED_STORED_MAX },
                 ollamaClassifier: { saved: snapshot.ollamaClassifier || null, invalid: !!snapshot.ollamaClassifier && !isLocalCodingModelId(snapshot.ollamaClassifier), registered: discovered.ollama.map(model => model.id),
-                    qualified: ollamaCatalogueTags("classifier"),
+                    qualified: ollamaCatalogueTags("classifier"), install: ollamaCatalogueTags("classifier").map(ollamaPullCommand)[0] ?? null,
                     unavailable: !!snapshot.ollamaClassifier && discoveryErrors.ollama === null && !discovered.ollama.some(model => model.id === snapshot.ollamaClassifier) },
                 tuning: { value: snapshot.tuning, defaults: LOCAL_CODING_TUNING_DEFAULTS, bounds: LOCAL_CODING_TUNING_BOUNDS,
                     reserveFloorBytes: OMLX_RESERVE_FLOOR_BYTES, invalid: snapshot.tuningInvalid },

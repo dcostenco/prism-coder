@@ -394,16 +394,16 @@ describe("a turn's isolated verdict is enforced whatever comes later", () => {
 });
 
 describe("an ERROR on one turn is kept; the screen budget fails closed", () => {
-    it("…a supplied ERROR verdict on a HISTORY turn alone is enforced as returned, with layer1_error recorded", async () => {
+    it("…a supplied ERROR verdict on a HISTORY turn alone refuses, with layer1_error recorded", async () => {
         const callLayer1 = vi.fn(async (text: string) => (text.includes("Nightjar") && !text.startsWith("User:") ? "ERROR" : "OBVIOUS_NOT_RESERVED") as "ERROR" | "OBVIOUS_NOT_RESERVED");
         const r = await runInfer(args({ messages: HISTORY }), deps({ callLayer1 }));
-        expect(r.backend).not.toBe("refused");
+        expect(r.backend).toBe("refused");
         expect(r.attempts.some(a => a.reason === "layer1_error")).toBe(true);
     });
     it("…and a supplied ERROR verdict on the PROMPT alone is enforced the same way", async () => {
         const callLayer1 = vi.fn(async (text: string) => (text === "What is my codename?" ? "ERROR" : "OBVIOUS_NOT_RESERVED") as "ERROR" | "OBVIOUS_NOT_RESERVED");
         const r = await runInfer(args({ messages: HISTORY }), deps({ callLayer1 }));
-        expect(r.backend).not.toBe("refused");
+        expect(r.backend).toBe("refused");
         expect(r.attempts.some(a => a.reason === "layer1_error")).toBe(true);
     });
     it("an explicit empty messages array is single-turn for the prompt cap too", () => {
@@ -625,17 +625,17 @@ describe("a classifier that answers none of a request's window reads trips to UN
     // makes two reads (the prompt and its new context window), both fail, the
     // consecutive-ERROR breaker never fires, and the keyword net alone would
     // serve it locally.
-    it("one failed read after clean ones keeps the existing ERROR path", async () => {
+    it("one failed read after clean ones refuses on the ERROR path", async () => {
         const last = contextWindows(args()).at(-1);
         const callLayer1 = vi.fn(async (t: string) => (t === last ? "ERROR" : "OBVIOUS_NOT_RESERVED") as "ERROR" | "OBVIOUS_NOT_RESERVED");
         const r = await runInfer(args(), deps({ callLayer1 }));
         expect(r.attempts.map(a => a.reason)).not.toContain("layer1_screen_all_reads_failed");
-        expect(r.backend).toBe("ollama-9b");
+        expect(r).toMatchObject({ backend: "refused", gate_outcome: { reason: "layer1_error" } });
     });
     it("a single turn keeps the single-prompt ERROR path", async () => {
         const r = await runInfer(args({ messages: undefined }), deps({ callLayer1: vi.fn(async () => "ERROR" as const) }));
         expect(r.attempts.map(a => a.reason)).not.toContain("layer1_screen_all_reads_failed");
-        expect(r.backend).toBe("ollama-9b");
+        expect(r).toMatchObject({ backend: "refused", gate_outcome: { reason: "layer1_error" } });
     });
 });
 

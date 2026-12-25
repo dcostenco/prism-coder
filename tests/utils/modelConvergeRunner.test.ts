@@ -9,6 +9,8 @@
  */
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { convergeEnv, runOllamaConverge } from "../../src/modelConvergeRunner.js";
+import { setSetting } from "../../src/storage/configStorage.js";
+import { OLLAMA_CLASSIFIER_MODEL_KEY } from "../../src/utils/localCodingTuning.js";
 import { reloadThinPolicies, unloadThinPolicy } from "../fixtures/thinPolicySynthetic.js";
 
 // The portal, as the catalogue loader sees it: serves the catalogue only when the test says so.
@@ -84,6 +86,57 @@ describe("runOllamaConverge: tier names come from the served catalogue (thin cli
         expect(await runOllamaConverge({ dryRun: true })).toEqual([]);
         expect(fetch).not.toHaveBeenCalled();
         expect(log.mock.calls.flat().join("\n")).toContain("model catalogue is not available");
+    });
+});
+
+describe("runOllamaConverge says when the safety model is missing", () => {
+    const PULL = "ollama pull fixture-registry/fixture-coder:lg";
+    afterEach(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); await setSetting(OLLAMA_CLASSIFIER_MODEL_KEY, ""); });
+    async function said(names: string[], after: string[] | null = names) {
+        let lists = 0;
+        const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+        vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+            // Asked for the plan and for the update; "after" is what is there when the update is done.
+            if (String(url).endsWith("/api/tags") && ++lists > 2 && !after) throw new Error("connection refused");
+            if (String(url).endsWith("/api/tags")) return new Response(JSON.stringify({ models: (lists > 2 ? after! : names).map((name) => ({ name, digest: "d" })) }));
+            throw new Error(`unexpected request ${url}`);
+        }));
+        const outcomes = await runOllamaConverge({ dryRun: true });
+        return { text: log.mock.calls.flat().join("\n"), lines: log.mock.calls.flat().filter((line) => /safety model/.test(String(line))), outcomes };
+    }
+    it("with another Prism model installed: one line with the command, and nothing is installed by itself", async () => {
+        const r = await said(["fixture-coder:md"]);
+        expect(r.lines).toHaveLength(1);
+        expect(r.text).toContain(PULL);
+        expect(r.outcomes.find((o) => o.tier === "9b")).toEqual({ tier: "9b", action: "skipped_not_installed" });
+    });
+    it.each([["bare", "fixture-coder:lg"], ["under the registry's name", "fixture-registry/fixture-coder:lg"]])("installed %s: not a word", async (_name, tag) => {
+        expect((await said(["fixture-coder:md", tag])).lines).toEqual([]);
+    });
+    it("judges what is there after the update, not before it", async () => {
+        expect((await said(["fixture-coder:md"], ["fixture-coder:md", "fixture-registry/fixture-coder:lg"])).lines).toEqual([]);
+    });
+    it("an Ollama that stops answering costs the reminder, not the update", async () => {
+        const r = await said(["fixture-coder:md"], null);
+        expect(r.lines).toEqual([]);
+        expect(r.outcomes.find((o) => o.tier === "4b")).toMatchObject({ action: "up_to_date" });
+    });
+    it("an entry without a name in Ollama's list changes nothing", async () => {
+        const r = await said(["fixture-coder:md", undefined as unknown as string]);
+        expect(r.lines).toHaveLength(1);
+        expect(r.outcomes.find((o) => o.tier === "4b")).toMatchObject({ action: "up_to_date" });
+    });
+    it("with no Prism model installed: not a word", async () => {
+        expect((await said(["someone-elses:7b"])).lines).toEqual([]);
+        vi.restoreAllMocks();
+        expect((await said([])).lines).toEqual([]);
+    });
+    it("with a chosen safety model that is gone: it is named, also when Prism's own is installed", async () => {
+        await setSetting(OLLAMA_CLASSIFIER_MODEL_KEY, "own-guard:8b");
+        const r = await said(["fixture-coder:lg"]);
+        expect(r.lines).toHaveLength(1);
+        expect(r.text).toContain("own-guard:8b");
+        expect(r.text).not.toContain("ollama pull");
     });
 });
 

@@ -1245,14 +1245,16 @@ export async function sessionSaveHandoffHandler(args: unknown, server?: Server) 
       break; // Safety fallback — can't merge without both sides
     }
 
-    // Step 3: Build the incoming state from the original args
+    // Step 3: Build the incoming state from the original args. The merge reads what is in
+    // the base and not in here as removed, so a field this save left out goes in as it
+    // was in the base. The tool has no field for decisions: they are always left out.
     const incomingState = {
-      summary: last_summary || "",
-      active_branch: active_branch,
-      key_context: key_context,
-      pending_todo: open_todos,
-      active_decisions: undefined as string[] | undefined,
-      keywords: keywords,
+      summary: last_summary || baseState?.summary || "",
+      active_branch: active_branch ?? baseState?.active_branch,
+      key_context: key_context ?? baseState?.key_context,
+      pending_todo: open_todos ?? baseState?.pending_todo,
+      active_decisions: baseState?.active_decisions,
+      keywords: keywords ?? baseState?.keywords,
     };
 
     // Step 4: Run 3-way CRDT merge (sanitize first to block prototype pollution)
@@ -1351,7 +1353,8 @@ export async function sessionSaveHandoffHandler(args: unknown, server?: Server) 
       version: newVersion,
     };
     try {
-      await storage.saveHistorySnapshot(snapshotEntry, saved.active_branch ?? "main");
+      // An empty branch may be stored; the cloud store refuses it as the name of a history branch.
+      await storage.saveHistorySnapshot(snapshotEntry, saved.active_branch || "main");
       historySnapshotSaved = true;
     } catch (err) {
       console.error(`[session_save_handoff] History snapshot failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
@@ -1775,13 +1778,20 @@ export async function sessionLoadContextHandler(
     if (activeStorageBackend === "local" && SUPABASE_CONFIGURED && SUPABASE_URL && SUPABASE_KEY) {
       // Lightweight Supabase version check via REST (no full init/migrations)
       const { supabaseGet } = await import("../utils/supabaseApi.js");
+      const { cloudCopyKey } = await import("../storage/reconcile.js");
+      const copyRole = effectiveRole || "global";
       const rows = await supabaseGet("session_handoffs", {
         project: `eq.${project}`,
-        select: "version",
+        user_id: `eq.${PRISM_USER_ID}`,
+        role: `eq.${copyRole}`,
+        select: "version,updated_at",
         limit: "1",
       });
-      const altVersion = Array.isArray(rows) && rows[0] ? (rows[0] as any).version : null;
-      if (altVersion && altVersion !== version) {
+      const alt = Array.isArray(rows) && rows[0] ? rows[0] as any : null;
+      const altVersion = alt?.version;
+      // Each side counts its versions by itself. The time tells whether it is still the copy this computer has sent or taken over.
+      const known = altVersion ? await getSetting(cloudCopyKey(project, copyRole)) : "";
+      if (altVersion && (known ? Date.parse(known) !== Date.parse(alt.updated_at) : altVersion !== version)) {
         splitBrainWarning = `\n\n⚠️ **SPLIT-BRAIN DETECTED** (v${version} local vs v${altVersion} cloud)\n` +
           `Your local SQLite state (v${version}) differs from the Supabase cloud state (v${altVersion}). ` +
           `This means another client (e.g. Claude Desktop) has saved state that this environment cannot see. ` +
@@ -1899,23 +1909,15 @@ export async function sessionLoadContextHandler(
 
       briefingBlock = `\n\n[🌅 MORNING BRIEFING]\n${briefingText}`;
 
-      // Cache the briefing in metadata so we don't regenerate for 4 hours
+      // Keep the briefing with the handoff, and nothing but the briefing. A handoff
+      // save here would raise the version this reply names, so the save it asks for
+      // would be refused, and it would write back only the fields this level reads.
       // Fire-and-forget — never block the context response
-      const updatedMeta = { ...(meta || {}), briefing_generated_at: now, morning_briefing: briefingText };
-      const handoffUpdate = {
-        project,
-        user_id: PRISM_USER_ID,
-        metadata: updatedMeta,
-        last_summary: contextObj.last_summary ?? null,
-        pending_todo: contextObj.pending_todo ?? null,
-        active_decisions: contextObj.active_decisions ?? null,
-        keywords: contextObj.keywords ?? null,
-        key_context: contextObj.key_context ?? null,
-        active_branch: contextObj.active_branch ?? null,
-      };
-      const currentVersion = (data as any)?.version;
-      if (currentVersion) {
-        storage.saveHandoff(handoffUpdate, currentVersion).catch(err =>
+      if (version) {
+        storage.mergeHandoffMetadata?.(project, PRISM_USER_ID, effectiveRole, version, {
+          briefing_generated_at: now,
+          morning_briefing: briefingText,
+        }).catch(err =>
           console.error(`[Morning Briefing] Cache save failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`)
         );
       }

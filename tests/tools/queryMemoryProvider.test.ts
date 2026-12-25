@@ -49,7 +49,7 @@ describe("memory/web boundary honors the selected provider", () => {
         vi.mocked(listOllamaTags).mockResolvedValue(new Set(["fixture-coder:lg"]));
         vi.mocked(callLayer1).mockResolvedValue(verdict);
         expect(await classifyQueryBoundary(QUESTION)).toBe(verdict);
-        expect(callLayer1).toHaveBeenCalledWith(QUESTION, expect.any(String), "fixture-coder:lg");
+        expect(callLayer1).toHaveBeenCalledWith(QUESTION, expect.any(String), "fixture-coder:lg", undefined, undefined, { strictErrors: true, beforeRead: expect.any(Function) });
         expect(classifyOmlxBoundary).not.toHaveBeenCalled();
         expect(productionInferDeps).not.toHaveBeenCalled();
     });

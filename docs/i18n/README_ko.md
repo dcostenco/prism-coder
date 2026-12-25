@@ -2,12 +2,12 @@
 
 **Give your AI agent memory that lasts — and see the cloud tokens it never had to spend.** Persistent sessions, knowledge graphs, local tool-routing, and an auditable savings meter. Memory is fully local and free.
 
-> **Current release: v20.24.2 — saved means saved, and your provider settings work again**
-> When two windows wrote to the memory on your computer at the same moment, entries could be called saved and be
-> missing later. That is repaired. The default models for your own Claude, OpenAI or Gemini key are current again, and
-> the dashboard saves your provider settings. A Factory job now follows only the computer that started it: finish or
-> stop running jobs before you update, then restart your agents.
-> [What's new](#whats-new-in-v20242)
+> **Current release: v20.24.3 — handoffs keep what you saved, and the upload says what did not arrive**
+> Loading or saving a project no longer empties parts of its handoff. When the local safety model is missing or gives no
+> answer, a text request that has to be checked goes to the cloud, if your plan and settings allow it, or is refused. If
+> you use local models through Ollama, open the dashboard after the update (`prism dashboard`, **Account & Settings**,
+> **Local AI**, **Models**): it says when the safety model is missing. Then restart your agents.
+> [What's new](#whats-new-in-v20243)
 
 [![npm](https://img.shields.io/npm/v/prism-mcp-server?color=cb0000&label=npm)](https://www.npmjs.com/package/prism-mcp-server)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed-00ADD8)](https://github.com/modelcontextprotocol/servers)
@@ -38,7 +38,7 @@ answer is accurate.*
   Synalux serves, applied on your device. A request it holds back goes to your
   plan's cloud only when your plan and settings allow it; otherwise it is refused
   or handed back to your agent. Image requests stay on your device. When Prism
-  cannot decide, it hands the request back instead of guessing.
+  cannot decide about a text request, it hands it back instead of guessing.
 - **Skills arrive when they help.** Skills load from what your prompt is about,
   on the first turn and mid-session; in Claude Code, protected rules come back
   after the agent compacts its context.
@@ -305,6 +305,32 @@ replace values that you have set there yourself; the one exception is Gemini's
 
 ---
 
+## What's New in v20.24.3
+
+- **A handoff keeps what you saved.** On your computer, loading a project no longer changes its handoff, and a
+  save keeps what it does not mention: open tasks, decisions, branch and key context. To clear the open tasks,
+  send an empty list.
+- **A text request is not answered without its safety check.** If the safety model for Ollama is not installed or gives no
+  answer, a text request that has to be checked goes to the cloud when your plan and settings allow it.
+  Otherwise it is refused, and `prism_infer` tells you what to do. An image request stays on your computer. It
+  is refused when the safety model is not installed. When the safety model gives no answer, an image model that
+  you chose does not answer it; without such a choice, the local model still does. Coding sessions and oMLX
+  keep their own rules.
+- **The upload to your own Supabase says what did not arrive.** `prism sync push` said "already up-to-date" even
+  when nothing had arrived. Now handoffs arrive in the table as we ship it, recent ledger entries are sent for
+  the first time, and every failure is named with its reason. The key context and the branch stay on your
+  computer, because the table has no columns for them.
+- **The newer copy wins.** If you use the memory on your computer together with your own Supabase, the newer copy
+  of a handoff is taken at the start in every time zone.
+- **The Skills tab shows your rules again.** Before, the field was empty and the next save replaced the rules
+  you had saved for a role.
+
+*After updating:* restart every open agent. If you use local models through Ollama, open `prism dashboard`,
+**Account & Settings**, **Local AI**, **Models**. When the safety model is missing, the page says so and shows the
+command that installs it, or asks you to choose another one. If you use your own Supabase with more than one
+computer: before the first `prism sync push`, save the handoff of each project again on the computer whose text you
+want to keep.
+
 ## What's New in v20.24.2
 
 - **Saved means saved.** When two windows wrote to the memory on your computer at the same moment, entries
@@ -420,7 +446,7 @@ for manual configuration and host-specific paths.
 
 **Optional — local model fleet** for offline tool-routing. Which local models Prism uses (their Ollama tags, sizes and roles) is
 not in this package: it is the model catalogue Synalux serves to your account when you sign in to Synalux in the Prism dashboard (`prism dashboard`, Account). Without it,
-`prism_infer` hands requests to your host instead of a local model. `prism connect` keeps the models you have installed up to date.
+`prism_infer` hands requests to your host instead of a local model. `prism connect` keeps the models you have installed up to date and says when the safety model is missing: without it, no local model answers a request that has to be checked first.
 
 Local models that carry a vision tower accept screenshots through
 `prism_infer({ images: [...] })` — pass absolute paths or base64. Image

@@ -1,13 +1,13 @@
 /** The Layer 1 safety classifier on Ollama. The owner may choose any installed model (the list is what Ollama reports as
  * installed); a model the installer's data does not qualify as a classifier is flagged wherever it is used. When nothing
- * is chosen, the first installed model the data qualifies is chosen once (compare-and-set, on a dashboard save). With none installed the
- * request goes on exactly as it did when the shipped classifier tag was missing: nothing is substituted, and no new
- * fallback is added. A saved model that is not installed is reported unavailable and never replaced. */
+ * is chosen, the first installed model the data qualifies is chosen once (compare-and-set, on a dashboard save). With none installed
+ * nothing is substituted: a request that has to be checked is not answered by a local model (runInfer), and the person is told how to
+ * install one. A saved model that is not installed is reported unavailable and never replaced. */
 import { compareAndSetSetting, getSetting } from "../storage/configStorage.js";
 import { OLLAMA_CLASSIFIER_MODEL_KEY } from "./localCodingTuning.js";
 import { isLocalCodingModelId } from "./localCodingSettings.js";
 import { inApprovedExecution } from "./approvedExecutionScope.js";
-import { ollamaCatalogueTags } from "./ollamaCatalogue.js";
+import { ollamaCatalogueTags, ollamaPullCommand, ollamaRegistrySource } from "./ollamaCatalogue.js";
 import { resolveOllamaName } from "./modelPicker.js";
 import { debugLog } from "./logger.js";
 
@@ -55,14 +55,25 @@ export async function migrateOllamaClassifierSetting(installed: () => Promise<Re
     return readSavedOllamaClassifier();
 }
 /** The classifier for one request. A choice is used as it is; a missing one is never replaced. Without a choice, the
- * installed qualified model (the shipped tag, as before) is used, and with none installed the shipped tag is named as it
- * always was, so the call goes on as it did when that tag was missing. */
+ * installed qualified model (the shipped tag, as before) is used, and with none installed the shipped tag is named:
+ * whoever asks sees that it is not installed. */
 export async function resolveOllamaClassifier(installed: ReadonlySet<string>): Promise<OllamaClassifierChoice> {
     const saved = await readSavedOllamaClassifierSafely();
     if (saved !== null && isLocalCodingModelId(saved)) {
-        const name = installed.has(saved) ? saved : resolveOllamaName(saved, installed);
+        // Prism's own may be saved under the name it is pulled by and installed under its local name: the same model.
+        const local = ollamaCatalogueTags("classifier").find(tag => ollamaRegistrySource(tag) === saved && installed.has(tag));
+        const name = installed.has(saved) ? saved : local ?? resolveOllamaName(saved, installed);
         return { model: name, chosen: true, unavailable: !installed.has(name), qualified: isQualifiedOllamaClassifier(saved) };
     }
     const shipped = ollamaCatalogueTags("classifier")[0] ?? "";
     return { model: installedQualifiedOllamaClassifier(installed) ?? resolveOllamaName(shipped, installed), chosen: false, unavailable: false, qualified: true };
+}
+/** What a person can do when the model of this choice is not installed. */
+export function missingOllamaClassifierStep(choice: OllamaClassifierChoice, installed: ReadonlySet<string>): string {
+    const where = "as the safety model in the Prism dashboard (Account & Settings, Local AI, Models)";
+    const shipped = ollamaCatalogueTags("classifier"), own = shipped.find(tag => choice.model === tag || choice.model === ollamaRegistrySource(tag));
+    if (own) return `Install it (${ollamaPullCommand(own)}), or choose an installed model ${where}.`;
+    const ready = installedQualifiedOllamaClassifier(installed);
+    return `Choose ${ready ?? "an installed model"} ${where}, or install ${choice.model} again.`
+        + (ready || !shipped.length ? "" : ` Prism's own is installed with: ${ollamaPullCommand(shipped[0])} (then choose it there).`);
 }

@@ -23,6 +23,7 @@ import { convergeModels, convergeNames, type TierOutcome, convergeTiers, converg
 import { getThinSafetyPolicy, importHeldDecisionModule } from "./utils/inferencePolicy.js";
 import { decisionsAvailable } from "./utils/thinPolicy.js";
 import { modelCatalogue } from "./utils/ollamaCatalogue.js";
+import { missingOllamaClassifierStep, resolveOllamaClassifier } from "./utils/ollamaClassifierSetting.js";
 
 const OLLAMA_URL = process.env.PRISM_LOCAL_LLM_URL || "http://localhost:11434";
 
@@ -94,13 +95,14 @@ export async function runOllamaConverge(opts: { dryRun?: boolean } = {}): Promis
         console.log("\nConverging local models against the registry…");
     }
 
+    const listTags = async () => {
+        const res = await fetch(`${OLLAMA_URL}/api/tags`, { signal: AbortSignal.timeout(5_000) });
+        if (!res.ok) throw new Error(`Ollama /api/tags HTTP ${res.status}`);
+        const data = (await res.json()) as { models?: Array<{ name: string; digest: string }> };
+        return (data.models ?? []).map((m) => ({ name: m.name, digest: m.digest }));
+    };
     const outcomes = await convergeModels({
-        listTags: async () => {
-            const res = await fetch(`${OLLAMA_URL}/api/tags`, { signal: AbortSignal.timeout(5_000) });
-            if (!res.ok) throw new Error(`Ollama /api/tags HTTP ${res.status}`);
-            const data = (await res.json()) as { models?: Array<{ name: string; digest: string }> };
-            return (data.models ?? []).map((m) => ({ name: m.name, digest: m.digest }));
-        },
+        listTags,
         tagFacts: async (name) => {
             const res = await fetch(`${OLLAMA_URL}/api/show`, {
                 method: "POST", headers: { "Content-Type": "application/json" },
@@ -123,5 +125,13 @@ export async function runOllamaConverge(opts: { dryRun?: boolean } = {}): Promis
     if (failed.length > 0) {
         console.log(`  ⚠ ${failed.length} tier(s) did not converge — re-run \`prism update-models\` when the network allows`);
     }
+    // Said here, before a person meets the first refusal; nothing is installed that was not asked for.
+    try {
+        const installed = new Set((await listTags()).map((tag) => tag.name).filter((name) => typeof name === "string"));
+        const safety = await resolveOllamaClassifier(installed);
+        if (!installed.has(safety.model) && (installedTiers.length > 0 || safety.chosen)) {
+            console.log(`  ⚠ The safety model (${safety.model}) is not installed. Until it is, no local model answers a request that has to be checked first. ${missingOllamaClassifierStep(safety, installed)}`);
+        }
+    } catch { /* a reminder only: an Ollama that does not answer was reported above */ }
     return outcomes;
 }
