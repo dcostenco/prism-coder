@@ -13,9 +13,9 @@
  *
  * SECURITY: Never log the raw sk_ token or JWT value.
  *
- * RATE LIMIT: portal allows 1 exchange per ~5–30 seconds per user.
- * We exchange at most once per ~13 min in steady state, so this is
- * never an issue under normal operation.
+ * RATE LIMIT: the portal allows a number of exchanges per hour and user, for
+ * all processes together. A server exchanges about once per ~13 min; the
+ * runs of `prism verify-behavior` share one (sharedSignIn.ts).
  */
 
 import { debugLog } from "./logger.js";
@@ -51,7 +51,7 @@ let cache: CacheEntry | null = null;
 let inFlight: Promise<string | null> | null = null;
 let generation = 0;
 
-async function exchangeJwt(baseUrl: string, apiKey: string): Promise<ExchangeAttempt> {
+export async function exchangeJwt(baseUrl: string, apiKey: string): Promise<ExchangeAttempt> {
     try {
         const res = await fetch(`${baseUrl}/api/v1/auth/jwt`, {
             method: "POST",
@@ -91,12 +91,13 @@ interface PersistedCredentialState {
     apiKey: string;
 }
 
-async function readPersistedCredentialState(): Promise<PersistedCredentialState | null> {
+/** `fresh`: as saved now, also by another process since this one read its settings. */
+export async function readPersistedCredentialState(fresh = false): Promise<PersistedCredentialState | null> {
     try {
         const { getSetting } = await import("../storage/configStorage.js");
-        const signedOut = (await getSetting("PRISM_SYNALUX_SIGNED_OUT", "")) === "true";
-        const baseUrl = normalizePortalBaseUrl(await getSetting("PRISM_SYNALUX_BASE_URL", ""));
-        const apiKey = (await getSetting("PRISM_SYNALUX_API_KEY", "")).trim();
+        const signedOut = (await getSetting("PRISM_SYNALUX_SIGNED_OUT", "", { fresh })) === "true";
+        const baseUrl = normalizePortalBaseUrl(await getSetting("PRISM_SYNALUX_BASE_URL", "", { fresh }));
+        const apiKey = (await getSetting("PRISM_SYNALUX_API_KEY", "", { fresh })).trim();
         return { signedOut, baseUrl, apiKey };
     } catch (err) {
         debugLog(`[synaluxJwt] persisted credential lookup failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -104,7 +105,7 @@ async function readPersistedCredentialState(): Promise<PersistedCredentialState 
     }
 }
 
-function normalizePortalBaseUrl(raw: string): string {
+export function normalizePortalBaseUrl(raw: string): string {
     try {
         const parsed = new URL(raw.trim());
         const loopback = parsed.hostname === "localhost" ||
@@ -127,8 +128,9 @@ export function isUsableSynaluxApiKey(apiKey: string): boolean {
  * Returns null when synalux is not configured or exchange fails.
  *
  * Concurrent callers share a single in-flight exchange (no thundering herd).
+ * `signIn`: how to get one; a command that shares its sign-in passes its own.
  */
-export async function getSynaluxJwt(): Promise<string | null> {
+export async function getSynaluxJwt(signIn: typeof exchangeJwt = exchangeJwt): Promise<string | null> {
     if (isSynaluxSignedOut()) return null;
     // Re-read process.env because storage/dashboard configuration can inject
     // credentials after config.ts captured its module-load constants.
@@ -150,7 +152,7 @@ export async function getSynaluxJwt(): Promise<string | null> {
     let exchange!: Promise<string | null>;
     exchange = (async () => {
         try {
-            let attempt = await exchangeJwt(baseUrl, apiKey);
+            let attempt = await signIn(baseUrl, apiKey);
             const requestOrigin = normalizePortalBaseUrl(baseUrl);
 
             // MCP launchers can keep an older environment snapshot after the
@@ -172,7 +174,7 @@ export async function getSynaluxJwt(): Promise<string | null> {
                     // Callers can resolve their request URL before this helper
                     // returns, so cross-origin recovery would expose either the
                     // refresh key or its short-lived JWT to the launcher URL.
-                    const recovered = await exchangeJwt(persisted.baseUrl, persisted.apiKey);
+                    const recovered = await signIn(persisted.baseUrl, persisted.apiKey);
                     if (recovered.kind === "success") {
                         // Re-read after the network boundary. A sign-out or a
                         // newer account link must win over this older retry.

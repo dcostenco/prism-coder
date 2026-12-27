@@ -452,10 +452,9 @@ export const PRISM_VERIFICATION_DEFAULT_SEVERITY =
 export const PRISM_DARK_FACTORY_ENABLED =
   true; // Startup resolver applies env override or persisted dashboard setting.
 
-/** Poll interval for the runner loop (ms). Default: 30s. */
-export const PRISM_DARK_FACTORY_POLL_MS = parseInt(
-  process.env.PRISM_DARK_FACTORY_POLL_MS || "30000", 10
-);
+/** Poll interval for the runner loop (ms). Default: 30s, also for a value that is no positive number. */
+const pollMs = parseInt(process.env.PRISM_DARK_FACTORY_POLL_MS || "", 10);
+export const PRISM_DARK_FACTORY_POLL_MS = pollMs > 0 ? pollMs : 30_000;
 
 /** Default max wall-clock time per pipeline (ms). Default: 15 minutes. */
 export const PRISM_DARK_FACTORY_MAX_RUNTIME_MS = parseInt(

@@ -1,6 +1,7 @@
 import type * as http from "node:http";
 import { invalidateEntitlements } from "../utils/entitlements.js";
 import { clearInferencePolicies, startSafetyPolicyLoads } from "../utils/inferencePolicy.js";
+import { dropSharedToken } from "../utils/sharedSignIn.js";
 import { getSynaluxJwt, invalidateSynaluxJwt } from "../utils/synaluxJwt.js";
 import { resolvePortalBaseUrl, usablePortalKey } from "../utils/synaluxSearch.js";
 import { isSynaluxSignedOut, setSynaluxSignedOut } from "../utils/synaluxCredentialState.js";
@@ -54,6 +55,8 @@ export interface AccountRouterDeps {
   setSetting: SetSetting;
   getJwt: typeof getSynaluxJwt;
   invalidateJwt: typeof invalidateSynaluxJwt;
+  /** Called after the settings are saved: other processes check those before they let a shared token stay. */
+  dropSharedToken: typeof dropSharedToken;
   invalidateEntitlements: typeof invalidateEntitlements;
   /** Drops the inference policies the previous account loaded (inferencePolicy.ts). */
   clearInferencePolicies: typeof clearInferencePolicies;
@@ -68,6 +71,7 @@ const defaultDeps: AccountRouterDeps = {
   setSetting: async (key, value) => (await import("../storage/configStorage.js")).setSetting(key, value),
   getJwt: getSynaluxJwt,
   invalidateJwt: invalidateSynaluxJwt,
+  dropSharedToken,
   invalidateEntitlements,
   clearInferencePolicies,
   closeStorage: async () => (await import("../storage/index.js")).closeStorage(),
@@ -276,9 +280,11 @@ export async function connectDashboardAccount(code: unknown, overrides: Partial<
     await revokeRawToken(deps, origin, token);
     await deps.setSetting("PRISM_SYNALUX_SIGNED_OUT", "true").catch(() => {});
     await deps.setSetting("PRISM_SYNALUX_API_KEY", "").catch(() => {});
+    deps.dropSharedToken();
     throw new Error(`Could not save Prism sign-in: ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  deps.dropSharedToken();
   setSynaluxSignedOut(false);
   process.env.PRISM_SYNALUX_BASE_URL = origin;
   process.env.PRISM_SYNALUX_API_KEY = token;
@@ -336,10 +342,12 @@ export async function signOutDashboardAccount(overrides: Partial<AccountRouterDe
   setSynaluxSignedOut(true);
   delete process.env.PRISM_SYNALUX_API_KEY;
   deps.invalidateJwt();
+  deps.dropSharedToken();
   deps.invalidateEntitlements();
   deps.clearInferencePolicies();
   await deps.setSetting("PRISM_SYNALUX_SIGNED_OUT", "true");
   await deps.setSetting("PRISM_SYNALUX_API_KEY", "");
+  deps.dropSharedToken();
   await deps.closeStorage();
 
   const revoked = token ? await revokeRawToken(deps, origin, token) : true;

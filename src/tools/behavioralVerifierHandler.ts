@@ -13,6 +13,9 @@ import { PRISM_SYNALUX_BASE_URL } from "../config.js";
 import { getSynaluxJwt } from "../utils/synaluxJwt.js";
 import { debugLog } from "../utils/logger.js";
 
+/** How to get a token, and with `renew` another one after that was refused. */
+interface SignIn { get: () => Promise<string | null>; renew?: (refused: string) => Promise<string | null> }
+
 interface VerifyBehaviorArgs {
     file_path: string;
     change_summary: string;
@@ -50,12 +53,14 @@ const FALLBACK_SCENARIO = [
  */
 export async function verifyBehaviorHandler(
     args: VerifyBehaviorArgs,
+    signIn: SignIn = { get: getSynaluxJwt },
 ): Promise<{ content: { type: "text"; text: string }[] }> {
-    return { content: [{ type: "text", text: await buildScenarioText(args) }] };
+    return { content: [{ type: "text", text: await buildScenarioText(args, signIn) }] };
 }
 
 async function buildScenarioText(
     args: VerifyBehaviorArgs,
+    signIn: SignIn,
 ): Promise<string> {
     const baseUrl = process.env.PRISM_SYNALUX_BASE_URL?.trim() ||
         process.env.SYNALUX_BASE_URL?.trim() ||
@@ -67,7 +72,7 @@ async function buildScenarioText(
         return FALLBACK_SCENARIO;
     }
 
-    const jwt = await getSynaluxJwt();
+    const jwt = await signIn.get();
     if (!jwt) {
         console.error("[verify-behavior] ⚠️ JWT unavailable — fail-closed with generic scenario");
         return FALLBACK_SCENARIO;
@@ -75,10 +80,10 @@ async function buildScenarioText(
 
     try {
         const url = `${baseUrl.replace(/\/+$/, "")}/api/v1/prism/verify-behavior`;
-        const res = await fetch(url, {
+        const ask = (token: string) => fetch(url, {
             method: "POST",
             headers: {
-                "Authorization": `Bearer ${jwt}`,
+                "Authorization": `Bearer ${token}`,
                 "Content-Type": "application/json",
             },
             body: JSON.stringify({
@@ -89,6 +94,11 @@ async function buildScenarioText(
             signal: AbortSignal.timeout(5_000),
         });
 
+        let res = await ask(jwt);
+        if (res.status === 401 && signIn.renew) {
+            const fresh = await signIn.renew(jwt);
+            if (fresh && fresh !== jwt) res = await ask(fresh);
+        }
         if (!res.ok) {
             console.error(`[verify-behavior] ⚠️ portal returned ${res.status} — fail-closed. URL: ${url}`);
             return FALLBACK_SCENARIO;

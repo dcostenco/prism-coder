@@ -107,7 +107,7 @@ import { SKILL_SAVE_TOOL, SKILL_MANAGE_TOOL, skillSaveHandler, skillManageHandle
 // to crash (EOF) when the Supabase REST call failed without a proper
 // error wrapper. Now uses getStorage() which routes through the
 // correct backend (Supabase or SQLite) with proper error handling.
-import { getStorage } from "./storage/index.js";
+import { getStorage, storageHasOpened } from "./storage/index.js";
 import { getSetting, getSettingSync, initConfigStorage } from "./storage/configStorage.js";
 import { sanitizeMcpOutput } from "./utils/sanitizer.js";
 import { debugLog, sanitizeForLog } from "./utils/logger.js";
@@ -386,10 +386,9 @@ function buildSessionMemoryTools(): Tool[] {
 const activeSubscriptions = new Set<string>();
 
 // Module-level promise for the async storage pre-warm fired in startServer().
-// Resource handlers check storageIsReady (synchronous) instead of awaiting
+// Resource handlers check storageHasOpened() (synchronous) instead of awaiting
 // the promise, so they never block the MCP stdio pipe during startup.
 let storageReady: Promise<void> | null = null;
-let storageIsReady = false;
 
 // ─── v5.2.1: Deferred Auto-Push Tracking ─────────────────────
 // Tracks whether any client has already called session_bootstrap or
@@ -636,7 +635,7 @@ export function createServer() {
 
       // Non-blocking: if storage isn't warm yet, return a fallback message
       // instead of blocking the MCP stdio pipe during Supabase init.
-      if (!storageIsReady) {
+      if (!storageHasOpened()) {
         const project = promptArgs?.project || "default";
         return {
           messages: [{
@@ -731,7 +730,7 @@ export function createServer() {
       // Non-blocking: if storage isn't warm yet, return empty list instantly
       // so the client UI isn't blocked during Supabase init (can take 1m+).
       // Resources will appear on the next ListResources call once warm.
-      if (!storageIsReady) {
+      if (!storageHasOpened()) {
         return { resources: [] };
       }
       try {
@@ -766,7 +765,7 @@ export function createServer() {
 
       // Non-blocking: if storage isn't warm yet, return a friendly fallback
       // instead of blocking the client UI for 1m+ during Supabase init.
-      if (!storageIsReady) {
+      if (!storageHasOpened()) {
         return {
           contents: [{
             uri,
@@ -1689,9 +1688,9 @@ async function resumeServerStartup(server: ReturnType<typeof createServer>): Pro
   if (SESSION_MEMORY_ENABLED) {
     const STORAGE_TIMEOUT_MS = 10_000;
     storageReady = Promise.race([
-      getStorage().then(() => { storageIsReady = true; }),
+      getStorage().then(() => {}),
       new Promise<void>(resolve => setTimeout(() => {
-        if (!storageIsReady) {
+        if (!storageHasOpened()) {
           console.error(`[Prism] Storage pre-warm timed out after ${STORAGE_TIMEOUT_MS}ms (non-fatal)`);
         }
         resolve();
@@ -1878,9 +1877,7 @@ async function resumeServerStartup(server: ReturnType<typeof createServer>): Pro
   // pipelines and advances them through PLAN → EXECUTE → VERIFY
   // cycles. Non-blocking — uses setInterval to yield between ticks.
   if (isDarkFactoryEnabled() && SESSION_MEMORY_ENABLED) {
-    storageReady?.then(() => {
-      startDarkFactoryRunner();
-    }).catch(err => {
+    storageReady?.then(() => startDarkFactoryRunner()).catch(err => {
       console.error(`[DarkFactory] Startup failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
     });
   }

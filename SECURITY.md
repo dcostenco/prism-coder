@@ -26,7 +26,7 @@ You can expect:
 Prism Coder is designed with a security-first mindset:
 
 - **Local-first by default**: All data stays on your machine in SQLite. No telemetry, no phone-home.
-- **Zero credential storage**: API keys are passed as environment variables, never persisted in the database.
+- **Credentials on this machine**: You can save provider API keys in the dashboard’s local settings database even without a Synalux account, and signing out leaves those keys in place. After you sign in, the dashboard keeps your account key in the local settings database, and the runs of `prism verify-behavior` share a pass valid for at most 15 minutes in a file only that user can read. Signing out removes both. Keys you pass as environment variables are not copied there.
 - **Sandboxed code execution**: Code Mode transforms run in a QuickJS sandbox with no filesystem or network access.
 - **GDPR compliance**: Full data export (`session_export_memory`) and deletion (`session_forget_memory`, `knowledge_forget`) tools built in.
 - **Supabase RLS**: When using the cloud backend, all queries are scoped to the authenticated user via Row Level Security policies.

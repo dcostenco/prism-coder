@@ -51,10 +51,11 @@ The first user turn activates the bootstrap. On Claude Code and Codex, connect
 also registers one `SessionStart` hook matched on `compact` only: when the host
 compacts the context, `prism floor-digest` re-injects the protected-floor
 digest (one line per rule, tier- and depth-gated exactly like the bootstrap)
-so the rules stay in force without a second bootstrap. Durable state itself is
-never in the window — it is reconstructed from the store on the next
-`session_bootstrap`, and any host without hooks (Gemini, Cursor) still gets the
-digest on every startup.
+so the rules stay in force without a second bootstrap. If that command gives no
+answer, the hook says that the rules are missing and how to load them. Durable
+state itself is never in the window — it is reconstructed from the store on the
+next `session_bootstrap`, and any host without hooks (Gemini, Cursor) still gets
+the digest on every startup.
 
 ### The session keeps its project and conversation_id
 

@@ -11,6 +11,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import {
   ensurePromptRouteHook,
   PROMPT_ROUTE_HOOK_SCRIPT,
@@ -765,7 +766,7 @@ echo '{"names":[],"text":""}'
       expect(out).toEqual({ continue: true, suppressOutput: true });
     });
 
-    it("passes through when the CLI is missing or fails — a compaction must never break the session", () => {
+    it("passes through when the CLI is missing — a compaction must never break the session", () => {
       const python3 = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
       const out = JSON.parse(
         execFileSync(python3, [script, `--v${PROMPT_ROUTE_HOOK_VERSION}`], {
@@ -775,9 +776,141 @@ echo '{"names":[],"text":""}'
         }).trim(),
       );
       expect(out).toEqual({ continue: true, suppressOutput: true });
-      writeFileSync(stub, `#!/bin/bash\nexit 3\n`);
-      chmodSync(stub, 0o755);
-      expect(run({ hook_event_name: "SessionStart", source: "compact" })).toEqual({ continue: true, suppressOutput: true });
+    });
+
+    describe("a command that fails or never ends", () => {
+      // Every stub names the program it leaves behind, so no test run does.
+      const leftBehind = () => join(home, "left-behind.pid");
+      // Null until the stub has named it: 0 or less would mean a whole group,
+      // the one of the test run included.
+      const leftBehindPid = (): number | null => {
+        const pid = existsSync(leftBehind()) ? Number(readFileSync(leftBehind(), "utf8")) : 0;
+        return Number.isInteger(pid) && pid > 1 ? pid : null;
+      };
+      const running = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0);
+        } catch {
+          return false;
+        }
+        // Linux still answers for a program that has ended until it is collected.
+        const stat = `/proc/${pid}/stat`;
+        return !(existsSync(stat) && /\) Z /.test(readFileSync(stat, "utf8")));
+      };
+      const expectEnded = async () => {
+        const pid = leftBehindPid();
+        expect(pid).not.toBeNull();
+        await expect.poll(() => running(pid!), { timeout: 2_000 }).toBe(false);
+      };
+      afterEach(() => {
+        const pid = leftBehindPid();
+        if (pid !== null && running(pid)) process.kill(pid, "SIGKILL");
+      });
+      // The answer, then a program that does not end — below the command the
+      // hook started, as with a starter script around the real program.
+      const stuckAfter = (command: string, answer: string) => {
+        writeFileSync(stub, `#!/bin/bash
+if [ "$1" = "${command}" ]; then sleep 300 & echo $! > "${leftBehind()}"; printf '%s' '${answer}'; wait; fi
+if [ "$1" = "reinject-skills" ]; then echo '{"ok":true,"names":["visual-screenshot-verification"],"text":"TASK RULES"}'; exit 0; fi
+echo '{"names":[],"text":""}'
+`);
+        chmodSync(stub, 0o755);
+      };
+      const compact = (session = "s-stuck") =>
+        run({ hook_event_name: "SessionStart", source: "compact", session_id: session });
+      const NOTICE = /the protected rules could not be loaded again.*still in force.*`prism floor-digest`.*session_load_context/s;
+
+      beforeEach(() => {
+        const shorter = PROMPT_ROUTE_HOOK_SCRIPT.replace("CLI_TIMEOUT_SECONDS = 6", "CLI_TIMEOUT_SECONDS = 2");
+        expect(shorter).not.toBe(PROMPT_ROUTE_HOOK_SCRIPT);
+        writeFileSync(script, shorter);
+      });
+
+      it("uses the rules that arrived before the program got stuck, and ends it", async () => {
+        stuckAfter("floor-digest", '{"names":["ask-first"],"text":"Prism: context was compacted.\\n- floor line"}\n');
+        expect(routedContext(compact())).toMatch(/task rules\.\]\n\nPrism: context was compacted\.\n- floor line$/);
+        await expectEnded();
+      });
+
+      it("uses the task rules that arrived before the program got stuck", async () => {
+        stuckAfter("route-prompt", '{"names":["visual-screenshot-verification"],"text":"BODY"}\n');
+        const out = run({ prompt: "the totals are not sticky", session_id: "s-stuck" });
+        expect(routedContext(out)).toMatch(/task rules\.\]\n\nBODY$/);
+        await expectEnded();
+      });
+
+      it("never uses half an answer — it says that the rules are missing, and ends the program", async () => {
+        stuckAfter("floor-digest", '{"names":["ask-first"],"text":"HALF A RU');
+        const context = routedContext(compact());
+        expect(context).toMatch(NOTICE);
+        expect(context).not.toContain("HALF A RU");
+        await expectEnded();
+      });
+
+      it("uses an answer that arrived although a program of another session keeps the output open", () => {
+        // Out of reach for the hook, and its business: it only must not cost the answer.
+        writeFileSync(stub, `#!/usr/bin/env python3
+import subprocess, sys
+if sys.argv[1] == "floor-digest":
+    child = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    with open("${leftBehind()}", "w") as fh:
+        fh.write(str(child.pid))
+    print('{"names":["ask-first"],"text":"RULES \\u00e9"}', flush=True)
+else:
+    print('{"ok":true,"names":[],"text":""}')
+`);
+        chmodSync(stub, 0o755);
+        expect(routedContext(compact())).toMatch(/task rules\.\]\n\nRULES é$/);
+        expect(leftBehindPid()).not.toBeNull();
+      });
+
+      it("reads an answer whose text holds a Unicode line separator", () => {
+        writeFileSync(stub, `#!/bin/bash\necho '${JSON.stringify({ names: ["ask-first"], text: "ONE\u2028TWO\u0085END" })}'\n`);
+        chmodSync(stub, 0o755);
+        expect(routedContext(compact())).toMatch(/ONE\u2028TWO\u0085END$/);
+      });
+
+      it.each([
+        ["the command fails", "exit 3"],
+        ["the command reports a fault", `echo '{"ok":false,"names":[],"text":""}'; exit 0`],
+        ["the command prints no answer", "echo hello; exit 0"],
+        ["only another JSON line is whole", `echo '{}'; printf '{"ok":true,"names":["ask-first"],"text":"HALF'`],
+        ["the answer names rules without their text", `echo '{"ok":true,"names":["ask-first"],"text":""}'`],
+        ["the answer has text without names", `echo '{"ok":true,"names":[],"text":"stray"}'`],
+        ["a fault comes with damaged fields", `echo '{"ok":false,"names":7,"text":[]}'`],
+        ["the fields are damaged", `echo '{"ok":true,"names":7,"text":{}}'`],
+      ])("says that the rules are missing and how to load them when %s", (_what, body) => {
+        writeFileSync(stub, `#!/bin/bash\n${body}\n`);
+        chmodSync(stub, 0o755);
+        const out = compact();
+        expect(out.continue).toBe(true);
+        expect(out.hookSpecificOutput?.hookEventName).toBe("SessionStart");
+        expect(routedContext(out)).toMatch(NOTICE);
+      });
+
+      it("the real command tells a fault from an account without such rules", () => {
+        const floorDigest = (config: string) =>
+          JSON.parse(execFileSync(process.execPath, [createRequire(import.meta.url).resolve("tsx/cli"), join(process.cwd(), "src", "cli.ts"), "floor-digest"], {
+            env: { ...process.env, HOME: home, USERPROFILE: home, PRISM_CONFIG_PATH: config },
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          }).trim().split("\n").at(-1)!);
+        writeFileSync(join(home, "damaged.db"), "not a database ".repeat(600));
+        expect(floorDigest(join(home, "damaged.db"))).toEqual({ ok: false, names: [], text: "" });
+        expect(floorDigest(join(home, "new.db"))).toEqual({ ok: true, names: [], text: "" });
+      });
+
+      it("still brings the task rules back below that notice", () => {
+        run({ prompt: "the totals are not sticky", session_id: "s-notice" });
+        writeFileSync(stub, `#!/bin/bash
+if [ "$1" = "floor-digest" ]; then exit 3; fi
+if [ "$1" = "reinject-skills" ]; then echo '{"ok":true,"names":["visual-screenshot-verification"],"text":"TASK RULES"}'; fi
+`);
+        chmodSync(stub, 0o755);
+        const context = routedContext(compact("s-notice"));
+        expect(context).toMatch(NOTICE);
+        expect(context).toMatch(/\n\nTASK RULES$/);
+      });
     });
 
     it("a SessionStart payload never routes as a prompt, even when it carries prompt-like fields", () => {
