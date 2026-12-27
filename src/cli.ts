@@ -36,6 +36,7 @@ import { runBrowserCli } from './browserCli.js';
 import { filterPrismMemoryContext } from './utils/memoryQuality.js';
 import { isRecoverableStartupStorageError } from './utils/startupRecovery.js';
 import { verifyBehaviorHandler } from './tools/behavioralVerifierHandler.js';
+import { commandSignIn } from './utils/sharedSignIn.js';
 import {
   dashboardOpenSuccessMessage,
   findRunningDashboardAccessState,
@@ -253,7 +254,7 @@ export async function runVerifyBehaviorCommand(
       change_summary: options.summary,
       ...(options.project ? { project: options.project } : {}),
       ...(options.workspaceId ? { workspace_id: options.workspaceId } : {}),
-    });
+    }, commandSignIn);
     const output = result.content
       ?.map((part) => part?.text)
       .filter(Boolean)
@@ -714,15 +715,16 @@ program
 // skills root only. Fires once per compaction, never per prompt.
 program
   .command('floor-digest')
-  .description('Print the protected-floor digest as {names, text} JSON. Used by the prism-route host hook after a context compaction.')
+  .description('Print the protected-floor digest as {ok, names, text} JSON. Used by the prism-route host hook after a context compaction.')
   .action(async () => {
     try {
       const { renderProtectedFloorDigestForHook } = await import('./tools/ledgerHandlers.js');
       const result = await renderProtectedFloorDigestForHook();
-      const payload = JSON.stringify({ names: result.names, text: result.text });
+      const payload = JSON.stringify({ ok: true, names: result.names, text: result.text });
       await new Promise<void>((resolveWrite) => process.stdout.write(payload + '\n', () => resolveWrite()));
     } catch {
-      await new Promise<void>((resolveWrite) => process.stdout.write('{"names":[],"text":""}\n', () => resolveWrite()));
+      // Not the same as "this account has no such rules": the hook says so.
+      await new Promise<void>((resolveWrite) => process.stdout.write('{"ok":false,"names":[],"text":""}\n', () => resolveWrite()));
     } finally {
       try { await closeStorage(); } catch { /* exit anyway */ }
       process.exit(0);

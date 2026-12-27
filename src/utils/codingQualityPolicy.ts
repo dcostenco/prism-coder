@@ -388,12 +388,12 @@ function pythonStructureFailure(code: string): string | undefined {
     return undefined;
 }
 
-function pythonSyntaxFailure(code: string): string | undefined {
-    if (!PYTHON_SIGNAL_RE.test(code)) return undefined;
+function pythonSyntaxFailure(code: string, completeFile = false): string | undefined {
+    if (!completeFile && !PYTHON_SIGNAL_RE.test(code)) return undefined;
     if (PYTHON_INVALID_DEF_RE.test(code)) return "python_syntax_error";
 
     for (const command of PYTHON_COMMANDS) {
-        const parsed = spawnSync(command, ["-c", PYTHON_AST_SCRIPT], {
+        const parsed = spawnSync(command, ["-I", "-c", PYTHON_AST_SCRIPT], {
             input: code,
             encoding: "utf8",
             timeout: 2_000,
@@ -531,13 +531,31 @@ export function passesCodingQualityGate(
 ): CodingQualityResult {
     const implementationRequested =
         IMPLEMENTATION_REQUEST_RE().test(prompt) || STRICT_SOURCE_REQUEST_RE().test(prompt);
-    if (!implementationRequested) return { pass: true };
+    // A single new-file edit supplies a complete module. Existing-file edits can be fragments.
+    const target = /^Files that may change: ([^,\r\n]+\.py)\r?$/m.exec(prompt)?.[1];
+    const newPythonFile = target && prompt.includes(`The new file ${target} does not exist yet.`) &&
+        /^<<<<<<< FILE /m.test(output.trimStart());
+    if (!implementationRequested && !newPythonFile) return { pass: true };
 
     for (const { reason, pattern } of INCOMPLETE_IMPLEMENTATION_PATTERNS()) {
         if (pattern.test(output)) return { pass: false, reason };
     }
 
-    const extracted = extractCode(output);
+    let moduleText: string | undefined;
+    if (newPythonFile) {
+        const lines = output.trim().split(/\r?\n/);
+        const body = lines.slice(2, -1);
+        moduleText = body.join("\n");
+        if (lines[0] !== `<<<<<<< FILE ${target}` || lines[1] !== "=======" ||
+            lines.at(-1) !== ">>>>>>>" || !moduleText.trim() ||
+            body.some(line => line.startsWith("<<<<<<< FILE ") ||
+                line.trimEnd() === "=======" || line.trimEnd() === ">>>>>>>")) {
+            return { pass: false, reason: "python_syntax_error" };
+        }
+    }
+    const extracted: ExtractedCode = moduleText === undefined
+        ? extractCode(output)
+        : { all: moduleText, python: moduleText, typescript: [], hasFences: false };
     const code = extracted.all;
     if (STRICT_SOURCE_REQUEST_RE().test(prompt) && !CODE_SHAPE_RE.test(code)) {
         return { pass: false, reason: "code_shape_missing" };
@@ -552,7 +570,7 @@ export function passesCodingQualityGate(
 
     const pythonCode = extracted.python;
     if (pythonCode) {
-        const pythonSyntax = pythonSyntaxFailure(pythonCode);
+        const pythonSyntax = pythonSyntaxFailure(pythonCode, moduleText !== undefined);
         if (pythonSyntax) return { pass: false, reason: pythonSyntax };
 
         const pythonStaticContract = pythonStaticContractFailure(pythonCode);

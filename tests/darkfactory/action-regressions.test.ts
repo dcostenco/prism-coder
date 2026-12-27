@@ -23,6 +23,12 @@ describe('Factory executor adversarial regressions', () => {
     await expect(executeActions([{ type: 'READ_FILE', targetPath: 'link.txt' }], spec, async () => true)).rejects.toThrow();
     await expect(readContextFiles({ ...spec, contextFiles: ['link.txt'] })).rejects.toThrow();
   });
+  it('refuses a new file in a linked folder that leads outside, although the job names that path', async () => {
+    const { root, outside, spec } = await fixture();
+    await symlink(outside, join(root, 'linked'), 'junction');
+    await expect(executeActions([{ type: 'WRITE_FILE', targetPath: 'linked/new.txt', content: 'new' }], { ...spec, allowedWritePaths: ['linked/new.txt'] }, async () => true)).rejects.toThrow('Action path escapes workingDirectory');
+    await expect(access(join(outside, 'new.txt'))).rejects.toThrow();
+  });
   it('leaves no new file behind when later batch validation fails', async () => {
     const { root, spec } = await fixture();
     spec.allowedWritePaths = ['new.txt'];

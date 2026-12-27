@@ -132,6 +132,9 @@ async function ensureSupabaseCredentials(): Promise<boolean> {
 }
 
 let storageInstance: StorageBackend | null = null;
+let storageOpened = false;
+/** Whether the storage was opened once, by the start or by any later try. */
+export function storageHasOpened(): boolean { return storageOpened; }
 let storageInitialization: Promise<StorageBackend> | null = null;
 let localStorageInitialization: Promise<StorageBackend> | null = null;
 let storageClosing: Promise<void> | null = null;
@@ -295,6 +298,7 @@ async function initializeStorage(): Promise<StorageBackend> {
   }
 
   storageInstance = instance;
+  storageOpened = true;
   return instance;
 }
 

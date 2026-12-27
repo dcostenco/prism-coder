@@ -2,12 +2,11 @@
 
 **Give your AI agent memory that lasts — and see the cloud tokens it never had to spend.** Persistent sessions, knowledge graphs, local tool-routing, and an auditable savings meter. Memory is fully local and free.
 
-> **Current release: v20.24.3 — handoffs keep what you saved, and the upload says what did not arrive**
-> Loading or saving a project no longer empties parts of its handoff. When the local safety model is missing or gives no
-> answer, a text request that has to be checked goes to the cloud, if your plan and settings allow it, or is refused. If
-> you use local models through Ollama, open the dashboard after the update (`prism dashboard`, **Account & Settings**,
-> **Local AI**, **Models**): it says when the safety model is missing. Then restart your agents.
-> [What's new](#whats-new-in-v20243)
+> **Current release: v20.24.4 — Windows folder checks, protected rules and sign-in**
+> Factory checks linked folders on Windows. Prism keeps protected rules when the program
+> fetching them hangs after replying. A refused sign-in no longer stops a new server.
+> Codex asks once for your trust in the updated Prism hook (version 7).
+> [What's new](#whats-new-in-v20244)
 
 [![npm](https://img.shields.io/npm/v/prism-mcp-server?color=cb0000&label=npm)](https://www.npmjs.com/package/prism-mcp-server)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed-00ADD8)](https://github.com/modelcontextprotocol/servers)
@@ -304,6 +303,20 @@ replace values that you have set there yourself; the one exception is Gemini's
 `enableAgents` elsewhere, Prism writes the old place until it is updated.
 
 ---
+
+## What's New in v20.24.4
+
+- **Windows folders.** Factory refuses to create a file through a linked folder that leads
+  outside the project. Use the exact capitalization of the folder name in your job.
+- **Protected rules.** After a compaction, Prism keeps the rules even if the program that
+  returned them hangs after replying. If the rules are missing, the assistant gets instructions
+  to reload them. Codex asks you once to trust version 7 of the Prism hook.
+- **Sign-in.** A new server stays running if Synalux refuses sign-in. On macOS and Linux,
+  runs of `prism verify-behavior` can share a sign-in for up to one minute. If you revoke
+  your key on the website, the shared sign-in can still work for up to one minute.
+  On Windows, each run signs in separately.
+- **Python edits.** When one edit block creates a Python file, Prism checks the code inside
+  the block without treating the edit markers as Python.
 
 ## What's New in v20.24.3
 
@@ -626,6 +639,17 @@ Signed-out Prism uses local memory and can use local models directly. A Synalux 
 | Synalux web search / scrape | Unavailable | Available with an eligible plan (provider keys server-side) |
 | User content sent to Synalux | None | Memory text, file paths, search queries, and inference prompts/drafts when their cloud feature is used, sent to the portal over TLS. Cloud memory writes have personal identifiers redacted. Inference and route requests are transient. |
 | Works offline | ✅ | Local features yes; sync/cloud no |
+
+**The sign-in on this machine.** After you sign in, the dashboard keeps your
+account key in Prism's settings on this machine. A host can run
+`prism verify-behavior` for each file you edit or commit; so that these runs do
+not have to sign in each time, they share the pass the portal gives them, each
+for at most one minute. The file is `~/.prism-mcp/sign-in/session.json`: a pass is valid for
+at most 15 minutes, readable only by your user, and removed when you sign out or
+switch accounts. It never holds the account key. If you revoke the key on the
+Synalux website, a pass that was already given out still works until it ends.
+Without an account there is no such file, and on Windows each run signs in for
+itself. Everything else in Prism signs in on its own and does not use the file.
 
 **Handling sensitive data.** Cloud memory writes pass through automatic
 redaction (SSNs, dates of birth, medical record numbers, phone numbers, emails,

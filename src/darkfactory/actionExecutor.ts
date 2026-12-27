@@ -1,6 +1,6 @@
 import { promises as fs, constants as fsConstants } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, resolve, relative, isAbsolute } from "node:path";
+import { basename, dirname, resolve, relative, isAbsolute } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import type { ActionPayload, PipelineSpec } from "./schema.js";
 import { keepTail } from "./outputTail.js";
@@ -142,7 +142,7 @@ async function safePath(spec: PipelineSpec, targetPath: string, write: boolean):
   const root = await fs.realpath(spec.workingDirectory);
   const candidate = resolve(root, targetPath);
   const parent = await fs.realpath(dirname(candidate));
-  const target = resolve(parent, candidate.slice(candidate.lastIndexOf("/") + 1));
+  const target = resolve(parent, basename(candidate));
   if (!contained(root, target)) throw new Error("Action path escapes workingDirectory");
   try { const final = await fs.realpath(target); if (!contained(root, final)) throw new Error("Action path escapes workingDirectory"); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
   if (write && (!spec.allowedWritePaths || !spec.allowedWritePaths.some(p => resolve(root, p) === target))) {

@@ -17,7 +17,8 @@
  * answers that event with `prism floor-digest` — the protected floor, one
  * line per rule — so the model does not spend the rest of the session
  * re-reading SKILL.md files it can no longer see. Once per compaction, zero
- * per-prompt cost.
+ * per-prompt cost. When that command gives no answer, the script says that the
+ * rules are missing and how to load them.
  *
  * WHY A THIRD EVENT. The same compaction also drops the conversation_id that
  * every later save needs, unless the summary happens to repeat it; a session
@@ -50,7 +51,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 /** Bump to force the on-disk script to be rewritten on the next ensure. */
-export const PROMPT_ROUTE_HOOK_VERSION = "6";
+export const PROMPT_ROUTE_HOOK_VERSION = "7";
 /** SessionStart matcher: only the post-compaction fire carries the digest.
  *  The script re-checks `source` itself, so a host that ignores matchers on
  *  this event still injects nothing at startup/resume. */
@@ -118,6 +119,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -133,6 +135,12 @@ PROJECT_RE = re.compile(r'[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029"<>\\\\]{1,128}'
 TASK_CONTEXT_ANCHOR = (
     "[Context attached to the user's request above. Do not acknowledge this context separately. "
     "Execute the user's request now, applying the following task rules.]"
+)
+
+RULES_MISSING = (
+    "Prism: context was compacted, and the protected rules could not be loaded again. They are still in force. "
+    "Load them before you go on: run \`prism floor-digest\` and follow what it prints, "
+    "or call session_load_context for this project."
 )
 
 
@@ -151,25 +159,57 @@ def emit(extra=None, event="UserPromptSubmit"):
     print(json.dumps(out))
 
 
+def stop_program(process):
+    """End the command and what it started: it can be a starter script around the real program."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except Exception:  # Windows has no process groups of this kind
+        try:
+            process.kill()
+        except Exception:
+            pass
+
+
 def run_cli_json(cli, args, stdin_text=""):
     """Run a prism CLI subcommand; return its last JSON stdout line or None."""
     try:
-        result = subprocess.run(
+        process = subprocess.Popen(
             [cli] + args,
-            input=stdin_text,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             encoding="utf-8",
             errors="replace",
-            timeout=CLI_TIMEOUT_SECONDS,
+            start_new_session=True,
         )
     except Exception:
         return None
-    if result.returncode != 0:
+    try:
+        output, _ = process.communicate(stdin_text, timeout=CLI_TIMEOUT_SECONDS)
+        if process.returncode != 0:
+            return None
+    except subprocess.TimeoutExpired:
+        # The program can write its whole answer and then hang while it ends
+        # (seen inside Node's process.exit). What has arrived still counts; an
+        # answer cut off in the middle is no JSON and is dropped below.
+        stop_program(process)
+        try:
+            output, _ = process.communicate(timeout=0.5)
+        except subprocess.TimeoutExpired as late:
+            # A program out of reach still holds the output open.
+            output = late.output or b""
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", "replace")
+        except Exception:
+            return None
+    except Exception:
+        stop_program(process)
         return None
     # Parse the LAST line that is JSON: wrappers hooked into node via
     # NODE_OPTIONS (dotenv banners and the like) print to stdout BEFORE the
     # CLI's own output, and one polluted line must not kill routing.
-    for line in reversed(result.stdout.strip().splitlines()):
+    # Split at line feeds only: JSON may hold other line separators as they are.
+    for line in reversed(output.split("\\n")):
         line = line.strip()
         if line.startswith("{"):
             try:
@@ -208,6 +248,8 @@ def read_state(state_path):
 
 
 def clean_names(values):
+    if not isinstance(values, list):
+        return []
     kept = []
     seen = set()
     for value in values:
@@ -394,9 +436,14 @@ def on_session_start(payload):
         emit(identity, event="SessionStart")
         return
     data = run_cli_json(cli, ["floor-digest"])
-    raw_floor_text = (data or {}).get("text") or ""
-    floor_names = clean_names((data or {}).get("names") or [])
-    floor_text = raw_floor_text if floor_names and isinstance(raw_floor_text, str) else ""
+    floor = data or {}
+    names, floor_text = floor.get("names"), floor.get("text")
+    usable = isinstance(floor_text, str) and floor_text.strip() and clean_names(names)
+    no_such_rules = names == [] and floor_text == ""
+    # Only an answer that is empty on both sides means that this account has no
+    # such rules. Everything else means they are missing: say so, or nobody notices.
+    if floor.get("ok") is False or not (usable or no_such_rules):
+        floor_text = RULES_MISSING
     remaining = content_cap() - sum(len(part) + 2 for part in (identity, floor_text) if part)
     restored = reinject(cli, state["names"], remaining)
     restored_names = clean_names(restored.get("names") or [])

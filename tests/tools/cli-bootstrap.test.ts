@@ -183,7 +183,7 @@ describe("prism verify-behavior", () => {
       change_summary: "fail closed after declined incremental auth",
       project: "workspace-app",
       workspace_id: "workspace-1",
-    });
+    }, { get: expect.any(Function), renew: expect.any(Function) });
     expect(log).toHaveBeenCalledWith("REAL VERIFIER SCENARIO");
     expect(process.exitCode).toBeUndefined();
   });

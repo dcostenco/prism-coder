@@ -376,14 +376,15 @@ describe("the safety model is loaded before it is asked", () => {
         } finally { await ollama.stop(); }
     });
     it("loadOllamaModel sends a request without a prompt, waits for it, and never throws; only a load that is still running stops the read", async () => {
-        const ollama = await standIn(30);
+        const slow = await standIn(30), ollama = await standIn(30);   // one each: a request that was given up can still arrive later
         try {
-            expect(await loadOllamaModel(ollama.url, SAFETY, fetch, 5)).toBe(false);   // still loading when the wait ends
-            ollama.state.requests.length = 0;
+            expect(await loadOllamaModel(slow.url, SAFETY, fetch, 5)).toBe(false);   // still loading when the wait ends
+            expect(await loadOllamaModel(slow.url, SAFETY)).toBe(true);                // giving up once does not stop the next try
+            expect(slow.state.loaded).toBe(true);                                     // and that server really finished it
             expect(await loadOllamaModel(ollama.url, SAFETY)).toBe(true);
             expect(ollama.state.loaded).toBe(true);
             expect(ollama.state.requests).toEqual([{ url: "/api/generate", body: { model: SAFETY, stream: false } }]);   // no keep_alive: it would replace Keep loaded
-        } finally { await ollama.stop(); }
+        } finally { await Promise.all([slow.stop(), ollama.stop()]); }
         expect(await loadOllamaModel("http://127.0.0.1:1", SAFETY)).toBe(true);   // the read finds out itself
     });
     it("waits 45 seconds at most, whatever longer limit the request has, and takes a limit that is no whole number", async () => {

@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.4 — 2026-12-26
+
+- On Windows, Factory no longer creates a file through a linked folder that leads outside the project.
+  Jobs must use the actual folder name, including its capitalization.
+- After a compaction, Prism keeps the protected rules if the program that fetched them hangs after
+  returning its answer. If the rules are missing, Prism tells the assistant how to reload them.
+  Codex asks you once to trust the updated Prism hook (version 7).
+- A new Prism server no longer stops when Synalux refuses sign-in.
+- On macOS and Linux, runs of `prism verify-behavior` can share a sign-in for up to one minute
+  through a file only your user can read. If you revoke the key on the website, those runs can
+  still use the shared sign-in for up to one minute. On Windows each run signs in separately.
+- When one edit block creates a Python file, Prism checks the code inside the block
+  without treating the edit markers as Python.
+
 ## 20.24.3 — 2026-12-24
 
 - Handoffs, memory on this computer: loading a project no longer changes its handoff. Before, the load wrote the handoff

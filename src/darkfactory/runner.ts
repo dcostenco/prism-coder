@@ -56,6 +56,10 @@ async function locallyAuthorized(pipeline: PipelineState, backend: StorageBacken
 /** Interval handle for graceful shutdown */
 let runnerInterval: ReturnType<typeof setInterval> | null = null;
 
+/** The next try of a start whose storage was not available: after one poll interval, then the pause doubles. */
+let startTimer: ReturnType<typeof setTimeout> | null = null;
+const START_RETRY_MAX_MS = 5 * 60_000;
+
 /** Tracks whether the runner is currently processing a tick (prevents overlap) */
 let tickInProgress = false;
 let startupRecoveryPending = true;
@@ -1223,12 +1227,28 @@ async function runnerTick(): Promise<void> {
  * The runner is designed to be invisible to the MCP client.
  * It never blocks tool calls or resource requests.
  */
-export async function startDarkFactoryRunner(): Promise<void> {
+export async function startDarkFactoryRunner(retryMs = PRISM_DARK_FACTORY_POLL_MS): Promise<void> {
   debugLog(`[DarkFactory] Starting background runner (poll interval: ${PRISM_DARK_FACTORY_POLL_MS}ms)`);
 
   // Remote recovery participates in shared discovery instead of issuing one
   // startup request per host window. Local queues retain immediate recovery.
-  const backend = await getStorage();
+  startTimer = null;
+  let backend: StorageBackend;
+  try {
+    backend = await getStorage();
+  } catch (err) {
+    // For example while Synalux refuses the sign-in: the storage never guesses
+    // a plan. Everything else of the server works, so only this start waits.
+    const waitMs = Math.min(retryMs, START_RETRY_MAX_MS);
+    console.error(`[DarkFactory] Start failed, next try in ${Math.round(waitMs / 1000)} s: ${err instanceof Error ? err.message : String(err)}`);
+    startTimer = setTimeout(() => {
+      startDarkFactoryRunner(waitMs * 2).catch(failed => {
+        console.error(`[DarkFactory] Startup failed (non-fatal): ${failed instanceof Error ? failed.message : String(failed)}`);
+      });
+    }, waitMs);
+    startTimer.unref?.();
+    return;
+  }
   startupRecoveryPending = true;
   if (!backend.factoryPollScope) {
     await recoverStalePipelines(backend);
@@ -1256,6 +1276,10 @@ export async function startDarkFactoryRunner(): Promise<void> {
  * Called during graceful shutdown.
  */
 export function stopDarkFactoryRunner(): void {
+  if (startTimer) {
+    clearTimeout(startTimer);
+    startTimer = null;
+  }
   if (runnerInterval) {
     clearInterval(runnerInterval);
     runnerInterval = null;

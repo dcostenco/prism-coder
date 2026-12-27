@@ -36,6 +36,9 @@ function harness(initial: Record<string, string> = {}) {
   const fetcher = vi.fn<typeof fetch>();
   const getJwt = vi.fn().mockResolvedValue("eyJ.fixture.jwt");
   const invalidateJwt = vi.fn();
+  /** What the settings said each time the shared token was removed. */
+  const removedAt: Array<[string | undefined, string | undefined]> = [];
+  const dropSharedToken = vi.fn(() => { removedAt.push([settings.get("PRISM_SYNALUX_SIGNED_OUT"), settings.get("PRISM_SYNALUX_API_KEY")]); });
   const invalidateEntitlements = vi.fn();
   const clearInferencePolicies = vi.fn();
   const closeStorage = vi.fn(async () => {});
@@ -46,13 +49,14 @@ function harness(initial: Record<string, string> = {}) {
     setSetting,
     getJwt,
     invalidateJwt,
+    dropSharedToken,
     invalidateEntitlements,
     clearInferencePolicies,
     closeStorage,
     resolvePortalBaseUrl: vi.fn(() => ORIGIN),
     usablePortalKey: vi.fn(() => settings.get("PRISM_SYNALUX_API_KEY") || process.env.PRISM_SYNALUX_API_KEY),
   };
-  return { settings, fetcher, getJwt, invalidateJwt, invalidateEntitlements, clearInferencePolicies, closeStorage, setSetting, deps };
+  return { settings, fetcher, getJwt, invalidateJwt, removedAt, invalidateEntitlements, clearInferencePolicies, closeStorage, setSetting, deps };
 }
 
 describe("dashboard account service", () => {
@@ -282,6 +286,25 @@ describe("dashboard account service", () => {
       ["PRISM_SYNALUX_SIGNED_OUT", "true"],
       ["PRISM_SYNALUX_API_KEY", ""],
     ]);
+  });
+
+  it("removes the token other processes share: at once at a sign-out, and again after each saved change", async () => {
+    // A process that is signing in just then checks the settings after it has written its token.
+    const out = harness({ PRISM_SYNALUX_API_KEY: TOKEN });
+    out.fetcher.mockResolvedValue(new Response(JSON.stringify({ revoked: true }), { status: 200 }));
+    await signOutDashboardAccount(out.deps);
+    expect(out.removedAt).toEqual([[undefined, TOKEN], ["true", ""]]);
+
+    const link = harness({ PRISM_SYNALUX_API_KEY: `${TOKEN}-previous`, PRISM_SYNALUX_SIGNED_OUT: "true" });
+    link.fetcher.mockImplementation(async input => String(input).endsWith("/api/v1/auth/code-exchange")
+      ? new Response(JSON.stringify({ api_token: TOKEN }), { status: 200 }) : new Response(JSON.stringify({ plan: "free" }), { status: 200 }));
+    await connectDashboardAccount("synalux_code_fixture", link.deps);
+    expect(link.removedAt).toEqual([["false", TOKEN]]);
+
+    const full = harness({ PRISM_SYNALUX_API_KEY: TOKEN });
+    full.setSetting.mockRejectedValue(new Error("disk full"));
+    await expect(signOutDashboardAccount(full.deps)).rejects.toThrow("disk full");
+    expect(full.removedAt).toHaveLength(1);
   });
 
   it("signs out locally and reports unconfirmed revocation when Portal is offline", async () => {
