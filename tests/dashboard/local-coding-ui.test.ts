@@ -306,3 +306,35 @@ describe("local model assignment controls", () => {
         expect(f.field('omlx-reviewer-memory').textContent).not.toContain('refused');
     });
 });
+
+it("round trips four explicit host choices without overwriting the routine roles", async () => {
+    const f = fixture(), w = f.dom.window as any, original = w.fetch;
+    let saved: Record<string, string> = {};
+    w.fetch = async (url: string, init: any) => {
+        if (url.endsWith("/task-hosts")) {
+            const body = JSON.parse(init.body);
+            expect(body.revision).toBe("host-revision");
+            saved = body.assignments;
+            return { ok: true, json: async () => ({saved:true}) };
+        }
+        const response = await original(url, init);
+        const data = await response.json();
+        if (data.revisions) { data.revisions.taskHosts = "host-revision"; data.taskHosts = saved; }
+        return { ok:true, json:async () => data };
+    };
+    await f.load();
+    const selects = Array.from(w.document.querySelectorAll("#task-hosts-form select")) as HTMLSelectElement[];
+    expect(selects).toHaveLength(4);
+    for (const select of selects) {
+        expect(select.disabled).toBe(false);
+        expect(select.options).toHaveLength(2);
+        select.value = "b".repeat(64);
+        select.dispatchEvent(new w.Event("change", {bubbles:true}));
+    }
+    await w.saveTaskHosts({preventDefault(){}});
+    expect(Object.keys(saved).sort()).toEqual(["complex_coder","critical_coder","milestone_reviewer","second_opinion"]);
+    await f.load();
+    expect(selects.every(s => s.value === "b".repeat(64))).toBe(true);
+    expect(f.posts).toEqual([]);
+    expect(w.document.getElementById("task-hosts-status").textContent).toContain("Saved");
+});

@@ -85,6 +85,96 @@ function loadTypeScript(): typeof import("typescript") | null {
     return tsModule;
 }
 
+type ScriptCheck = {
+    parser: "typescript";
+} & (
+    | { status: "valid"; reason: "parsed" }
+    | { status: "invalid"; reason: "syntax_error"; line: number; column: number }
+    | { status: "unchecked"; reason: "unsupported" | "parser_unavailable" | "parser_error" | "limit" }
+);
+
+/** Preserve ambient declaration context without passing the caller's path to the parser. */
+export function scriptModeForPath(path: string, extension: string): string {
+    return /[.]d[.][cm]?ts$/i.test(path) ? "d." + extension : extension;
+}
+
+export function isScriptMode(mode: string): boolean {
+    return ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "d.ts", "d.mts", "d.cts"].includes(mode);
+}
+
+// Grammar errors TypeScript emits during binding/checking. Exclude resolution,
+// inferred types and compiler-target restrictions such as top-level await.
+const SCRIPT_GRAMMAR_ERRORS = new Set([
+    1009, 1156,                         // trailing comma, misplaced lexical declaration
+    1103, 1308,                         // for-await and await outside an async context
+    1104, 1105, 1107, 1115, 1116,       // illegal jumps and labels
+    1091, 1188, 1190,                   // malformed for-in/of declarations
+    1232, 1473, 1474,                   // misplaced static imports and exports
+]);
+
+/** Syntax only. The caller supplies a resolved dialect and a complete buffer. */
+export function checkScriptSyntax(mode: string, code: string, maxBytes: number): ScriptCheck {
+    const parser = "typescript";
+    if (!isScriptMode(mode)) {
+        return { parser, status: "unchecked", reason: "unsupported" };
+    }
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || Buffer.byteLength(code, "utf8") > maxBytes) {
+        return { parser, status: "unchecked", reason: "limit" };
+    }
+    const ts = loadTypeScript();
+    if (!ts) return { parser, status: "unchecked", reason: "parser_unavailable" };
+    try {
+        const name = "input." + mode;
+        const source = ts.createSourceFile(name, code, ts.ScriptTarget.Latest, true);
+        const program = ts.createProgram([name], {
+            allowJs: true, checkJs: true, noLib: true, noResolve: true, noEmit: true, types: [],
+            jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest,
+        }, {
+            getSourceFile: file => file === name ? source : undefined,
+            getDefaultLibFileName: () => "",
+            writeFile: () => { /* noEmit */ },
+            getCurrentDirectory: () => "/",
+            getCanonicalFileName: file => file,
+            useCaseSensitiveFileNames: () => true,
+            getNewLine: () => "\n",
+            fileExists: file => file === name,
+            readFile: file => file === name ? code : undefined,
+        });
+        const error = program.getSyntacticDiagnostics(source).find(d => d.category === ts.DiagnosticCategory.Error);
+        let offset = error?.start;
+        if (error && offset === undefined) return { parser, status: "unchecked", reason: "parser_error" };
+        // TypeScript puts some grammar errors in the semantic pass. Never reject
+        // unresolved imports or types, or assume a CommonJS file lacks a wrapper.
+        if (!error) {
+            const plainJs = mode === "js" || mode === "mjs" || mode === "cjs";
+            const visit = (node: import("typescript").Node): import("typescript").Node | undefined => {
+                if (plainJs && (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node))) return node;
+                if (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.DeclareKeyword)) return;
+                // A compiler suppression comment cannot make an initializer optional.
+                if (!source.isDeclarationFile && ts.isVariableDeclarationList(node)
+                    && !ts.isForInStatement(node.parent) && !ts.isForOfStatement(node.parent)) {
+                    const required = node.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using);
+                    const missing = node.declarations.find(d => !d.initializer && (required || !ts.isIdentifier(d.name)));
+                    if (missing) return missing;
+                }
+                return ts.forEachChild(node, visit);
+            };
+            offset = visit(source)?.getStart(source);
+            if (offset === undefined) {
+                const grammar = program.getSemanticDiagnostics(source).find(d =>
+                    SCRIPT_GRAMMAR_ERRORS.has(d.code) ||
+                    (d.code === 1108 && (mode === "mjs" || mode === "mts")));
+                offset = grammar?.start;
+            }
+        }
+        if (offset === undefined) return { parser, status: "valid", reason: "parsed" };
+        const pos = source.getLineAndCharacterOfPosition(offset);
+        return { parser, status: "invalid", reason: "syntax_error", line: pos.line + 1, column: pos.character + 1 };
+    } catch {
+        return { parser, status: "unchecked", reason: "parser_error" };
+    }
+}
+
 const libCache = new Map<string, string | undefined>();
 
 function readLib(libDir: string, file: string): string | undefined {

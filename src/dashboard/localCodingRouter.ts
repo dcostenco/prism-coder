@@ -8,7 +8,7 @@ import { inspectOllamaCodingModels, inspectOllamaImageModels } from "../utils/ol
 import { isLocalCodingModelId } from "../utils/localCodingSettings.js";
 import { getReclaimableMemoryBytes } from "../utils/availableMemory.js";
 import { readLocalImageSettings } from "../utils/localImageSettings.js";
-import { activateLocalAiSource, inspectLocalAiSource, localAiAssignments, localAiSnapshot, saveLocalAiModels, saveLocalAiImages, saveExecutionRoles,
+import { activateLocalAiSource, inspectLocalAiSource, localAiAssignments, localAiSnapshot, saveLocalAiModels, saveLocalAiImages, saveExecutionRoles, saveTaskHosts,
     saveLocalAiFallbacks, saveLocalAiTuning, saveLocalAiClassifier, saveLocalAiOllamaClassifier, saveLocalAiThinking, saveLocalAiKeepLoaded, LocalAiConflict, LocalAiInputError, LocalAiLocked } from "./localAiActions.js";
 import { OMLX_CLASSIFIER_MODEL_INVALID, OMLX_CLASSIFIER_NOT_CONFIGURED, migrateOmlxClassifierSetting, omlxClassifierChange, omlxClassifierEnvironmentOverride, qualifiedOmlxClassifierIds,
     resolveOmlxClassifierModel } from "../utils/omlxClassifierSetting.js";
@@ -17,7 +17,7 @@ import { LOCAL_CODING_FALLBACKS_STORED_MAX, LOCAL_CODING_KEEP_LOADED_DEFAULT, LO
 import { OMLX_CLASSIFIER_NEXT_STEPS, isOmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
 import { migrateOllamaClassifierSetting } from "../utils/ollamaClassifierSetting.js";
 import { ollamaCatalogueTags, ollamaPullCommand } from "../utils/ollamaCatalogue.js";
-import { configuredHostProfiles } from "../utils/executionRoles.js";
+import { coderOnlyReviewBlocked, readCoderOnlyModels, configuredHostProfiles } from "../utils/executionRoles.js";
 import { getEntitlements } from "../utils/entitlements.js";
 import { PRISM_LOCAL_LLM_URL } from "../config.js";
 
@@ -189,6 +189,7 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
             const primary = (role: "coder" | "reviewer") => omlxFallbackPrimary(settings, snapshot.assignments, role);
             json(res, 200, { settings, preference, preferenceError, managed, connection, discovered, discoveryErrors,
                 revision: snapshot.revision, revisions: snapshot.revisions, assignments: snapshot.assignments,
+                ...(loopback(req) ? { taskHosts: snapshot.taskHosts, taskHostsInvalid: snapshot.taskHostsInvalid } : {}),
                 fallbacks: { value: snapshot.fallbacks.omlx ?? {}, invalid: snapshot.fallbacksInvalid,
                     limit: snapshot.tuning.maxFallbacks, primaries: { coder: primary("coder"), reviewer: primary("reviewer") } },
                 thinking: { value: snapshot.thinking, invalid: snapshot.thinkingInvalid },
@@ -260,6 +261,12 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
             const value = body as { settings?: unknown; revision?: string };
             await deps.saveModels(value?.settings, value?.revision); return done({ saved: true });
         }
+        if (url.pathname === "/api/local-coding/task-hosts") {
+            const value = body as Record<string, unknown>;
+            if (!value || Object.keys(value).some(k => !["assignments", "revision"].includes(k))) throw new Error("execution_assignment_invalid");
+            await saveTaskHosts(value.assignments, value.revision, deps.hostProfiles);
+            json(res, 200, { saved: true }); return true;
+        }
         if (url.pathname === "/api/local-coding/role-preferences") {
             const value = body as Record<string, unknown>;
             if (!value || Object.keys(value).some(k => !["assignments", "revision"].includes(k))) throw new Error("execution_assignment_invalid");
@@ -287,6 +294,10 @@ export async function handleLocalCodingRoutes(url: URL, req: IncomingMessage, re
             const coding = await deps.settings(), images = await deps.imageSettings();
             const model = purpose === "image" ? images.models?.[backend] : resolveLocalCodingModel(coding, backend, purpose);
             if (!model) { json(res, 200, { status: "blocked", reason: "model_not_selected", message: "Choose and save a model before testing." }); return true; }
+            if (purpose === "reviewer" && coderOnlyReviewBlocked(await readCoderOnlyModels(), model)) {
+                json(res, 200, { status: "blocked", reason: "coder_only_review_refused", message: "This model is reserved for coding. Choose another reviewer." });
+                return true;
+            }
             if (purpose !== "image" && backend === "omlx") {
                 // Unset or invalid: blocked before any request reaches a model.
                 const classifier = await dashboardClassifier(deps);

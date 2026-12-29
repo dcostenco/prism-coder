@@ -1670,3 +1670,78 @@ describe("explicit oMLX classification through the real callLayer1 and the owned
         expect(f.deps.listTags).not.toHaveBeenCalled();
     });
 });
+
+describe("coder-only reviewer policy", () => {
+    beforeEach(async () => {
+        const { mkdirSync, writeFileSync } = await import("node:fs");
+        const home = mkdtempSync(join(tmpdir(), "role-"));
+        const dir = join(home, ".prism-mcp", "local-code");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "coding-roles.json"), JSON.stringify({ coder_only: [MODEL.toUpperCase()] }), { mode: 0o600 });
+        vi.stubEnv("HOME", home);
+        return () => vi.unstubAllEnvs();
+    });
+    it.each(["omlx", "ollama"] as const)("blocks explicit %s before dispatch", async local_backend => {
+        const f = fixture();
+        expect(await runInfer(ask({ local_role: "reviewer", local_backend, local_model: MODEL }), f.deps))
+            .toMatchObject({ backend: "refused", gate_outcome: { reason: "coder_only_review_refused" } });
+        expect(f.omlx.detect).not.toHaveBeenCalled();
+        expect(f.deps.callLocal).not.toHaveBeenCalled();
+        expect(f.deps.callCloud).not.toHaveBeenCalled();
+    });
+    it("checks resolved targets even for an apparently permitted name", async () => {
+        const f = fixture();
+        expect(await runInfer(ask({ local_role: "reviewer", local_model: "alias" }), f.deps))
+            .toMatchObject({ backend: "refused", gate_outcome: { reason: "coder_only_review_refused" } });
+        expect(f.omlx.detect).toHaveBeenCalled();
+        expect(f.omlx.generate).not.toHaveBeenCalled();
+    });
+    it("skips restricted saved fallbacks and keeps the permitted reviewer", async () => {
+        const f = fixture();
+        f.deps.codingPreference = async () => ({ saved: "omlx", effective: "omlx", configured: true, envOverride: null, models: { omlx: { reviewer: "primary" } } });
+        f.deps.localCodingFallbacks = async () => ({ fallbacks: { omlx: { reviewer: [MODEL, "alternate"] } }, invalid: false, raw: "" });
+        f.omlx.detect = vi.fn(async model => {
+            if (model === "primary") throw new OmlxError("omlx_model_not_advertised");
+            return createOmlxTarget("http://127.0.0.1:8000/v1", model!, 65536, "synthetic-provider-key");
+        });
+        const result = await runInfer(ask({ local_role: "reviewer" }), f.deps);
+        expect(f.omlx.detect).not.toHaveBeenCalledWith(MODEL);
+        expect(result.model_picked).toBe("alternate");
+    });
+    it.each(["review-alias", MODEL + ":fast", "review-alias:fast", "fallback", "from-alias", "from-base"])("checks the real configured model behind %s", async request => {
+        const { writeFileSync } = await import("node:fs");
+        const { detectOmlx } = await import("../../src/utils/omlxProvider.js");
+        const basePath = mkdtempSync(join(tmpdir(), "detector-"));
+        const save = (name: string, data: unknown) => writeFileSync(join(basePath, name + ".json"), JSON.stringify(data));
+        save("settings", { sampling: { max_context_window: 65536 } });
+        save("model_settings", { models: { [MODEL]: { model_alias: "review-alias", max_context_window: 65536 } } });
+        save("model_profiles", { version: 1, profiles: { [MODEL]: {
+            fast: { expose_as_model: true, name: "fast", settings: { max_context_window: 32768 } }
+        } } });
+        const f = fixture();
+        const fromAlias = request === "from-alias";
+        const fromBase = request === "from-base";
+        if (fromAlias || fromBase) {
+            const policy = join(process.env.HOME!, ".prism-mcp", "local-code", "coding-roles.json");
+            writeFileSync(policy, JSON.stringify({ coder_only: [fromAlias ? "review-alias:fast" : MODEL + ":fast"] }));
+        }
+        const id = fromAlias ? MODEL + ":fast" : fromBase || request === "fallback" ? "review-alias:fast" : request;
+        f.omlx.detect = vi.fn(model => detectOmlx(model, {
+            basePath, env: { OMLX_API_KEY: "synthetic-provider-key" },
+            fetchImpl: async () => Response.json({ data: [{ id }, { id: CLASSIFIER }] }),
+        }));
+        if (request === "fallback") {
+            f.deps.codingPreference = async () => ({ saved: "omlx", effective: "omlx", configured: true, envOverride: null, models: { omlx: { reviewer: "primary" } } });
+            f.deps.localCodingFallbacks = async () => ({ fallbacks: { omlx: { reviewer: [id] } }, invalid: false, raw: "" });
+        }
+        const result = await runInfer(ask({ local_role: "reviewer", local_model: request === "fallback" ? undefined : id }), f.deps);
+        expect(result.backend).toBe("refused");
+        expect(result.attempts).toContainEqual(expect.objectContaining({ reason: "coder_only_review_refused" }));
+        expect(f.omlx.generate).not.toHaveBeenCalled();
+        expect(f.deps.callCloud).not.toHaveBeenCalled();
+    });
+    it("allows the coding assignment", async () => {
+        const f = fixture();
+        expect((await runInfer(ask({ local_role: "coder", local_model: MODEL }), f.deps)).model_picked).toBe(MODEL);
+    });
+});

@@ -130,7 +130,7 @@ describe("cloudTokensSavedEst", () => {
     it("displays in output when > 0", () => {
         recordInference({ backend: "ollama-9b", model_picked: "fixture-coder:lg", used_cloud: false, latency_ms: 50, prompt_tokens: 1000, completion_tokens: 500 });
         const out = formatInferenceMetrics();
-        expect(out).toContain("Cloud tokens saved (est.): 1,500");
+        expect(out).toContain("Eligible local tokens (est.): 1,500");
     });
 
     it("shows zero when only cloud calls", () => {
@@ -241,4 +241,43 @@ describe("estimateTokens never undercounts the ctx gate", () => {
         const prose = "The quarterly reconciliation report indicates the balance was adjusted. ".repeat(600);
         expect(estimateTokens(prose)).toBeLessThan(prose.length / 3);
     });
+});
+
+describe("usage and estimated displacement are separate", () => {
+    const draft = { backend: "omlx", model_picked: "fixture", used_cloud: false,
+        prompt_tokens: 1081, completion_tokens: 1024, latency_ms: 18123 };
+    it.each([
+        { gate_outcome: { status: "degraded" as const, reason: "hard_truncation", served_anyway: true } },
+        { output_origin: "replaced" as const, gate_outcome: { status: "success" as const, served_anyway: false } },
+        { edit_validation: { status: "invalid" as const } },
+        { quality_gate_failed: true },
+        { quality_gate_failed: true, gate_outcome: { status: "success" as const, served_anyway: false } },
+    ])("retains the discarded draft in usage but credits zero (%#)", flags => {
+        recordInference({ ...draft, ...flags });
+        expect(getInferenceSnapshot()).toMatchObject({
+            localCalls: 1, totalTokens: 2105, totalCompletionTokens: 1024, cloudTokensSavedEst: 0,
+            localPromptTokensEst: 0, localCompletionTokens: 0,
+            byModel: { fixture: { calls: 1, completionTokens: 1024 } },
+        });
+        expect(formatInferenceMetrics(true)).toContain("0 eligible local tok (est.)");
+        expect(formatInferenceMetrics()).not.toMatch(/saved.*2,?105/i);
+        recordInference({ ...draft, prompt_tokens: 8, completion_tokens: 5 });
+        expect(getInferenceSnapshot().cloudTokensSavedEst).toBe(13);
+    });
+});
+
+it("an unchecked edit is usage only even when inference succeeded", () => {
+    const draft = { backend: "omlx", model_picked: "fixture", used_cloud: false,
+        prompt_tokens: 1081, completion_tokens: 1024, latency_ms: 123 };
+    for (const gate of [{}, { gate_outcome: { status: "success" as const, served_anyway: false } }]) {
+        resetInferenceMetrics();
+        recordInference({ ...draft, ...gate, edit_validation: { status: "unchecked" } });
+        expect(getInferenceSnapshot()).toMatchObject({
+            localCalls: 1, totalTokens: 2105, cloudTokensSavedEst: 0,
+            byModel: { fixture: { calls: 1, completionTokens: 1024 } },
+            byModelLocal: { fixture: { calls: 1, promptTokensEvaluated: 0, completionTokens: 0 } },
+        });
+        recordInference({ ...draft, ...gate });
+        expect(getInferenceSnapshot().cloudTokensSavedEst).toBe(2105);
+    }
 });

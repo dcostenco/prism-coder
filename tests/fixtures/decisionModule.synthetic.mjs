@@ -150,6 +150,7 @@ export const inferTierStart = (_v, sizes, ceiling, pinned) => { const i = ceilin
 const synthRoute = (args) => { const local = /synthetic-local/i.test(args.task_description ?? "");
     return { target: local ? "claw" : "host", confidence: local ? 0.9 : 0.4, complexity_score: local ? 3 : 7, rationale: "synthetic route",
         needs_history: /^and then\b/i.test(args.task_description ?? ""), recommended_tool: local ? "prism_infer" : null, _rawComposite: local ? 0.5 : -0.5 }; };
+export const taskHostId = () => null;
 export const taskRoute = (_f, _s, args) => synthRoute(args);
 export const taskBoundary = (_f, _s, args) => ({ minimumComplexity: 7, hardHostBoundary: /synthetic-host-only/i.test(args.task_description ?? "") });
 export const taskFollowUp = (_f, _s, d) => /^and then\b/i.test(d);

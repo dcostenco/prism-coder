@@ -176,7 +176,7 @@ describe('fetchTeamSavings / renderTeamSavings', () => {
 
   it('falls back to a minimal, currency-free summary for older portals', () => {
     const text = renderTeamSavings(team); // no rendered field
-    expect(text).toMatch(/~1\.0M tokens kept off cloud models across the team/);
+    expect(text).toMatch(/~1\.0M local tokens reported across the team/);
     expect(text).toMatch(/2 member\(s\)/);
     expect(text).toMatch(/update the portal/i);
     expect(text).not.toMatch(/[$€£¥₹]/u); // no-currency contract on the fallback too
@@ -210,5 +210,45 @@ describe('fetchTeamSavings / renderTeamSavings', () => {
     expect(isTeamSavings(team)).toBe(true);
     expect(isTeamSavings(null)).toBe(false);
     expect(isTeamSavings({ workspace_id: 'x' })).toBe(false);
+  });
+});
+describe('absolute UTC day updates', () => {
+  const today = Date.UTC(2026, 11, 27);
+  const local = { backend: 'omlx', model: 'fixture', used_cloud: false, gate_outcome: 'success',
+    prompt_tokens: 100, completion_tokens: 10 };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('never overwrites a completed day with its afternoon when the window advances', async () => {
+    process.env.PRISM_SAVINGS_SYNC = '1';
+    const oldest = today - 34 * DAY;
+    await appendInferMetricBatch([
+      { ...local, ts: oldest + DAY / 12 },
+      { ...local, ts: oldest + 13 * DAY / 24, gate_outcome: 'gate_failed_served', prompt_tokens: 1081, completion_tokens: 1024 },
+      { ...local, ts: oldest + 3 * DAY / 4, prompt_tokens: 200, completion_tokens: 20 },
+    ]);
+    const now = vi.spyOn(Date, 'now');
+    const received = new Map();
+    const apply: typeof fetch = async (_, init) => {
+      for (const row of JSON.parse(String(init?.body)).days) received.set(row.day, row);
+      return new Response('{}', { status: 200 });
+    };
+    for (const ms of [today - DAY / 24, today + DAY / 2]) {
+      received.clear();
+      now.mockReturnValue(ms);
+      expect(['ok', 'nothing_to_push']).toContain((await pushSavings(apply)).reason);
+      expect(received.get('2026-11-23')).toMatchObject({ local_calls: 3, local_prompt_tokens: 300, local_completion_tokens: 30 });
+    }
+  });
+
+  it('includes midnight on the oldest of exactly 35 UTC dates, excluding the preceding millisecond', async () => {
+    process.env.PRISM_SAVINGS_SYNC = '1';
+    await appendInferMetricBatch([...Array.from({ length: 36 }, (_, i) => ({ ...local, ts: today - i * DAY })),
+      { ...local, ts: today - 34 * DAY - 1 }, { ...local, ts: today + DAY }]);
+    vi.spyOn(Date, 'now').mockReturnValue(today + DAY / 2);
+    const spy = okFetch();
+    expect((await pushSavings(spy)).days).toBe(35);
+    const days = JSON.parse(String(vi.mocked(spy).mock.calls[0]![1]?.body)).days;
+    expect(days[0]).toMatchObject({ day: '2026-11-23', local_calls: 1 });
+    expect(days.at(-1).day).toBe('2026-12-27');
   });
 });

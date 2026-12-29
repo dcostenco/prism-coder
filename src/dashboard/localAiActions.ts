@@ -1,3 +1,4 @@
+import { TASK_HOSTS_KEY, parseTaskHosts, type TaskHosts } from "../utils/taskHostRoles.js";
 import { createHash } from "node:crypto";
 import { getSetting, compareAndSetSetting } from "../storage/configStorage.js";
 import { LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, localCodingModelsDependency, localCodingSettingsFromDependency, omlxSourceBasePath, parseLocalCodingSettings,
@@ -26,7 +27,7 @@ export class LocalAiInputError extends Error {}
 /** The classifier is fixed by the operator (environment or policy). Answered 409. */
 export class LocalAiLocked extends Error {}
 /** The settings sections of the local AI panel, each versioned by its own stored records. */
-export const LOCAL_AI_SECTIONS = ["models", "roles", "fallbacks", "keepLoaded", "tuning", "classifier", "ollamaClassifier", "thinking"] as const;
+export const LOCAL_AI_SECTIONS = ["models", "roles", "taskHosts", "fallbacks", "keepLoaded", "tuning", "classifier", "ollamaClassifier", "thinking"] as const;
 export type LocalAiSection = (typeof LOCAL_AI_SECTIONS)[number];
 /** Reads the oMLX model list of one connection. A save calls it after its snapshot, with that snapshot's source. */
 export type OmlxInventory = (options: OmlxConnectionOptions) => Promise<readonly LocalCodingModelObservation[]>;
@@ -34,7 +35,7 @@ type LocalAiSnapshot = Awaited<ReturnType<typeof localAiSnapshot>>;
 
 export async function localAiSnapshot() {
     const keys = [LOCAL_CODING_SETTING_KEY, LEGACY_LOCAL_CODING_SETTING_KEY, LOCAL_IMAGE_SETTING_KEY, EXECUTION_ROLES_KEY,
-        LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, LOCAL_CODING_KEEP_LOADED_KEY, OLLAMA_CLASSIFIER_MODEL_KEY, LOCAL_CODING_THINKING_KEY];
+        LOCAL_CODING_FALLBACKS_KEY, LOCAL_CODING_TUNING_KEY, OMLX_CLASSIFIER_MODEL_KEY, LOCAL_CODING_KEEP_LOADED_KEY, OLLAMA_CLASSIFIER_MODEL_KEY, LOCAL_CODING_THINKING_KEY, TASK_HOSTS_KEY];
     const raw = await Promise.all(keys.map(key => getSetting(key, ABSENT, { fresh: true })));
     const expected: Record<string, string | null> = Object.fromEntries(keys.map((key, index) => [key, raw[index] === ABSENT ? null : raw[index]]));
     const models = localCodingModelsDependency(key => expected[key]);
@@ -54,15 +55,17 @@ export async function localAiSnapshot() {
     const ollamaClassifier = raw[8] === ABSENT ? null : raw[8];
     let thinking: LocalCodingThinking = {}, thinkingInvalid = false;
     try { if (stored(9)) thinking = parseLocalCodingThinking(JSON.parse(stored(9))); } catch { thinkingInvalid = true; }
+    let taskHosts: TaskHosts = {}, taskHostsInvalid = false;
+    try { if (stored(10)) taskHosts = parseTaskHosts(JSON.parse(stored(10))); } catch { taskHostsInvalid = true; }
     const own = (key: string) => ({ [key]: expected[key] });
     // Each section's version covers exactly the stored records its save writes (the models section includes the legacy
     // record while it is the one read). Validation dependencies are expected by the conditional write, not versioned.
-    const dependencies: Record<LocalAiSection, Record<string, string | null>> = { models, roles: own(EXECUTION_ROLES_KEY),
+    const dependencies: Record<LocalAiSection, Record<string, string | null>> = { models, roles: own(EXECUTION_ROLES_KEY), taskHosts: own(TASK_HOSTS_KEY),
         fallbacks: own(LOCAL_CODING_FALLBACKS_KEY), keepLoaded: own(LOCAL_CODING_KEEP_LOADED_KEY), tuning: own(LOCAL_CODING_TUNING_KEY),
         classifier: own(OMLX_CLASSIFIER_MODEL_KEY), ollamaClassifier: own(OLLAMA_CLASSIFIER_MODEL_KEY),
         thinking: own(LOCAL_CODING_THINKING_KEY) };
     const revisions = Object.fromEntries(LOCAL_AI_SECTIONS.map(section => [section, localAiRevision(dependencies[section])])) as Record<LocalAiSection, string>;
-    return { settings, image, assignments, fallbacks, fallbacksInvalid, tuning, tuningInvalid, classifier, ollamaClassifier, keepLoaded, keepLoadedInvalid,
+    return { settings, image, assignments, taskHosts, taskHostsInvalid, fallbacks, fallbacksInvalid, tuning, tuningInvalid, classifier, ollamaClassifier, keepLoaded, keepLoadedInvalid,
         thinking, thinkingInvalid, expected, dependencies, revisions, omlx: { basePath: omlxSourceBasePath(settings.source) } as OmlxConnectionOptions,
         // The global revision covers every key; only connection activation uses it.
         revision: localAiRevision(expected) };
@@ -203,6 +206,14 @@ export async function saveLocalAiClassifier(value: unknown, revision: unknown, i
     if (snapshot.classifier === value) return;
     await saveSection("classifier", OMLX_CLASSIFIER_MODEL_KEY, value, revision, snapshot, snapshot.dependencies.models);
 }
+export async function saveTaskHosts(value: unknown, revision: unknown, profiles = configuredHostProfiles) {
+    const input = parseTaskHosts(value), snapshot = await localAiSnapshot();
+    const hosts = await profiles();
+    if (Object.values(input).some(id => !hosts.some(host => host.id === id)))
+        throw new LocalAiInputError("Choose an available host profile.");
+    await saveSection("taskHosts", TASK_HOSTS_KEY, JSON.stringify(input), revision, snapshot);
+}
+
 export async function saveExecutionRoles(value: unknown, revision: unknown) {
     const input = parseExecutionAssignments(value), snapshot = await localAiSnapshot();
     if (typeof revision !== "string" || revision !== snapshot.revisions.roles) throw new LocalAiConflict(MODEL_SAVE_CONFLICT);

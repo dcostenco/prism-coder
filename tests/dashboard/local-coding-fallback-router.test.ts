@@ -377,7 +377,7 @@ describe("the page derives everything from one snapshot", () => {
         await storage.setSetting("execution_roles_v1", JSON.stringify({ coder: { runtime: "omlx", model: CHOICE_TWO } }));
         const data = await f.read();
         expect(data.fallbacks.primaries).toEqual({ coder: CHOICE_TWO, reviewer: null });
-        expect(Object.keys(data.revisions).sort()).toEqual(["classifier", "fallbacks", "keepLoaded", "models", "ollamaClassifier", "roles", "thinking", "tuning"]);
+        expect(Object.keys(data.revisions).sort()).toEqual(["classifier", "fallbacks", "keepLoaded", "models", "ollamaClassifier", "roles", "taskHosts", "thinking", "tuning"]);
     });
     it("a valid backend override stays reported when preference resolution fails", async () => {
         const f = await load({ PRISM_LOCAL_CODING_BACKEND: "omlx" }, JSON.stringify({ backend: "ollama", source: "existing", models: { ollama: { coder: "exact:tag" } } }));

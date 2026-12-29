@@ -36,6 +36,16 @@ describe("ledger gate_outcome mapping", () => {
         expect(appended.mock.calls[0][0].refusal_reason).toBeUndefined();
     });
 
+    it.each([
+        ["replaced", { output_origin: "replaced" as const }],
+        ["invalid_edit", { edit_validation: { status: "invalid" as const } }],
+        ["unchecked_edit", { output_origin: "repaired" as const, edit_validation: { status: "unchecked" as const } }],
+        ["success", { output_origin: "repaired" as const, edit_validation: { status: "valid" as const } }],
+    ] as const)("persists final disposition %s for historical credit", (expected, flags) => {
+        recordInference({ ...base, ...flags, gate_outcome: { status: "success", served_anyway: false } });
+        expect(appended.mock.calls[0][0].gate_outcome).toBe(expected);
+    });
+
     it("degraded keeps the legacy 'gate_failed_served' string", () => {
         recordInference({
             ...base,
@@ -131,4 +141,26 @@ describe("serve-mode refusal ledger parity", () => {
             refusal_reason: "layer1_reserved",
         });
     });
+});
+
+it("usage-only local coding processes keep parser success pending without masking failure reasons", async () => {
+    const { resetInferenceMetrics, getInferenceSnapshot } = await import("../src/utils/inferenceMetrics.js");
+    resetInferenceMetrics();
+    try {
+        vi.stubEnv("PRISM_DRAFT_USAGE_ONLY", "1");
+        const draft = { ...base, mode: "code", prompt_tokens: 522, completion_tokens: 67,
+            gate_outcome: { status: "success" as const, served_anyway: false } };
+        recordInference({ ...draft, edit_validation: { status: "valid" } });
+        recordInference({ ...draft, prompt_tokens: 850, completion_tokens: 83 });
+        expect(getInferenceSnapshot()).toMatchObject({ totalTokens: 1522, localCalls: 2, cloudTokensSavedEst: 0 });
+        recordInference({ ...draft, edit_validation: { status: "invalid" } });
+        recordInference({ ...draft, mode: "chat" });
+        recordInference({ ...draft, used_cloud: true });
+        vi.stubEnv("PRISM_DRAFT_USAGE_ONLY", "0");
+        recordInference(draft);
+        expect(appended.mock.calls.map(([row]) => row.gate_outcome)).toEqual([
+            "pending_review", "pending_review", "invalid_edit", "success", "success", "success",
+        ]);
+        expect(getInferenceSnapshot().cloudTokensSavedEst).toBe(1178);
+    } finally { vi.unstubAllEnvs(); resetInferenceMetrics(); }
 });

@@ -86,3 +86,24 @@ describe("Python new-file edit contract", () => {
         expect(passesCodingQualityGate(prompt, answer)).toEqual({ pass: false, reason: "python_syntax_error" });
     });
 });
+
+describe("advisory Python observations do not add parser runs", () => {
+    const answer = "<<<<<<< FILE a.py\n=======\nx = 42\n>>>>>>>";
+    const prompt = "zzsyn238\nFiles that may change: a.py";
+    it.each([["ENOENT","parser_unavailable"],["ETIMEDOUT","timeout"]])("keeps %s separate from a syntax result", (code,reason) => {
+        const launch = vi.mocked(spawnSync);
+        const fake = {error:Object.assign(new Error(),{code}),status:null,stdout:"",stderr:""} as unknown as ReturnType<typeof spawnSync>;
+        launch.mockReturnValueOnce(fake).mockReturnValueOnce(fake);
+        const observed = new Map();
+        passesCodingQualityGate(prompt,answer,observed);
+        expect(observed.get("a.py")).toEqual({status:"unchecked",reason});
+    });
+    it("reports only the result of the original parse", () => {
+        const launch = vi.mocked(spawnSync);
+        launch.mockClear();
+        const observed = new Map();
+        expect(passesCodingQualityGate(prompt,answer,observed)).toEqual({pass:true});
+        expect(observed.get("a.py")).toEqual({status:"valid",reason:"parsed"});
+        expect(launch.mock.calls.filter(([cmd]) => cmd === "python3" || cmd === "python")).toHaveLength(1);
+    });
+});

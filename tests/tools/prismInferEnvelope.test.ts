@@ -111,3 +111,41 @@ describe("prism_infer public result over the real MCP server dispatch", () => {
         expect(serialized).not.toContain("verifierChain"); expect(serialized).not.toContain("unchecked route draft");
     });
 });
+
+it("returns mixed target diagnostics and a warning without changing the draft", async () => {
+    const targets = [{ id: 0, status: "valid" as const, reason: "parsed" },
+        { id: 1, status: "unchecked" as const, reason: "parser_unavailable" }];
+    injected.deps!.inspectEdits = () => targets;
+    const reply = await throughMcp(REQUEST);
+    expect(reply.structuredContent?.edit_validation).toEqual({ version: 1, status: "unchecked", targets });
+    expect(reply.content[0]).toMatchObject({ text: expect.stringContaining("edit_validation=unchecked") });
+    expect(reply.content[1]).toEqual({ type: "text", text: OUTPUT });
+    expect(injected.deps!.omlx!.generate).toHaveBeenCalledOnce();
+});
+
+it("a broken inspector fails visibly and does not retry or expose internal details", async () => {
+    injected.deps!.inspectEdits = () => { throw new Error("private diagnostic"); };
+    const reply = await throughMcp(REQUEST);
+    expect(reply.structuredContent?.edit_validation).toMatchObject({ status: "unchecked" });
+    expect(JSON.stringify(reply)).not.toContain("private diagnostic");
+    expect(injected.deps!.omlx!.generate).toHaveBeenCalledOnce();
+});
+
+it("binds identical local calls to separate ledger IDs without changing the text", async () => {
+    const ledger = await import("../../src/storage/inferMetricsLedger.js");
+    const append = vi.spyOn(ledger, "appendInferMetric");
+    try {
+        const ids = new Set<string>();
+        for (let i = 0; i < 2; i++) {
+            const reply = await throughMcp(REQUEST);
+            const id = reply.structuredContent?.source_event_id;
+            expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+            expect(append.mock.calls.at(-1)?.[0].source_event_id).toBe(id);
+            expect(JSON.stringify(reply.content)).not.toContain(id);
+            ids.add(String(id));
+        }
+        expect(ids.size).toBe(2);
+        injected.deps!.omlx!.detect = vi.fn(async () => { throw new OmlxError("omlx_model_not_advertised"); });
+        expect((await throughMcp(REQUEST)).structuredContent).not.toHaveProperty("source_event_id");
+    } finally { append.mockRestore(); }
+});

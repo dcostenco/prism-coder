@@ -86,7 +86,10 @@ export async function pushSavings(fetchImpl: typeof fetch = fetch): Promise<Savi
         const jwt = await getSynaluxJwt();
         if (!jwt) return { pushed: false, reason: "no_jwt" };
 
-        const rows = await queryDailyLocalSavings(Date.now() - PUSH_WINDOW_DAYS * DAY_MS);
+        // The portal replaces each UTC day's counters. Send today and 34 whole days,
+        // so a later sync can never overwrite the oldest day with only its afternoon.
+        const todayUtc = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+        const rows = await queryDailyLocalSavings(todayUtc - (PUSH_WINDOW_DAYS - 1) * DAY_MS, todayUtc + DAY_MS);
         if (rows === null) return { pushed: false, reason: "ledger_unavailable" };
         if (rows.length === 0) return { pushed: false, reason: "nothing_to_push" };
 
@@ -205,7 +208,7 @@ export function renderTeamSavings(t: TeamSavings): string {
             `  No synced local serving yet. Members opt in with: prism savings --sync-enable`;
     }
     return `💾 Team local serving — LAST ${t.days} DAYS (workspace ${t.workspace_id})\n` +
-        `  ~${abbreviate(t.total_local_tokens)} tokens kept off cloud models across the team ` +
+        `  ~${abbreviate(t.total_local_tokens)} local tokens reported across the team ` +
         `(${t.total_local_calls.toLocaleString("en-US")} local call(s), ${t.members.length} member(s)).\n` +
         `  Older portal: full breakdown unavailable — update the portal for member rows and disclosures.`;
 }

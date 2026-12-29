@@ -52,3 +52,21 @@ describe("execution role contract", () => {
         expect((await configuredHostProfiles(path)).map(p=>p.model)).toEqual(["task-reviewer","tokenizer-model","vendor/secret-model"]);
     });
 });
+
+it("coder-only reviewer policy distinguishes absent, legacy and invalid files", async () => {
+    const { readCoderOnlyModels, coderOnlyReviewBlocked } = await import("../../src/utils/executionRoles.js");
+    const path = join(await mkdtemp(join(tmpdir(), "operator-")), "coding-roles.json");
+    expect((await readCoderOnlyModels(path)).size).toBe(0);
+    await writeFile(path, "{}", { mode: 0o600 });
+    expect(coderOnlyReviewBlocked(await readCoderOnlyModels(path), undefined)).toBe(false);
+    for (const raw of ["{", "null", '{"coder_only":"fixture"}', '{"coder_only":[""]}']) {
+        await writeFile(path, raw);
+        await expect(readCoderOnlyModels(path)).rejects.toThrow("coding_roles_unavailable");
+    }
+    await writeFile(path, '{"coder_only":["Fixture","another"]}');
+    const ids = await readCoderOnlyModels(path);
+    for (const id of [undefined, "default", "FIXTURE", "another"]) expect(coderOnlyReviewBlocked(ids, id)).toBe(true);
+    expect(coderOnlyReviewBlocked(ids, "other")).toBe(false);
+    await chmod(path, 0o666);
+    await expect(readCoderOnlyModels(path)).rejects.toThrow("coding_roles_unavailable");
+});

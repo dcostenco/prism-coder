@@ -1,4 +1,5 @@
 import { type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { TASK_ROLES, type TaskRole } from "../utils/taskHostRoles.js";
 import { HOST_IMAGE_ROUTING_GUIDANCE } from "./hostImageRouting.js";
 
 // ─── Session Save Ledger ─────────────────────────────────────
@@ -1725,6 +1726,8 @@ export const SESSION_TASK_ROUTE_TOOL: Tool = {
         items: { type: "string" },
         description: "Expected files to be created or modified by this task.",
       },
+      task_role: { type: "string", enum: [...TASK_ROLES], description: "Explicit task-specific host handoff. Never executes the selected profile." },
+      author_provider: { type: "string", description: "Original author provider. Required only for an independent second opinion." },
       estimated_scope: {
         type: "string",
         enum: ["minor_edit", "new_feature", "refactor", "bug_fix"],
@@ -1743,6 +1746,8 @@ export const SESSION_TASK_ROUTE_TOOL: Tool = {
 };
 
 export interface SessionTaskRouteArgs {
+  task_role?: TaskRole;
+  author_provider?: string;
   task_description: string;
   files_involved?: string[];
   estimated_scope?: "minor_edit" | "new_feature" | "refactor" | "bug_fix";
@@ -1755,6 +1760,10 @@ export function isSessionTaskRouteArgs(
   if (typeof args !== "object" || args === null) return false;
   const a = args as Record<string, unknown>;
   if (typeof a.task_description !== "string") return false;
+  if (a.task_role !== undefined && !TASK_ROLES.includes(a.task_role as TaskRole)) return false;
+  if (a.task_role === "second_opinion") {
+    if (typeof a.author_provider !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(a.author_provider)) return false;
+  } else if (a.author_provider !== undefined) return false;
   if (
     a.files_involved !== undefined &&
     (!Array.isArray(a.files_involved) ||
@@ -2361,11 +2370,8 @@ export const SYNC_PULL_HANDOFF_TOOL: Tool = {
 export const SAVINGS_TOOL: Tool = {
   name: "local_savings",
   description:
-    "Reports what prism's local serving displaced, in TOKENS: volume handled by a " +
-    "local model instead of the cloud, calls served locally vs routed, and a " +
-    "per-model breakdown. Reports tokens, never money — prism cannot know your " +
-    "host's current rates, which model a call would otherwise have used, or " +
-    "whether you are on a flat plan, so any dollar figure would be invented. " +
+    "Reports eligible local tokens, local call share and a per-model breakdown. " +
+    "Failed quality checks receive no token credit. Net cloud savings are unknown. " +
     "period: 'all' (default, durable ledger), 'month'/'week' (trailing 30/7 " +
     "days), or 'session' (this MCP process); 'days' sets a custom trailing " +
     "window. Excludes refused calls and states its known undercounts inline.",

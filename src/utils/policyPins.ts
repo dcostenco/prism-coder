@@ -20,4 +20,4 @@ export const ROUTING_SAFETY_POLICY_SHA256 = "d3c4177db72e98b625682dee28e61b04c4c
 export const MODEL_CATALOGUE_POLICY_SHA256 = "d83e3f93e2e211836be597f8ff9fb0d6525f413c3fec9a59f7a26f90c5473802";
 export const ROUTING_FEATURE_POLICY_SHA256 = "f1998b0f5c616225e007bb1f8b85051f5453a1f5605b71a9e3a352e264524970";
 // The decision module (decisionModule.ts): the SHA-256 of its signed envelope (registered by the portal).
-export const DECISION_MODULE_POLICY_SHA256 = "186bd034d632b4687ee4aaf7ba1a795a1ffbc3caa0ed4711fae369a172895343";
+export const DECISION_MODULE_POLICY_SHA256 = "25468ed6bfe3f1655ad39fbb3d6f88875e4f7549bdba7a73d9b46d717b4cca88";

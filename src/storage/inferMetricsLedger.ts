@@ -387,8 +387,14 @@ export interface FollowupSavings {
     refused_by_layer: Record<string, number>;
 }
 
+// A degraded draft still consumed resources. Preserve counts and raw usage,
+// but never credit it as displaced work. Older rows have no gate field.
+const SERVED_LOCAL = `used_cloud = 0 AND backend <> 'refused'
+                      AND (gate_outcome IS NULL OR gate_outcome <> 'refused')`;
+const CREDIT_LOCAL = `${SERVED_LOCAL} AND (gate_outcome IS NULL OR gate_outcome = 'success')`;
+
 /**
- * Aggregate what local serving actually displaced, optionally since a timestamp.
+ * Aggregate eligible local token volume, optionally since a timestamp.
  *
  * Distinct from queryInferMetrics(), which sums tokens across local AND cloud
  * rows — a total that answers "how much did prism process?" not "what did
@@ -405,11 +411,6 @@ export async function queryLocalSavings(sinceTs?: number): Promise<LocalSavings 
         await ensureTable();
         if (disabled || !client) return null;
 
-        // Served locally = local row that is not a refusal. `gate_outcome`
-        // 'refused' and backend 'refused' are written by different call sites
-        // (handler vs refusal site), so both are checked.
-        const SERVED_LOCAL = `used_cloud = 0 AND backend <> 'refused'
-                              AND (gate_outcome IS NULL OR gate_outcome <> 'refused')`;
         const where = sinceTs != null ? `WHERE ts >= ?` : "";
         const whereArgs = sinceTs != null ? [Math.floor(sinceTs)] : [];
 
@@ -418,14 +419,14 @@ export async function queryLocalSavings(sinceTs?: number): Promise<LocalSavings 
             SELECT
                 SUM(CASE WHEN ${SERVED_LOCAL} THEN 1 ELSE 0 END) AS local_calls,
                 SUM(CASE WHEN used_cloud = 1 THEN 1 ELSE 0 END) AS cloud_calls,
-                COALESCE(SUM(CASE WHEN ${SERVED_LOCAL} THEN prompt_tokens END), 0) AS pt,
-                COALESCE(SUM(CASE WHEN ${SERVED_LOCAL} THEN completion_tokens END), 0) AS ct,
-                SUM(CASE WHEN ${SERVED_LOCAL}
+                COALESCE(SUM(CASE WHEN ${CREDIT_LOCAL} THEN prompt_tokens END), 0) AS pt,
+                COALESCE(SUM(CASE WHEN ${CREDIT_LOCAL} THEN completion_tokens END), 0) AS ct,
+                SUM(CASE WHEN ${CREDIT_LOCAL}
                           AND prompt_tokens IS NULL AND completion_tokens IS NULL
                          THEN 1 ELSE 0 END) AS untokened,
-                SUM(CASE WHEN ${SERVED_LOCAL} AND prompt_tokens = 0 THEN 1 ELSE 0 END) AS cached_prompt,
+                SUM(CASE WHEN ${CREDIT_LOCAL} AND prompt_tokens = 0 THEN 1 ELSE 0 END) AS cached_prompt,
                 SUM(CASE WHEN ${SERVED_LOCAL} AND COALESCE(caller, 'mcp') = 'panel' THEN 1 ELSE 0 END) AS panel_calls,
-                COALESCE(SUM(CASE WHEN ${SERVED_LOCAL} AND COALESCE(caller, 'mcp') = 'panel'
+                COALESCE(SUM(CASE WHEN ${CREDIT_LOCAL} AND COALESCE(caller, 'mcp') = 'panel'
                                   THEN COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0) END), 0) AS panel_tokens,
                 SUM(CASE WHEN used_cloud = 0 AND NOT (${SERVED_LOCAL}) THEN 1 ELSE 0 END) AS refusals,
                 MIN(CASE WHEN ${SERVED_LOCAL} THEN ts END) AS first_ts,
@@ -437,8 +438,8 @@ export async function queryLocalSavings(sinceTs?: number): Promise<LocalSavings 
         const byM = await client.execute({
             sql: `SELECT COALESCE(model, backend) AS model,
                          COUNT(*) AS calls,
-                         COALESCE(SUM(prompt_tokens), 0) AS pt,
-                         COALESCE(SUM(completion_tokens), 0) AS ct
+                         COALESCE(SUM(CASE WHEN ${CREDIT_LOCAL} THEN prompt_tokens END), 0) AS pt,
+                         COALESCE(SUM(CASE WHEN ${CREDIT_LOCAL} THEN completion_tokens END), 0) AS ct
                   FROM infer_metrics
                   ${where ? `${where} AND` : "WHERE"} ${SERVED_LOCAL}
                   GROUP BY COALESCE(model, backend)`,
@@ -525,7 +526,7 @@ export interface DailySavingsRow {
 }
 
 /**
- * Per-UTC-day aggregates of the same SERVED_LOCAL quantity the savings meter
+ * Per-UTC-day aggregates of the same calls and eligible tokens the savings meter
  * reports — the shape the savings-sync uploads.
  *
  * Absolute per-day values, not deltas: the uploader re-sends a trailing
@@ -533,24 +534,22 @@ export interface DailySavingsRow {
  * upload converges instead of double-counting. Same refusal exclusion as
  * queryLocalSavings — a synced figure must never be higher than the local one.
  */
-export async function queryDailyLocalSavings(sinceTs: number): Promise<DailySavingsRow[] | null> {
+export async function queryDailyLocalSavings(sinceTs: number, untilExclusive = Number.MAX_SAFE_INTEGER): Promise<DailySavingsRow[] | null> {
     try {
         await ensureTable();
         if (disabled || !client) return null;
-        const SERVED_LOCAL = `used_cloud = 0 AND backend <> 'refused'
-                              AND (gate_outcome IS NULL OR gate_outcome <> 'refused')`;
         const res = await client.execute({
             sql: `
             SELECT date(ts / 1000, 'unixepoch') AS day,
                    SUM(CASE WHEN ${SERVED_LOCAL} THEN 1 ELSE 0 END) AS local_calls,
                    SUM(CASE WHEN used_cloud = 1 THEN 1 ELSE 0 END) AS cloud_calls,
-                   COALESCE(SUM(CASE WHEN ${SERVED_LOCAL} THEN prompt_tokens END), 0) AS pt,
-                   COALESCE(SUM(CASE WHEN ${SERVED_LOCAL} THEN completion_tokens END), 0) AS ct
+                   COALESCE(SUM(CASE WHEN ${CREDIT_LOCAL} THEN prompt_tokens END), 0) AS pt,
+                   COALESCE(SUM(CASE WHEN ${CREDIT_LOCAL} THEN completion_tokens END), 0) AS ct
             FROM infer_metrics
-            WHERE ts >= ?
+            WHERE ts >= ? AND ts < ?
             GROUP BY date(ts / 1000, 'unixepoch')
             ORDER BY day`,
-            args: [Math.floor(sinceTs)],
+            args: [Math.floor(sinceTs), Math.floor(untilExclusive)],
         });
         return (res.rows as Array<Record<string, unknown>>).map((r) => ({
             day: String(r.day),

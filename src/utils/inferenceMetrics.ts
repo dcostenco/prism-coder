@@ -37,9 +37,7 @@ export interface InferenceSnapshot {
     totalCompletionTokens: number;
     totalTokens: number;
     avgLatencyMs: number;
-    /** Tokens handled by local Ollama instead of cloud — the honest routing metric.
-     *  Accumulated as submittedEst + completionTokens for every used_cloud=false call.
-     *  This is the "opportunity savings" — what would have gone to Claude/Synalux portal. */
+    /** Estimated eligible local volume. No observation of host acceptance or net savings. */
     cloudTokensSavedEst: number;
     /** The two halves of cloudTokensSavedEst, kept separately so the savings
      *  meter can show a prompt/completion split without deriving it by
@@ -183,6 +181,8 @@ export function recordInference(result: {
     mode?: string;
     ram_free_mb?: number;
     quality_gate_failed?: boolean;
+    output_origin?: "model" | "repaired" | "replaced";
+    edit_validation?: { status: "valid" | "invalid" | "unchecked" };
     /** §5.2 failure contract — structured terminal disposition. */
     gate_outcome?: { status: "success" | "degraded" | "refused"; reason?: string; served_anyway: boolean };
     /** Prior turns sent with the call, and which screen layer decided it.
@@ -210,9 +210,16 @@ export function recordInference(result: {
     // refusal reason — the serve-mode throw paths ledger directly at the
     // refusal site (makeReservedRefusal / backstop), so exactly one row
     // is written either way.
-    const gateOutcomeStr = result.gate_outcome
-        ? (result.gate_outcome.status === "degraded" ? "gate_failed_served" : result.gate_outcome.status)
-        : (result.quality_gate_failed ? "gate_failed_served" : undefined);
+    const gateOutcomeStr = result.gate_outcome?.status === "refused" ? "refused"
+        : result.quality_gate_failed || result.gate_outcome?.status === "degraded"
+            ? "gate_failed_served"
+        // A passing draft may still be replaced or found invalid before delivery.
+        : result.output_origin === "replaced" ? "replaced"
+        : result.edit_validation?.status === "invalid" ? "invalid_edit"
+        : result.edit_validation?.status === "unchecked" ? "unchecked_edit"
+        : process.env.PRISM_DRAFT_USAGE_ONLY === "1" && result.mode === "code" && !result.used_cloud ? "pending_review"
+        : result.gate_outcome?.status;
+    const eligible = !result.used_cloud && (gateOutcomeStr === undefined || gateOutcomeStr === "success");
     appendInferMetric({
         backend: result.backend,
         model: result.model_picked,
@@ -239,7 +246,7 @@ export function recordInference(result: {
     // cloudTokensSavedEst (the GATE 6 KPI: "improves only when local inference
     // replaces a cloud call"). Serve-mode refusals throw and never reach here,
     // so skipping keeps both modes' accounting identical.
-    if (result.backend === "refused") return;
+    if (result.backend === "refused" || gateOutcomeStr === "refused") return;
 
     const key = result.model_picked ?? result.backend;
 
@@ -267,7 +274,7 @@ export function recordInference(result: {
     promptTokensSubmittedEst += submittedEst;
     totalCompletionTokens += ct;
     totalLatencyMs += result.latency_ms;
-    if (!result.used_cloud) {
+    if (eligible) {
         cloudTokensSavedEst += submittedEst + ct;
         localPromptTokensEst += submittedEst;
         localCompletionTokens += ct;
@@ -277,12 +284,14 @@ export function recordInference(result: {
         // be read, so both are tracked rather than left implicit.
         if (evaluated === 0 && submittedEst > 0) localCallsEstimatedPrompt++;
         if (submittedEst === 0 && ct === 0) localCallsUntokened++;
+    }
+    if (!result.used_cloud) {
         const now = Date.now();
         if (localFirstTs === null) localFirstTs = now;
         localLastTs = now;
     }
 
-    const bump = (into: Record<string, ModelStats>) => {
+    const bump = (into: Record<string, ModelStats>, includeTokens = true) => {
         if (!into[key]) {
             into[key] = {
                 calls: 0,
@@ -293,13 +302,15 @@ export function recordInference(result: {
             };
         }
         into[key].calls++;
-        into[key].promptTokensEvaluated += evaluated;
-        into[key].promptTokensSubmittedEst += submittedEst;
-        into[key].completionTokens += ct;
+        if (includeTokens) {
+            into[key].promptTokensEvaluated += evaluated;
+            into[key].promptTokensSubmittedEst += submittedEst;
+            into[key].completionTokens += ct;
+        }
         into[key].totalLatencyMs += result.latency_ms;
     };
     bump(byModel);
-    if (!result.used_cloud) bump(byModelLocal);
+    if (!result.used_cloud) bump(byModelLocal, eligible);
 }
 
 export function getInferenceSnapshot(): InferenceSnapshot {
@@ -438,7 +449,7 @@ export function formatInferenceMetrics(compact = false): string {
         // Always emit on the first call (totalCalls===1) so short sessions (1–4 calls)
         // see at least one rollup. Otherwise emit every N calls as the rolling summary.
         if (snap.totalCalls !== 1 && snap.totalCalls % every !== 0) return "";
-        const savedStr = snap.cloudTokensSavedEst > 0 ? ` · ${snap.cloudTokensSavedEst.toLocaleString()} cloud tok saved` : "";
+        const savedStr = snap.localCalls > 0 ? ` · ${snap.cloudTokensSavedEst.toLocaleString()} eligible local tok (est.)` : "";
         return `📊 local ${snap.localCalls} (${snap.localPct}%) · cloud ${snap.cloudCalls} (${snap.cloudPct}%) · ~${snap.totalTokens.toLocaleString()} tok · avg ${snap.avgLatencyMs}ms${savedStr}`;
     }
 
@@ -450,8 +461,8 @@ export function formatInferenceMetrics(compact = false): string {
         : `  Prompt tokens: ${snap.promptTokensEvaluated.toLocaleString()}`;
 
     const savedLine = snap.cloudTokensSavedEst > 0
-        ? `  Cloud tokens saved (est.): ${snap.cloudTokensSavedEst.toLocaleString()} — token volume handled locally instead of cloud`
-        : `  Cloud tokens saved (est.): 0`;
+        ? `  Eligible local tokens (est.): ${snap.cloudTokensSavedEst.toLocaleString()} — net cloud savings unknown`
+        : `  Eligible local tokens (est.): 0`;
 
     const lines: string[] = [
         `\n📊 Delegation Metrics — local-model calls this session (not host model spend):`,

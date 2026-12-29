@@ -51,6 +51,11 @@ export interface OmlxTarget { readonly url: string; readonly model: string; read
 const credentials = new WeakMap<OmlxTarget, string>();
 /** The model IDs the server advertised when the target was detected (absent for a hand-built target). */
 const advertisedModels = new WeakMap<OmlxTarget, ReadonlySet<string>>();
+/** The configured base and alias are local policy inputs, never wire IDs or serialized metadata. */
+const configuredIds = new WeakMap<OmlxTarget, readonly string[]>();
+export function omlxModelIds(target: OmlxTarget): readonly string[] {
+    return configuredIds.get(target) ?? [target.model];
+}
 /** Whether the server advertised this model when the target was detected; undefined when that list is unknown. */
 export function omlxAdvertises(target: OmlxTarget, model: string): boolean | undefined {
     return advertisedModels.get(target)?.has(model);
@@ -424,11 +429,12 @@ async function connection(options: OmlxConnectionOptions) {
 }
 /** Exposed profile IDs resolve through persisted oMLX records, never name
  * heuristics. This observes request context only, not checkpoint qualification. */
-async function configuredContext(model: string, models: Record<string, any>, settings: Record<string, any>, directory: string): Promise<number> {
-    const matches: Record<string, any>[] = [];
+async function configuredContext(model: string, models: Record<string, any>, settings: Record<string, any>, directory: string) {
+    const ids = new Set([model]);
+    const matches: { id: string; base: Record<string, any> }[] = [];
     for (const [id, base] of Object.entries(models)) {
         if (base && typeof base === "object" && !Array.isArray(base)
-            && (model === id || (typeof base.model_alias === "string" && model === base.model_alias))) matches.push(base);
+            && (model === id || (typeof base.model_alias === "string" && model === base.model_alias))) matches.push({ id, base });
     }
     if (model.includes(":")) {
         let profileMatches = 0;
@@ -446,19 +452,25 @@ async function configuredContext(model: string, models: Record<string, any>, set
                 if (typeof name !== "string" || !PROFILE_NAME_PATTERN.test(name)) throw new OmlxError("omlx_profile_config_invalid");
                 const aliases = [id, ...(typeof base?.model_alias === "string" ? [base.model_alias] : [])];
                 if (!aliases.some(alias => model === `${alias}:${name}`)) continue;
+                for (const alias of aliases) ids.add(`${alias}:${name}`);
                 if (!base || typeof base !== "object" || Array.isArray(base)
                     || !record.settings || typeof record.settings !== "object" || Array.isArray(record.settings)) throw new OmlxError("omlx_profile_config_invalid");
                 const context = record.settings.max_context_window;
-                matches.push({ ...base, ...(context === undefined || context === null || context === "" ? {} : { max_context_window: context }) });
+                matches.push({ id, base: { ...base, ...(context === undefined || context === null || context === "" ? {} : { max_context_window: context }) } });
                 profileMatches++;
             }
         }
         if (!profileMatches) throw new OmlxError("omlx_profile_not_configured");
     }
     if (matches.length > 1) throw new OmlxError("omlx_profile_binding_ambiguous");
-    const context = matches[0]?.max_context_window ?? settings.sampling?.max_context_window;
+    const match = matches[0];
+    const context = match?.base.max_context_window ?? settings.sampling?.max_context_window;
     if (!Number.isInteger(context) || context <= 0) throw new OmlxError("omlx_context_unknown");
-    return context;
+    if (match) {
+        ids.add(match.id);
+        if (typeof match.base.model_alias === "string" && match.base.model_alias) ids.add(match.base.model_alias);
+    }
+    return { contextTokens: context as number, ids: Object.freeze([...ids]) };
 }
 function selectedModel(requestedModel: string | undefined, env: NodeJS.ProcessEnv, settings: Record<string, any>, profiles: Record<string, any>) {
     const models = profiles.models && typeof profiles.models === "object" ? profiles.models : {};
@@ -496,7 +508,7 @@ export async function detectOmlx(requestedModel?: string, options: OmlxConnectio
     const env = options.env ?? process.env;
     const { settings, profiles, apiKey, url, directory, managed } = await connection(options);
     const { model, models } = selectedModel(requestedModel, managed ? { ...env, OMLX_MODEL: undefined } : env, settings, profiles);
-    const contextTokens = await configuredContext(model, models, settings, directory);
+    const { contextTokens, ids } = await configuredContext(model, models, settings, directory);
     const probe = () => {
         const remaining = Math.min(PROBE_TIMEOUT_MS, (options.deadlineMs ?? Infinity) - Date.now());
         if (remaining <= 0 || options.signal?.aborted) throw new OmlxError("omlx_inspection_timeout");
@@ -525,6 +537,7 @@ export async function detectOmlx(requestedModel?: string, options: OmlxConnectio
             throw new OmlxError("omlx_model_not_advertised");
         }
         const target = createOmlxTarget(url, model, contextTokens, apiKey);
+        configuredIds.set(target, ids);
         advertisedModels.set(target, new Set(data.data.flatMap(entry => typeof entry?.id === "string" ? [entry.id] : [])));
         return target;
     } catch (error) {
@@ -538,7 +551,7 @@ export async function detectOmlx(requestedModel?: string, options: OmlxConnectio
 export async function detectOmlxImage(model: string, options: OmlxConnectionOptions = {}): Promise<OmlxTarget> {
     const { settings, profiles, apiKey, url, directory, managed } = await connection(options);
     const selected = selectedModel(model, managed ? { ...(options.env ?? process.env), OMLX_MODEL: undefined } : options.env ?? process.env, settings, profiles);
-    const configured = await configuredContext(selected.model, selected.models, settings, directory);
+    const { contextTokens: configured, ids } = await configuredContext(selected.model, selected.models, settings, directory);
     const fetchImpl = options.fetchImpl ?? fetch;
     const timeout = () => {
         const remaining = Math.min(PROBE_TIMEOUT_MS, (options.deadlineMs ?? Infinity) - Date.now());
@@ -560,8 +573,10 @@ export async function detectOmlxImage(model: string, options: OmlxConnectionOpti
         || !["images", "image_bytes", "total_image_bytes", "image_side", "image_pixels", "total_image_pixels"]
             .every(key => Number.isSafeInteger(limits[key]) && (limits[key] as number) > 0))
         throw new OmlxError("omlx_image_input_unavailable");
-    return createOmlxTarget(url, model, Math.min(configured, cap.context_tokens as number), endpoint.apiKey,
+    const target = createOmlxTarget(url, model, Math.min(configured, cap.context_tokens as number), endpoint.apiKey,
         limits as unknown as import("./omlxImages.js").OmlxImageLimits, cap.settings_sha256 as string);
+    configuredIds.set(target, ids);
+    return target;
 }
 
 class OmlxImageInputDisabledError extends OmlxError {}

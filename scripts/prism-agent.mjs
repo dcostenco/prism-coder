@@ -674,7 +674,8 @@ function typedAddresses(question) {
       // As typed, and with its closing punctuation taken off one character at a time.
       for (let form = typed, last = ""; form !== last; [last, form] = [form, form.replace(/\p{P}$/u, "")]) {
         const rest = form.replace(/^https?:\/\//i, "");
-        for (const start of /^https:/i.test(form) ? ["https://"] : ["https://", "http://"]) known.add(addressKey(start + rest));
+        const protocols = /^https:/i.test(form) ? ["https://"] : ["https://", "http://"];
+        for (const start of protocols) known.add(addressKey(start + rest));
       }
     }
   }

@@ -37,7 +37,7 @@ export const DECISION_MODULE_EXPORTS: readonly string[] = Object.freeze([
     // Factory prompt routing (darkfactory/promptRouting.ts)
     "factoryRequestGate", "factoryFileLimit", "factoryVerifyStated",
     // session_task_route (taskRouterHandler.ts, routerExperience.ts)
-    "taskRoute", "taskBoundary", "taskFollowUp", "taskExperienceFetch", "taskExperienceBias", "taskExperienceRoute", "taskVoteParse", "taskVote",
+    "taskHostId", "taskRoute", "taskBoundary", "taskFollowUp", "taskExperienceFetch", "taskExperienceBias", "taskExperienceRoute", "taskVoteParse", "taskVote",
     // the clinical quality check (clinicalQualityPolicy.ts) and query_memory_natural's web path (queryMemoryNaturalHandler.ts)
     "clinicalQualityGate", "clinicalPlanScaffold", "memoryBoundaryFallback", "memoryBoundaryAction", "memorySynthesisClinicalClause", "memoryInferRoute",
 ]);
@@ -77,6 +77,7 @@ export const DECISION_RESULT_CHECKS: Readonly<Record<string, (out: unknown) => b
     sizeClassOfBillions: (v: unknown) => v === null || oneOf("27b", "9b", "4b", "2b")(v),
     taskVoteParse: (v: unknown) => v === null || oneOf("claw", "host")(v),
     taskVote: (v: unknown) => isObj(v) && oneOf("claw", "host")(v.target) && isStrOrNull(v.recommended_tool),
+    taskHostId: isStrOrNull,
     taskRoute: (v: unknown) => isObj(v) && oneOf("claw", "host")(v.target) && isFinite(v.confidence) && isFinite(v.complexity_score)
         && isStr(v.rationale) && isBool(v.needs_history) && isStrOrNull(v.recommended_tool),
     taskExperienceRoute: (v: unknown) => v === null || (isObj(v) && oneOf("claw", "host")(v.target) && isFinite(v.confidence)

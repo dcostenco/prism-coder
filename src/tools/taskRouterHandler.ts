@@ -208,6 +208,47 @@ async function sessionTaskRouteScoped(
   // A configured host role is a handoff, never a local second-opinion run.
   const { readExecutionAssignments, configuredHostProfiles } = await import("../utils/executionRoles.js");
   try {
+    if (args.task_role) {
+      const route = computeRoute(args);
+      if (route._hardHostBoundary) {
+        const { _hardHostBoundary, _rawComposite, _boundedHighComplexity, _minimumComplexity, ...shown } = route;
+        return { content: [{ type: "text", text: JSON.stringify({ ...shown, target: "host", recommended_tool: null, executed: false }) }] };
+      }
+      const { TASK_HOSTS_KEY, parseTaskHosts, selectTaskHost } = await import("../utils/taskHostRoles.js");
+      const role = args.task_role;
+      const author = args.author_provider?.trim().toLowerCase();
+      const [stored, hosts] = await Promise.all([
+        getSetting(TASK_HOSTS_KEY, "{}", { fresh: true }),
+        configuredHostProfiles(),
+      ]);
+      const assignments = parseTaskHosts(JSON.parse(stored));
+      const host = selectTaskHost(assignments, hosts, role, author);
+
+      let rationale: string;
+      if (host) {
+        rationale = `Selected the configured host profile for ${role}. Nothing was executed.`;
+      } else if (!assignments[role]) {
+        rationale = `Unavailable: no host is assigned to ${role}. Continue in the current host.`;
+      } else if (role === "second_opinion") {
+        rationale = "Unavailable: a second opinion requires a known author_provider and an available assigned host from a different provider.";
+      } else {
+        rationale = `Unavailable: the host assigned to ${role} is not currently configured. Continue in the current host.`;
+      }
+
+      const body = {
+        target: "host",
+        confidence: route.confidence,
+        complexity_score: route.complexity_score,
+        recommended_tool: null,
+        needs_history: looksLikeFollowUp(args.task_description),
+        executed: false,
+        task_role: role,
+        ...(author !== undefined && { author_provider: author }),
+        rationale,
+        ...(host && { host_profile: host }),
+      };
+      return { content: [{ type: "text", text: JSON.stringify(body) }], isError: false };
+    }
     const assignment = (await readExecutionAssignments()).coder;
     if (assignment?.runtime === "host") {
       const profile = (await configuredHostProfiles()).find(p => p.id === assignment.profile);

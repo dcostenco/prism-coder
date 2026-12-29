@@ -263,3 +263,44 @@ describe("dashboard local coding actions", () => {
         expect((await (await fetch(f.base + "/api/local-coding")).json()).settings).toEqual({ backend: "auto", source: "existing" });
     });
 });
+
+it("stores extra task roles independently, rejects stale and unavailable profiles", async () => {
+    const { getSetting, setSetting } = await import("../../src/storage/configStorage.js");
+    const { localAiSnapshot } = await import("../../src/dashboard/localAiActions.js");
+    const id = "a".repeat(64);
+    const legacy = JSON.stringify({ coder: { runtime: "auto" } });
+    await setSetting("execution_roles_v1", legacy);
+    const f = await fixture({ snapshot: localAiSnapshot, hostProfiles: async () =>
+        [{ id, provider: "example", model: "fixture", effort: "high", status: "configured" }] });
+    const read = async () => (await fetch(f.base + "/api/local-coding")).json();
+    const before = await read();
+    const path = "/api/local-coding/task-hosts";
+    const body = { assignments: { complex_coder: id }, revision: before.revisions.taskHosts };
+    expect((await f.post(path, body, "https://other.invalid")).status).toBe(403);
+    expect((await f.post(path, body)).status).toBe(200);
+    const after = await read();
+    expect(after.taskHosts).toEqual(body.assignments);
+    expect(after.revisions.roles).toBe(before.revisions.roles);
+    expect(await getSetting("execution_roles_v1", "")).toBe(legacy);
+    expect((await f.post(path, { ...body, assignments: {} })).status).toBe(409);
+    const revision = after.revisions.taskHosts;
+    expect((await f.post(path, { assignments: { critical_coder: "b".repeat(64) }, revision })).status).toBe(400);
+    expect((await read()).taskHosts).toEqual(body.assignments);
+});
+
+it("blocks coder-only reviewer smoke checks before inference", async () => {
+    const { mkdir, mkdtemp, writeFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const home = await mkdtemp(join((await import("node:os")).tmpdir(), "smoke-"));
+    const dir = join(home, ".prism-mcp", "local-code");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "coding-roles.json"), JSON.stringify({ coder_only: ["fixture"] }), { mode: 0o600 });
+    vi.stubEnv("HOME", home);
+    try {
+        const infer = vi.fn();
+        const f = await fixture({ infer, settings: async () => ({ backend: "ollama", source: "existing", models: { ollama: { reviewer: "fixture" } } }) });
+        expect(await (await f.post("/api/local-coding/test", { backend: "ollama", purpose: "reviewer" })).json())
+            .toMatchObject({ status: "blocked", reason: "coder_only_review_refused" });
+        expect(infer).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+});

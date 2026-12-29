@@ -1,5 +1,5 @@
 /**
- * Local-serving meter — what prism's routing actually displaced, in tokens.
+ * Local-serving meter — estimated eligible token volume.
  *
  * The counters existed (utils/inferenceMetrics.ts, storage/inferMetricsLedger.ts)
  * but only surfaced as a footer on prism_infer responses and a raw dump from
@@ -21,7 +21,7 @@
  * money, the honest shape is them supplying their own rate — prism rendering
  * the user's number, never asserting one.
  *
- * Everything here understates rather than overstates. See the caveat block in
+ * See the caveat block in
  * the rendered output; the counters behind it live in LocalSavings.
  */
 
@@ -115,27 +115,13 @@ export function caveatsFor(s: LocalSavings): string[] {
     return out;
 }
 
-/**
- * The basis statement under the headline. Two independent cautions apply to the
- * same number, on different axes, and stating them unreconciled reads as a
- * contradiction ("upper bound" three lines above "the real total is higher").
- * So the axes are named explicitly:
- *
- *   - token axis — measured views are a floor (undercounts listed when
- *     present); the session view includes estimates and is not a floor.
- *   - displacement axis — whether every locally-served call would really have
- *     gone to the cloud is an assumption prism cannot observe, and it bounds
- *     the claim from above.
- */
 function basisLine(s: LocalSavings): string {
-    const tokenClause = s.local_calls_with_estimated_prompt > 0
-        ? "the token count includes estimated prompt tokens for KV-cache hits, so it can sit above or below the measured figure"
-        : "the token count is measured — a floor, with known undercounts listed when present";
-    const volumeWord = s.local_calls_with_estimated_prompt > 0 ? "roughly" : "at least";
-    return "Counts tokens a local model handled instead of your cloud model. " +
-        `On the token axis, ${tokenClause}. On the displacement axis, prism cannot observe the call ` +
-        "your host would have made, so whether all of it would have hit the cloud is an assumption. " +
-        `Read it as: at most this much displacement, of ${volumeWord} this token volume.`;
+    const basis = s.local_calls_with_estimated_prompt > 0
+        ? "This count includes estimates for cached prompts."
+        : "Counts use recorded tokens and may omit unreported usage.";
+    return `${basis} Failed quality checks receive zero token credit. ` +
+        "Older records without a quality result still count. Net cloud savings are unknown. " +
+        "Prism cannot measure the work your host would have done or how many tokens it used to review a draft.";
 }
 
 export interface SavingsRender {
@@ -199,7 +185,7 @@ export function renderSavings(s: LocalSavings, period: SavingsPeriod, customDays
         lines.push("  No calls served locally yet.");
         lines.push(period === "session"
             ? "  Delegate work with prism_infer, or use session_task_route to pick targets automatically."
-            : "  Once prism starts serving locally, displaced token volume shows up here.");
+            : "  Eligible tokens will appear here after a local call.");
         lines.push(...followupLines(s.followups));
         return { text: lines.join("\n"), data: { ...s, period } };
     }
@@ -209,7 +195,7 @@ export function renderSavings(s: LocalSavings, period: SavingsPeriod, customDays
 
     const estMark = s.local_calls_with_estimated_prompt > 0 ? " (est.)" : "";
     lines.push("");
-    lines.push(`  ~${abbreviate(s.local_total_tokens)}${estMark} tokens kept off your cloud model`);
+    lines.push(`  ~${abbreviate(s.local_total_tokens)}${estMark} eligible local tokens`);
     lines.push(`  ${fmt(s.local_calls)} call(s) served locally of ${fmt(totalRouted)} routed (${localPct}%)`);
     lines.push(`  Breakdown: ${fmt(s.local_prompt_tokens)} prompt + ${fmt(s.local_completion_tokens)} completion`);
 

@@ -1276,7 +1276,7 @@ scmCmd
 // would be fabricated.
 program
   .command('savings')
-  .description('Show token volume displaced by local serving (all time by default)')
+  .description('Show eligible local tokens and call counts (all time by default)')
   .option('-p, --period <period>', 'Window: all | month | week | session', 'all')
   .option('-d, --days <n>', 'Custom trailing window in days (overrides --period)')
   .option('--team', 'Show the team roll-up from the portal (if your plan includes it; members who opted in)')

@@ -20,10 +20,11 @@
  * tier gating, and HIPAA audit are enforced in one place.
  */
 
+import { editValidationSchema, summarizeEdits, type EditValidation, type TargetCheck } from "../utils/editValidation.js";
 import { ownedOmlxGenerate, recoverOwnedOmlx, validateOmlxRequestEnvelope } from "../utils/omlxOwned.js";
 import { approvedHostTask, consumeHostExecution, HostAuthorizationError, hostTaskResponse, hostTasksRequired, prepareHostTask, snapshotHostTask } from "../utils/hostTasks.js";
 import { validateOmlxImageInput } from "../utils/omlxImages.js";
-import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelTarget, omlxGenerationStarted, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
+import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelIds, omlxModelTarget, omlxGenerationStarted, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
 import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options, unloadServedOmlxModels } from "../utils/omlxLayer1.js";
 import { servedModelKeptLoaded } from "../utils/keepLoadedUnload.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, OMLX_CLASSIFIER_RAW_REASONS, OMLX_CLASSIFIER_RESIDUAL, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
@@ -69,6 +70,7 @@ import {
 import {
     applyDeterministicCodingRepairs,
     buildCodingRepairPrompt,
+    describeEditTargets,
     passesCodingQualityGate,
 } from "../utils/codingQualityPolicy.js";
 import { checkInputSafety, checkOutputSafety, crisisReplyIfAny } from "../utils/safetyGate.js";
@@ -95,7 +97,7 @@ import { LOCAL_IMAGE_ERRORS, LOCAL_IMAGE_SELECTION_MS, localImageRequestProblem,
 import { readOllamaFootprint, recordOllamaFootprint, selectedOllamaCodingModel } from "../utils/ollamaCodingModels.js";
 import { withSavedCoderThinking, type CoderThinking } from "../utils/localCodingThinking.js";
 import { LOCAL_CODING_SELECTION_MS, selectUnassignedCodingModel } from "../utils/localCodingModelSelection.js";
-import { configuredHostProfiles, type HostProfile } from "../utils/executionRoles.js";
+import { coderOnlyReviewBlocked, readCoderOnlyModels, configuredHostProfiles, type HostProfile } from "../utils/executionRoles.js";
 import { getDriftGeneration } from "../session/sessionContext.js";
 import {
     DEFAULT_PRISM_ROUTE_TOOLS,
@@ -542,6 +544,8 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
     properties: {
         // Added by the server's dispatch, not by the handler: the overdue or untracked drift line, when one is due.
         drift_reminder: { type: "string" },
+        edit_validation: editValidationSchema,
+        source_event_id: { type: "string" },
         output: { type: "string" },
         backend: { type: "string" },
         model_picked: { type: ["string", "null"] },
@@ -2339,6 +2343,7 @@ export interface PrismInferResult {
      *  answer is as the cloud returned it. Absent when `output` is empty. `attempts` does not record every one of
      *  these, so a caller that must not grade Prism's text reads this field. */
     output_origin?: OutputOrigin;
+    edit_validation?: EditValidation;
     /** The report-only groups of the clinical-floor policy that fire on the request (report-only; they never refuse). Absent when none fires. */
     floor_report_only?: string[];
     /** The policy state each safety decision of this request saw, stamped when the decision was made (g1, floor, classifier read, output check). */
@@ -2371,6 +2376,8 @@ export interface PrismInferResult {
  * Accepts injected dependencies so tests can mock Ollama / synalux.
  */
 export interface InferDeps {
+    /** Optional local diagnostic, invoked after all output transformations. */
+    inspectEdits?: (output: string) => readonly TargetCheck[] | undefined;
     localOnly?: boolean;
     /** Available only on new requests with auto-attached project memory. */
     fitProjectSystem?: PreparedInferArgs["fitProjectSystem"];
@@ -2550,6 +2557,18 @@ export async function runInfer(args: PrismInferArgs, deps: InferDeps, context?: 
         try { result = await runInferScoped(args, deps, context, started); } catch (e) {
             if (!(e instanceof DecisionModuleUnavailable)) throw e;
             result = decisionUnavailableHandoff(args, deps, started);
+        }
+        if (args.mode === "code" && result.output && result.output_origin !== "replaced") {
+            try {
+                const checks = deps.inspectEdits?.(result.output);
+                if (checks) result.edit_validation = summarizeEdits(checks);
+                else if (!result.edit_validation && /^<<<<<<< FILE /m.test(result.output) && /^Files that may change: /m.test(args.prompt)) {
+                    // A provider fallback may not have been through the local parser.
+                    result.edit_validation = summarizeEdits(describeEditTargets(result.output));
+                }
+            } catch {
+                result.edit_validation = summarizeEdits([]);
+            }
         }
         // Read while the operation's snapshot is still in force: a policy that lands while the call runs belongs to the next one,
         // and the structured result must not report it (also for a refusal or a hand-off). Kept beside the result, not on it.
@@ -3379,6 +3398,22 @@ async function runInferAfterInputSafety(args: PrismInferArgs, deps: InferDeps, t
 
 async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, temperature: number, image: { model: string; deadline: number } | undefined, cloudOnly: boolean, trail: FallbackTrail): Promise<PrismInferResult> {
     const codingTask = deps.codingToolEvidence?.task ?? args.prompt;
+    // Keep observations local to one draft. Never run a parser again just to build the advisory.
+    const observed = new Map<string, Pick<TargetCheck, "status" | "reason">>();
+    let checkedOutput: string | undefined;
+    function checkCode(output: string) {
+        observed.clear();
+        checkedOutput = output;
+        return passesCodingQualityGate(codingTask, output, observed);
+    }
+    async function serveLocal(...params: Parameters<typeof applyVerification>) {
+        const served = await applyVerification(...params);
+        if (served.output && served.output === checkedOutput && served.output_origin !== "replaced" &&
+            /^Files that may change: /m.test(codingTask) && /^<<<<<<< FILE /m.test(served.output)) {
+            served.edit_validation = summarizeEdits(describeEditTargets(served.output, observed));
+        }
+        return served;
+    }
     const compactionSignal = deps.requireConfirmedLocalExhaustion ? deps.executionSignal : undefined;
     compactionSignal?.throwIfAborted();
     // ── Entitlement enforcement ──────────────────────────────────
@@ -3632,6 +3667,20 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             gate_outcome: { status: "success", served_anyway: false } });
     }
 
+    // Read once per local review, after saved assignments and explicit overrides resolve.
+    let restricted: ReadonlySet<string> | undefined;
+    if (args.local_role === "reviewer") {
+        try { restricted = await readCoderOnlyModels(); }
+        catch {
+            if (wantReport) return refusedResult("coding_roles_unavailable");
+            throw new Error("prism_infer: coding_roles_unavailable");
+        }
+    }
+    const blockedReviewer = (id?: string) => restricted !== undefined && coderOnlyReviewBlocked(restricted, id);
+    if (blockedReviewer(image?.model ?? args.local_model)) {
+        if (wantReport) return refusedResult("coder_only_review_refused");
+        throw new Error("prism_infer: coder_only_review_refused");
+    }
     // Discover which tags Ollama actually has + which are already warm.
     // Already-loaded models don't need RAM headroom — they're reusing
     // memory Ollama allocated previously.
@@ -3643,7 +3692,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
     const tuning: LocalCodingTuning = deps.omlxPlan?.tuning ?? LOCAL_CODING_TUNING_DEFAULTS;
     const reserveBytes = effectiveReserveBytes(tuning.reserveBytes);
     const candidateModels: string[] = !image && omlxRuntime && args.local_model && args.local_fallback_models?.length
-        ? [args.local_model, ...args.local_fallback_models.filter(id => id !== args.local_model)] : [];
+        ? [args.local_model, ...args.local_fallback_models.filter(id => id !== args.local_model && !blockedReviewer(id))] : [];
     const fallbackActive = candidateModels.length > 1;
     let candidateIndex = 0;
     let primaryReason: string | undefined;
@@ -3727,6 +3776,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     : error instanceof OmlxError ? error.reason : "omlx_detection_unavailable";
                 return { reason, detection: true };
             }
+            if (restricted?.size && omlxModelIds(target).some(blockedReviewer)) return { reason: "coder_only_review_refused", detection: true };
             const systemBudget = target.contextTokens - localMaxTokens - reserveTokens - requestBytes;
             let system = originalSystem, refit = false;
             let systemBytes = systemSize(originalSystem ?? defaultTextSystem());
@@ -4674,6 +4724,10 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
             // produces from a HF repo). resolveOllamaName returns the actual
             // name Ollama knows so /api/generate finds the model.
             const ollamaName = omlxTarget ? omlxTarget.model : selectedOllama ? selectedOllama.tag : resolveOllamaName(tier.tag, installed);
+            if (blockedReviewer(ollamaName)) {
+                if (wantReport) return refusedResult("coder_only_review_refused");
+                throw new Error("prism_infer: coder_only_review_refused");
+            }
             if (!omlxTarget && !installed.has(ollamaName)) {
                 attempts.push({ tier: tier.tag, reason: "not_pulled" });
                 continue;
@@ -4875,7 +4929,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                 // Quality gate — all modes. Route uses mode-aware empty floor (length===0).
                 let gate = passesQualityGate(output, thinkOnly, result.doneReason, mode, gateOptions);
                 if (gate.pass && mode === "code") {
-                    gate = passesCodingQualityGate(codingTask, output);
+                    gate = checkCode(output);
                 }
 
                 // Clinical structural check runs in EVERY mode. A behaviour plan
@@ -4926,7 +4980,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                             thinkOnly = retriedStrip.thinkOnly;
                             output = stripped;
                             gate = mode === "code"
-                                ? passesCodingQualityGate(codingTask, output)
+                                ? checkCode(output)
                                 : retriedGate;
                         }
                     }
@@ -4958,7 +5012,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                         outputRepaired = true;
                         gate = passesQualityGate(output, false, result.doneReason, mode, gateOptions);
                         if (gate.pass) {
-                            gate = passesCodingQualityGate(codingTask, output);
+                            gate = checkCode(output);
                         }
                         attempts.push({
                             tier: tier.tag,
@@ -5009,7 +5063,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                                 mode,
                             );
                             const repairedGate = repairedGenericGate.pass
-                                ? passesCodingQualityGate(codingTask, repairedStripped.stripped)
+                                ? checkCode(repairedStripped.stripped)
                                 : repairedGenericGate;
                             result = repaired;
                             outputRepaired = true;
@@ -5147,7 +5201,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
                     debugLog(`[prism_infer] quality gate FAIL (${gate.reason}) — no cloud, serving local`);
                 }
 
-                return await applyVerification(output, gatedArgs, deps, {
+                return await serveLocal(output, gatedArgs, deps, {
                     backend: omlxTarget ? "omlx" : ollamaBackendLabel(tier.tag, tierSizeClass(tier)),
                     model_picked: tier.tag,
                     ram_free_mb: ramFreeMb,
@@ -5239,7 +5293,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         debugLog(`[prism_infer] cloud failed, serving gate-failed local draft from ${localDraft.tier}`);
         // The draft's model is the one whose answer is served, whatever tier answered after it.
         if (localDraft.model) trail.answerModel = localDraft.model;
-        return await applyVerification(localDraft.output, gatedArgs, deps, {
+        return await serveLocal(localDraft.output, gatedArgs, deps, {
             backend: ollamaBackendLabel(localDraft.tier),
             model_picked: localDraft.tier,
             ram_free_mb: ramFreeMb,
@@ -5550,6 +5604,9 @@ export function inferResponseHeader(
         ` latency=${result.latency_ms}ms` +
         ` used_cloud=${result.used_cloud}` +
         tokenStr +
+        (result.edit_validation ? ` edit_validation=${result.edit_validation.status}` +
+            result.edit_validation.targets.filter(t => t.status !== "valid").slice(0, 5)
+                .map(t => ` target[${t.id}]=${t.reason}`).join("") : "") +
         // What this call actually carried, on every response including zero.
         // A caller that meant to send history and did not must be able to see
         // that here; omitting the zero is what made the failure silent.
@@ -5596,6 +5653,9 @@ export function inferStructuredResult(result: PrismInferResult): Record<string, 
     const structured: Record<string, unknown> = {};
     for (const field of STRUCTURED_INFER_FIELDS) {
         if (result[field] !== undefined) structured[field] = result[field];
+    }
+    if (result.edit_validation && result.output && result.output_origin !== "replaced") {
+        structured.edit_validation = summarizeEdits(result.edit_validation.targets);
     }
     structured.attempts = result.attempts.map(({ tier, reason }) => ({ tier, reason }));
     // Which policy bytes this device ran with: the pin, where the policy in force came from, and whether one is loaded.
@@ -5795,7 +5855,10 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
                 // for the host to show the user.
                 ...(result.next_step ? [{ type: "text" as const, text: `Next step: ${result.next_step}` }] : []),
             ],
-            structuredContent: inferStructuredResult(result),
+            structuredContent: {
+                ...inferStructuredResult(result),
+                ...(!result.used_cloud && (result.backend === "omlx" || result.backend.startsWith("ollama-")) ? { source_event_id: requestId } : {}),
+            },
         };
     } catch (err) {
         // A failure after generation started was thrown: its unloads are recorded on a row of their own.

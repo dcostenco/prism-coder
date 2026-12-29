@@ -211,7 +211,7 @@ describe('no-currency guard is not vacuous', () => {
 
   it('accepts the legitimate token vocabulary', () => {
     for (const ok of [
-      '~510K tokens kept off your cloud model',
+      '~510K eligible local tokens',
       '461,400 prompt + 48,400 completion',
       '53 call(s) served locally of 58 routed (91%)',
       'at most this much displacement, of at least this token volume',
@@ -225,16 +225,13 @@ describe('rendering', () => {
   const render = async (period: SavingsPeriod = 'all') =>
     renderSavings((await queryLocalSavings())!, period).text;
 
-  it('states both axes of the basis without contradicting itself', async () => {
-    // The basis must not say "upper bound" three lines above "the real total
-    // is higher" about the same number. It names the axes: measured tokens are
-    // a floor; displacement is the upper-bound assumption.
+  it('separates measurable usage from unknown net savings', async () => {
     await appendInferMetricBatch([local()]);
     const text = await render();
-    expect(text).toMatch(/token count is measured — a floor/i);
-    expect(text).toMatch(/prism cannot observe the call your host would have made/i);
-    expect(text).toMatch(/at most this much displacement, of at least this token volume/i);
-    expect(text).not.toMatch(/upper bound on displacement/i); // the old unreconciled phrasing
+    expect(text).toContain('Failed quality checks receive zero token credit');
+    expect(text).toContain('Net cloud savings are unknown');
+    expect(text).toContain('Older records without a quality result');
+    expect(text).not.toMatch(/at most this much displacement|kept off your cloud model/i);
   });
 
   it('reports tokens and never a currency figure', async () => {
@@ -244,7 +241,7 @@ describe('rendering', () => {
     // regression, not a feature.
     await appendInferMetricBatch([local({ prompt_tokens: 4_000_000, completion_tokens: 1_000_000 })]);
     const text = await render();
-    expect(text).toMatch(/tokens kept off your cloud model/i);
+    expect(text).toMatch(/eligible local tokens/i);
     assertNoCurrency(text);
   });
 
@@ -259,7 +256,7 @@ describe('rendering', () => {
   it('guides the user instead of showing a bare zero when nothing ran', async () => {
     const text = await render();
     expect(text).toMatch(/No calls served locally yet/i);
-    expect(text).not.toMatch(/tokens kept off/i);
+    expect(text).not.toMatch(/eligible local tokens/i);
   });
 
   it('abbreviates large token counts without inventing precision', () => {
@@ -326,22 +323,22 @@ describe('session view', () => {
     expect(s.local_prompt_tokens).toBeGreaterThan(1_000); // the estimate, not the measured 0
 
     const text = renderSavings(s, 'session').text;
-    expect(text).toMatch(/\(est\.\) tokens kept off your cloud model/);
+    expect(text).toMatch(/\(est\.\) eligible local tokens/);
     expect(text).toMatch(/ESTIMATED from prompt text rather than measured/);
     expect(text).toMatch(/can sit above or below the month\/all views/);
     // The measured-floor claim must NOT appear when the number is an estimate.
     expect(text).not.toMatch(/a floor/i);
-    expect(text).toMatch(/of roughly this token volume/);
+    expect(text).toContain("Net cloud savings are unknown");
   });
 
-  it('keeps the measured-floor wording when no session call was estimated', () => {
+  it('reports the measured count when no session call was estimated', () => {
     recordInference({ backend: 'ollama-9b', model_picked: 'fixture-coder:lg', used_cloud: false,
       latency_ms: 100, prompt_tokens: 800, completion_tokens: 200 });
     const s = sessionSavings();
     expect(s.local_calls_with_estimated_prompt).toBe(0);
     const text = renderSavings(s, 'session').text;
     expect(text).not.toMatch(/\(est\.\)/);
-    expect(text).toMatch(/a floor/i);
+    expect(text).toContain("Counts use recorded tokens");
   });
 
   it('counts session calls that recorded no tokens at all', () => {
@@ -515,4 +512,24 @@ describe('follow-ups: every history row is counted exactly once', () => {
     expect(f.refused_by_layer).toEqual({ prompt: 1 });
     expect(f.served_local + f.refused + f.refused_by_plan + f.cloud).toBe(4);
   });
+});
+
+it('excludes failed tokens across historical, per-model, panel and daily estimates while retaining calls', async () => {
+  const { queryDailyLocalSavings } = await import('../src/storage/inferMetricsLedger.js');
+  await appendInferMetricBatch([
+    local({ caller: 'panel', prompt_tokens: 1081, completion_tokens: 1024, gate_outcome: 'gate_failed_served' }),
+    local({ gate_outcome: 'degraded' }),
+    local({ gate_outcome: 'success', prompt_tokens: 8, completion_tokens: 5 }),
+  ]);
+  const s = await queryLocalSavings();
+  expect(s).toMatchObject({ local_calls: 3, excluded_refusals: 0, local_total_tokens: 13,
+    panel_local_tokens: 0, by_model: { 'fixture-coder:lg': { calls: 3, prompt_tokens: 8, completion_tokens: 5 } } });
+  expect(await queryDailyLocalSavings(0)).toMatchObject([{ local_calls: 3, local_prompt_tokens: 8, local_completion_tokens: 5 }]);
+});
+
+it('excludes failed estimated prompts without hiding the call from the session', () => {
+  recordInference({ backend: 'omlx', model_picked: 'fixture', used_cloud: false,
+    latency_ms: 10, quality_gate_failed: true, prompt_text: 'x'.repeat(100), completion_tokens: 14 });
+  expect(sessionSavings()).toMatchObject({ local_calls: 1, local_total_tokens: 0,
+    local_calls_with_estimated_prompt: 0, by_model: { fixture: { calls: 1, prompt_tokens: 0, completion_tokens: 0 } } });
 });

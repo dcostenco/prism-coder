@@ -1,7 +1,12 @@
+import { TASK_ROLES, type TaskRole } from "../utils/taskHostRoles.js";
 import { OMLX_SETUP_MODELS, OMLX_SETUP_SOURCE_URL, OMLX_UPSTREAM_RELEASES_URL } from "../utils/omlxSetup.js";
 import { localImagePanelHTML, localImageScript } from "./localImageUI.js";
 import { localCodingFallbackPanelHTML, localCodingFallbackScript } from "./localCodingFallbackUI.js";
 import { localSectionScript } from "./localSectionLifecycle.js";
+const taskLabels: Record<TaskRole, string> = {
+    complex_coder: "Complex coding", critical_coder: "Critical coding",
+    milestone_reviewer: "Milestone review", second_opinion: "Independent second opinion",
+};
 const LOCAL_AI_RESULT_COPY = {
     reference: "Reference facts", observations: "AI observations",
     note: "AI output is not verified against the reference.", unavailable: "Reference information unavailable for this response.",
@@ -36,6 +41,14 @@ export function localCodingPanelHTML(): string {
         <p class="setting-desc">Auto follows the local preferences and plan fallback policy. Exact local choices never switch backend or cloud, and a task that names its own model never switches model. A saved oMLX role model may fall back to its listed fallback models, below, before any generation has started. Synalux-managed cloud uses your Synalux plan. Developer subscriptions do not supply API credits.</p>
         <button class="skill-save-btn" id="execution-role-save" type="submit" disabled>Save execution roles</button>
         <p class="setting-desc" id="execution-role-status" aria-live="polite"></p>
+      </form>
+      <form id="task-hosts-form" onsubmit="saveTaskHosts(event)" style="display:grid;gap:12px;margin-top:18px">
+        <h4 style="margin:0">Task-specific host profiles</h4>
+        <p class="setting-desc">The coder and reviewer above handle routine work. These choices apply when the caller requests a specific role. Choosing a profile does not start a model.</p>
+        ${TASK_ROLES.map(role => `<label class="setting-label" for="task-host-${role}">${taskLabels[role]}</label><select class="setting-select" id="task-host-${role}" style="width:100%;min-width:0" disabled></select>`).join("")}
+        <p class="setting-desc">A second opinion requires a different provider from the author.</p>
+        <button class="skill-save-btn" id="task-hosts-save" type="submit" disabled>Save task profiles</button>
+        <p class="setting-desc" id="task-hosts-status" aria-live="polite"></p>
       </form>
       <form id="local-coding-form" onsubmit="saveLocalCoding(event)" style="display:grid;gap:14px;margin-top:18px">
         <label class="setting-label" for="local-coding-backend">Preferred coding backend</label>
@@ -202,6 +215,51 @@ function saveExecutionRoles(event) {
     var assignments = {};
     ['coder','reviewer'].forEach(function(role) { assignments[role] = JSON.parse(document.getElementById('execution-role-' + role).value); });
     return localSectionSave('roles', assignments, localRolesValue(assignments.coder, assignments.reviewer));
+}
+var taskHostRoles = ${JSON.stringify(TASK_ROLES)};
+function taskHostValue(choices) {
+    return JSON.stringify(taskHostRoles.map(function(role) { return choices[role] || ''; }));
+}
+function saveTaskHosts(event) {
+    event.preventDefault();
+    var choices = {};
+    taskHostRoles.forEach(function(role) {
+        var value = document.getElementById('task-host-' + role).value;
+        if (value) choices[role] = value;
+    });
+    return localSectionSave('taskHosts', choices, taskHostValue(choices));
+}
+function defineTaskHosts() {
+    localSectionDefine('taskHosts', {
+        form:'task-hosts-form', status:'task-hosts-status', path:'/task-hosts', field:'assignments',
+        invalid:function(data) { return !!data.taskHostsInvalid; },
+        stored:function(data) { return taskHostValue(data.taskHosts || {}); },
+        note:function(data) {
+            if (data.taskHostsInvalid) return 'Saved task profiles could not be read. Choose profiles and save again.';
+            if (!data.executionCatalog || !data.executionCatalog.hosts) return 'Host profiles could not be read.';
+            return data.executionCatalog.hosts.length ? '' : 'No host profiles configured.';
+        },
+        render:function(data, held) {
+            var hosts = data.executionCatalog && data.executionCatalog.hosts;
+            taskHostRoles.forEach(function(role) {
+                var select = document.getElementById('task-host-' + role);
+                var id = held ? select.value : (data.taskHosts || {})[role] || '';
+                select.textContent = '';
+                select.add(new Option('Unassigned', ''));
+                (hosts || []).forEach(function(host) {
+                    select.add(new Option(host.provider + ' · ' + host.model + (host.effort ? ' · ' + host.effort : ''), host.id));
+                });
+                select.value = id;
+                if (id && select.selectedIndex < 0) select.add(new Option('Unavailable saved profile', id, false, true));
+            });
+            document.getElementById('task-hosts-form').hidden = !(data.revisions && data.revisions.taskHosts);
+        },
+        controls:function() {
+            var disabled = localSectionDisabled('taskHosts') || !localSections.taskHosts.version;
+            taskHostRoles.forEach(function(role) { document.getElementById('task-host-' + role).disabled = disabled; });
+            document.getElementById('task-hosts-save').disabled = disabled;
+        }
+    });
 }
 function localCodingGiB(bytes) { return (bytes / Math.pow(1024, 3)).toFixed(1) + ' GiB'; }
 function localAvailableRamText(bytes) {
@@ -395,5 +453,5 @@ function testLocalAi() {
         } else if (data.output) result.textContent += localAiTestCopy.response + data.output;
     }).catch(function(error) { if (sequence === localAiTestSequence) { clearLocalAiImageResult(); result.textContent = localAiTestCopy.failed + error.message; } }).then(function() { button.disabled = false; });
 }
-` + localSectionScript() + localCodingFallbackScript() + localImageScript() + "localDefineSections();\n";
+` + localSectionScript() + localCodingFallbackScript() + localImageScript() + "localDefineSections(); defineTaskHosts();\n";
 }

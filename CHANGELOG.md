@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.5 — 2026-12-28
+
+- **Edit checks.** Prism uses the target filename to distinguish TypeScript and JavaScript imports
+  from Python code in edit blocks. The offline checker can also check complete Python, Swift,
+  Bash and PostgreSQL files with the corresponding tools configured. An unchecked result means
+  the checker could not establish syntax validity. Keep running your project tests.
+- **Local usage.** `inference_metrics` shows raw usage. `local_savings` estimates eligible tokens
+  and excludes failed quality checks. Set `PRISM_DRAFT_USAGE_ONLY=1` on the server to keep
+  successful local `prism_infer` code drafts pending without automatic credit. This setting
+  does not apply to imported editor panel activity.
+- **Task roles.** You can select separate host profiles for complex coding, critical coding,
+  milestone reviews and second opinions. A second opinion requires a known author and a different
+  provider. Selecting a profile hands the task back to the host without running it.
+
 ## 20.24.4 — 2026-12-26
 
 - On Windows, Factory no longer creates a file through a linked folder that leads outside the project.

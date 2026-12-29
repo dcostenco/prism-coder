@@ -39,8 +39,7 @@ export async function readExecutionAssignments(): Promise<ExecutionAssignments> 
     const raw = await getSetting(EXECUTION_ROLES_KEY, "", { fresh: true });
     return raw ? parseExecutionAssignments(JSON.parse(raw)) : {};
 }
-/** Trusted operator profiles only. Discovery never starts a CLI or reads credentials. */
-export async function configuredHostProfiles(path = join(homedir(), ".prism-mcp", "local-code", "reviewers.json")): Promise<HostProfile[]> {
+async function readOperatorFile(path: string) {
     let file;
     try {
         file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -48,7 +47,33 @@ export async function configuredHostProfiles(path = join(homedir(), ".prism-mcp"
         if (!stat.isFile() || stat.size > 65536 || stat.uid !== process.getuid?.() || (stat.mode & 0o022)) throw new Error("host_profiles_untrusted");
         const text = await file.readFile("utf8");
         if (Buffer.byteLength(text) > 65536) throw new Error("host_profiles_untrusted");
-        const data = JSON.parse(text);
+        return JSON.parse(text);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+    } finally { await file?.close(); }
+}
+
+export async function readCoderOnlyModels(path = join(homedir(), ".prism-mcp", "local-code", "coding-roles.json")): Promise<ReadonlySet<string>> {
+    try {
+        const data = await readOperatorFile(path);
+        if (data === undefined) return new Set();
+        if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("invalid_record");
+        const ids = data.coder_only === undefined ? [] : data.coder_only;
+        if (!Array.isArray(ids) || !ids.every(isLocalCodingModelId)) throw new Error("invalid_models");
+        return new Set(ids.map(id => id.toLowerCase()));
+    } catch { throw new Error("coding_roles_unavailable"); }
+}
+
+export function coderOnlyReviewBlocked(ids: ReadonlySet<string>, model?: string): boolean {
+    return ids.size > 0 && (!model || model.toLowerCase() === "default" || ids.has(model.toLowerCase()));
+}
+
+/** Trusted operator profiles only. Discovery never starts a CLI or reads credentials. */
+export async function configuredHostProfiles(path = join(homedir(), ".prism-mcp", "local-code", "reviewers.json")): Promise<HostProfile[]> {
+    try {
+        const data = await readOperatorFile(path);
+        if (data === undefined) return [];
         if (data?.version !== 1 || !data.reviewers || typeof data.reviewers !== "object" || Array.isArray(data.reviewers)) throw new Error("host_profiles_invalid");
         const profiles: HostProfile[] = [];
         for (const v of Object.values(data.reviewers) as Record<string, unknown>[]) {
@@ -59,8 +84,5 @@ export async function configuredHostProfiles(path = join(homedir(), ".prism-mcp"
             if (!profiles.some(p => p.id === id)) profiles.push({ id, ...identity, status: "configured" });
         }
         return profiles;
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-        throw new Error("host_profiles_unavailable");
-    } finally { await file?.close(); }
+    } catch { throw new Error("host_profiles_unavailable"); }
 }
