@@ -12,6 +12,7 @@ import { ensurePromptRouteHook, HOOK_TRUST_ENTRIES } from "./promptRouteHostHook
 
 try {
   const results = ensurePromptRouteHook({ mode: "auto" });
+  for (const r of results) if (r.warning) console.error(`[prism] ${r.warning}`);
   if (process.env.PRISM_DEBUG) {
     for (const r of results) console.error(`[prism postinstall] ${r.host}: script=${r.script} config=${r.config}`);
   }

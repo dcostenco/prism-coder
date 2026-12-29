@@ -2,10 +2,10 @@
 
 **Give your AI agent memory that lasts and track local model usage.** Persistent sessions, knowledge graphs, local tool routing and a breakdown of token use. Memory is fully local and free.
 
-> **Current release: v20.24.5 — Edit checks, local usage and task roles**
-> Prism recognizes JavaScript and TypeScript imports in edit blocks, separates raw usage
-> from estimated savings and lets you choose host profiles for coding and review.
-> [What's new](#whats-new-in-v20245)
+> **Current release: v20.24.6 — Local session history and customized hooks**
+> Recover recent decisions and tasks from local history when no handoff exists.
+> Prism also reports local edits to Codex and Claude Code prompt hooks.
+> [What's new](#whats-new-in-v20246)
 
 [![npm](https://img.shields.io/npm/v/prism-mcp-server?color=cb0000&label=npm)](https://www.npmjs.com/package/prism-mcp-server)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed-00ADD8)](https://github.com/modelcontextprotocol/servers)
@@ -299,6 +299,16 @@ replace values that you have set there yourself; the one exception is Gemini's
 `enableAgents` elsewhere, Prism writes the old place until it is updated.
 
 ---
+
+## What's New in v20.24.6
+
+- **Local session history.** When no handoff exists, an explicit standard or deep
+  `session_load_context` request can show one recent local ledger entry with decisions
+  and tasks. Prism labels the entry as historical. Quick loads and automatic startup are unchanged.
+- **Customized hooks.** Prism checks the installed Codex and Claude Code prompt scripts
+  even when the version matches. It reports the first differing line without printing
+  script contents and preserves local edits and settings. Recognized unmodified older
+  scripts still update automatically.
 
 ## What's New in v20.24.5
 

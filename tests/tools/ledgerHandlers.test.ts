@@ -589,6 +589,42 @@ describe("ledgerHandlers", () => {
       expect(result.content[0].text).toContain("test-project");
     });
 
+    it("records a scoped load for malformed history but never for a failed read or a new handoff", async () => {
+      const { SqliteStorage } = await import("../../src/storage/sqlite.js");
+      const local = Object.assign(new SqliteStorage(), storage);
+      mockGetStorage.mockResolvedValue(local);
+      storage.loadContext.mockResolvedValue(null);
+      const window = vi.spyOn(local, "readLedgerWindow");
+      const load = (conversation_id: string) => sessionLoadContextHandler(
+        { ...validArgs, conversation_id, role: "owner", level: "standard" },
+        { explicitMcpRead: body => body },
+      );
+      window.mockResolvedValueOnce({
+        rows: [{created_at: "2026-04-01 09:20:00", summary: "", decisions: "{", todos: "[]"}],
+        undated: false, overflowSecond: undefined,
+      });
+      expect((await load("warning")).content[0].text).toMatch(/invalid|ambiguous/i);
+      expect(mockRegisterContextLoaded).toHaveBeenCalledWith("warning", validArgs.project, expect.anything());
+      for (const error of ["unreadable database", "concurrent handoff"]) {
+        window.mockRejectedValueOnce(new Error(error));
+        await expect(load("failed")).rejects.toThrow(error);
+      }
+      expect(mockRegisterContextLoaded).toHaveBeenCalledTimes(1);
+      expect(window).toHaveBeenCalledWith(validArgs.project, expect.anything(), "owner");
+    });
+
+    it("only the internal explicit MCP option can activate local history", async () => {
+      const { SqliteStorage } = await import("../../src/storage/sqlite.js");
+      const local = Object.assign(new SqliteStorage(), storage);
+      mockGetStorage.mockResolvedValue(local);
+      storage.loadContext.mockResolvedValue(null);
+      const window = vi.spyOn(local, "readLedgerWindow");
+      await sessionLoadContextHandler({ ...validArgs, explicitMcpRead: true });
+      await sessionLoadContextHandler({ ...validArgs, level: "quick" }, { explicitMcpRead: body => body });
+      await sessionLoadContextHandler(validArgs, { storageOverride: local, explicitMcpRead: body => body });
+      expect(window).not.toHaveBeenCalled();
+    });
+
     it("loads context at default level (standard)", async () => {
       storage.loadContext.mockResolvedValue(null);
       await sessionLoadContextHandler(validArgs);

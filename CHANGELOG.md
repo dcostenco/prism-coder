@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.6 — 2026-12-29
+
+- **Local session history.** When no handoff exists, an explicit standard or deep
+  `session_load_context` request can show one recent local ledger entry with decisions
+  and tasks. Prism labels the entry as historical. Quick loads and automatic startup are unchanged.
+- **Customized hooks.** Prism checks the installed Codex and Claude Code prompt scripts
+  even when the version matches. It reports the first differing line without printing
+  script contents and preserves local edits and settings. Recognized unmodified older
+  scripts still update automatically.
+
 ## 20.24.5 — 2026-12-28
 
 - **Edit checks.** Prism uses the target filename to distinguish TypeScript and JavaScript imports

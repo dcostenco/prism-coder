@@ -1199,3 +1199,32 @@ echo '{"names":[],"text":""}'
     expect(out).toEqual({ continue: true, suppressOutput: true });
   });
 });
+
+describe("protect local hook edits independently on each host", () => {
+  for (const host of ["codex", "claude"] as const) {
+    for (const mode of ["explicit", "auto"] as const) {
+      it(`preserves ${host} customizations on ${mode} with current and older markers`, () => {
+        const options = { homeDir: home, env: {} };
+        const hook = ensurePromptRouteHook(options).find(r => r.host === host)!;
+        const marker = join(home, "." + host, "hooks", "prism-route", ".prism-managed.json");
+        const edited = PROMPT_ROUTE_HOOK_SCRIPT + "# private-fixture-value\n";
+        writeFileSync(hook.scriptPath, edited);
+        const config = '{"hooks":{}}';
+        writeFileSync(hook.configPath, config);
+        for (const version of [PROMPT_ROUTE_HOOK_VERSION, "6"]) {
+          const metadata = JSON.stringify({ managedBy: "prism", version });
+          writeFileSync(marker, metadata);
+          const results = ensurePromptRouteHook({ ...options, mode });
+          expect(results.find(r => r.host === host)).toMatchObject({
+            script: "customized", config: "preserved", warning: expect.stringContaining(host),
+          });
+          expect(results.find(r => r.host !== host)?.script).toBe("unchanged");
+          expect(JSON.stringify(results)).not.toContain("private-fixture-value");
+          expect(readFileSync(hook.scriptPath, "utf8")).toBe(edited);
+          expect(readFileSync(marker, "utf8")).toBe(metadata);
+          expect(readFileSync(hook.configPath, "utf8")).toBe(config);
+        }
+      });
+    }
+  }
+});

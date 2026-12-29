@@ -413,7 +413,11 @@ if (
 ) {
   setTimeout(() => {
     import("./promptRouteHostHook.js")
-      .then((m) => m.ensurePromptRouteHook({ mode: "auto" }))
+      .then((m) => {
+        for (const r of m.ensurePromptRouteHook({ mode: "auto" })) {
+          if (r.warning) console.error(`[prism] ${r.warning}`);
+        }
+      })
       .catch(() => { /* never disturb the server */ });
   }, 5000).unref();
 }
@@ -927,6 +931,7 @@ export function createServer() {
         }
 
         let result: any;
+        let ledgerBlock: { slot: string; text: string } | undefined;
 
         switch (name) {
           // ── Search & Analysis Tools (always available) ──
@@ -997,7 +1002,15 @@ export function createServer() {
           case "session_load_context":
             if (!SESSION_MEMORY_ENABLED) throw new Error("Session memory not configured. Set SUPABASE_URL and SUPABASE_KEY.");
             contextLoadedByClient = true;  // v5.2.1: suppress deferred auto-push
-            result = await sessionLoadContextHandler(args); break;
+            result = await sessionLoadContextHandler(args, {
+              // Sanitize the data independently. Only the server adds the trusted
+              // boundary tags, which the general output sanitizer always strips.
+              explicitMcpRead(body) {
+                const slot = crypto.randomUUID();
+                ledgerBlock = { slot, text: MEMORY_BOUNDARY_PREFIX + sanitizeMcpOutput(body) + MEMORY_BOUNDARY_SUFFIX };
+                return slot;
+              },
+            }); break;
 
           case "skill_save":
             result = await skillSaveHandler(args);
@@ -1335,6 +1348,7 @@ export function createServer() {
           result.content.forEach((c: any) => {
             if (c.type === "text" && typeof c.text === "string") {
               c.text = sanitizeMcpOutput(c.text);
+              if (ledgerBlock) c.text = c.text.replace(ledgerBlock.slot, () => ledgerBlock!.text);
             }
           });
         }

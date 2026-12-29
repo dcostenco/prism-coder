@@ -1402,6 +1402,52 @@ export class SqliteStorage implements StorageBackend {
 
   // ─── Load Context (Progressive) ────────────────────────────
 
+  /** Read-only fallback for explicit MCP reads. A ledger is never a handoff. */
+  async readLedgerWindow(project: string, userId: string, role: string) {
+    if (![project, userId, role].every(value => typeof value === "string" && value.trim())) {
+      throw new Error("Incomplete history scope.");
+    }
+    // A singleton left join keeps the handoff check even for an empty window.
+    // Normalize both writer ISO dates and SQLite's whole-second UTC dates.
+    const { rows } = await this.db.execute({
+      sql: `WITH scoped AS (
+        SELECT id, created_at,
+          CASE WHEN created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+0 seconds')
+                 OR created_at = datetime(created_at, '+0 seconds')
+               THEN strftime('%Y-%m-%dT%H:%M:%fZ', created_at) END AS instant
+        FROM session_ledger
+        WHERE project = ?1 AND user_id = ?2 AND role = ?3
+          AND archived_at IS NULL AND deleted_at IS NULL
+          AND event_type = 'session' AND is_rollup = 0
+      ), recent AS (
+        SELECT id, instant FROM scoped WHERE instant IS NOT NULL
+        ORDER BY instant DESC, id DESC LIMIT 6
+      ), flags AS (
+        SELECT EXISTS(SELECT 1 FROM session_handoffs
+                 WHERE project = ?1 AND user_id = ?2 AND role = ?3) AS changed,
+               EXISTS(SELECT 1 FROM scoped WHERE instant IS NULL) AS undated,
+               (SELECT substr(instant,1,19) FROM recent ORDER BY instant DESC, id DESC LIMIT 1 OFFSET 5) AS overflow
+      )
+      SELECT flags.*, s.created_at, s.decisions, s.todos, s.summary
+      FROM flags LEFT JOIN recent r ON 1
+      LEFT JOIN session_ledger s ON s.id = r.id
+      ORDER BY r.instant DESC, r.id DESC LIMIT 5`,
+      args: [project, userId, role],
+    });
+    const flags = rows[0];
+    if (!flags || flags.changed) throw new Error("Project context changed. Retry the scoped read.");
+    return {
+      undated: Boolean(flags.undated),
+      overflowSecond: typeof flags.overflow === "string" ? flags.overflow : undefined,
+      rows: rows.filter(row => row.created_at != null).map(row => ({
+        created_at: String(row.created_at),
+        summary: typeof row.summary === "string" ? row.summary : "",
+        decisions: typeof row.decisions === "string" ? row.decisions : "",
+        todos: typeof row.todos === "string" ? row.todos : "",
+      })),
+    };
+  }
+
   async loadContext(
     project: string,
     level: string,

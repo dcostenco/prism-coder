@@ -572,7 +572,9 @@ function createAuthTestServer(opts: {
     loginRateLimiter,
     start: () =>
       new Promise<number>((resolve) => {
-        server.listen(0, () => {
+        // Match the client's address. On macOS a wildcard listener can share
+        // its port with another test bound specifically to IPv4 loopback.
+        server.listen(0, "127.0.0.1", () => {
           const addr = server.address() as { port: number };
           // Register the exact origins the test will use — these are server-
           // generated values, never user-controlled request headers.
@@ -642,6 +644,10 @@ describe.sequential("HTTP Auth Integration", () => {
   });
 
   // ─── Login endpoint ───
+
+  it("reserves the exact loopback address used by dashboard requests", () => {
+    expect(testServer.server.address()).toMatchObject({ address: "127.0.0.1", port });
+  });
 
   it("POST /api/auth/login — valid creds returns 200 + Set-Cookie", async () => {
     const res = await httpRequest(port, "POST", "/api/auth/login", {

@@ -47,6 +47,8 @@
  * worse than no hook at all.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { firstDifferentLine } from "./hookComparison.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -597,12 +599,13 @@ if __name__ == "__main__":
 
 export interface EnsureHookHostResult {
   host: "claude" | "codex";
-  script: "installed" | "refreshed" | "unchanged" | "disabled";
+  script: "installed" | "refreshed" | "unchanged" | "disabled" | "customized" | "unverified";
+  warning?: string;
   /** "skipped-unparseable": the host config exists but is not valid JSON
    *  (or not an object). Nothing was written — replacing it would delete the
    *  operator's model/env/permissions along with the syntax error. The hook
    *  is NOT registered on that host until the file is fixed. */
-  config: "registered" | "updated" | "unchanged" | "skipped-unparseable";
+  config: "preserved" | "registered" | "updated" | "unchanged" | "skipped-unparseable";
   /** Codex only: its trust gate silently skips unapproved hooks. We can
    *  DETECT approval only coarsely (a [hooks.state] section naming our exact
    *  versioned command, once per event); "pending-or-unknown" means the
@@ -701,7 +704,17 @@ function writeAtomically(path: string, content: string): void {
   renameSync(tmp, path);
 }
 
-function ensureScript(hookDir: string): "installed" | "refreshed" | "unchanged" | "disabled" {
+// Exact UTF-8 script bytes from public revisions 311e41a53, 2efc6ab0b,
+// 9bc8b3a25, c28c191b8 and 507abea4c. Keep the outgoing digest on version bumps.
+const priorScripts = new Map([
+  ["2", "d2b0b61e7f5af8b960e27ddf7f7dab8ec039b8104cc965f3b48f73bb903f847c"],
+  ["3", "b283e052689afb139088c78f2f77d18f40e363cf0e46e7174683bc2cf7c79e10"],
+  ["4", "8a30fbd480d13bd68cbaf5c3a35d3a5ce1b0108681970bd37362ce8b2b329f39"],
+  ["5", "9c0d6637d0076d2c86aec8fdc84f86e3056104d1bb616fe13620a67ceedb1681"],
+  ["6", "f6971bebb159c1b1066a8ae6687e23cbcf105313f75940b63d46e5af5158086a"],
+]);
+
+function ensureScript(hookDir: string): Pick<EnsureHookHostResult, "script" | "warning"> {
   const markerPath = join(hookDir, MARKER_FILE);
   const scriptPath = join(hookDir, SCRIPT_FILE);
   let existingVersion: string | undefined;
@@ -711,13 +724,34 @@ function ensureScript(hookDir: string): "installed" | "refreshed" | "unchanged" 
     // or edits the script gets silently re-enabled by the next upgrade —
     // self-healing becomes self-reinfecting. {"disabled": true} in the
     // marker survives every ensure path, including version bumps.
-    if (marker.disabled === true) return "disabled";
+    if (marker.disabled === true) return { script: "disabled" };
     existingVersion = marker.version;
   } catch {
     /* no marker — install */
   }
-  const scriptExists = existsSync(scriptPath);
-  if (scriptExists && existingVersion === PROMPT_ROUTE_HOOK_VERSION) return "unchanged";
+  let installed: Buffer | undefined;
+  try {
+    installed = readFileSync(scriptPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      return { script: "unverified", warning: "cannot read installed script" };
+    }
+  }
+  if (installed) {
+    if (installed.equals(Buffer.from(PROMPT_ROUTE_HOOK_SCRIPT))) {
+      if (existingVersion === PROMPT_ROUTE_HOOK_VERSION) return { script: "unchanged" };
+    } else {
+      const previous = priorScripts.get(existingVersion ?? "");
+      if (existingVersion !== PROMPT_ROUTE_HOOK_VERSION && !previous) {
+        return { script: "unverified", warning: "script differs from current release and its original version is unknown" };
+      }
+      if (!previous || createHash("sha256").update(installed).digest("hex") !== previous) {
+        const line = firstDifferentLine(installed.toString("utf8"), PROMPT_ROUTE_HOOK_SCRIPT);
+        const detail = previous ? "differs from its original release, " : "";
+        return { script: "customized", warning: `customized script (${detail}first difference from current release at line ${line})` };
+      }
+    }
+  }
 
   writeAtomically(scriptPath, PROMPT_ROUTE_HOOK_SCRIPT);
   chmodSync(scriptPath, 0o755);
@@ -726,7 +760,7 @@ function ensureScript(hookDir: string): "installed" | "refreshed" | "unchanged" 
     markerPath,
     `${JSON.stringify({ managedBy: "prism", feature: "prism-route", version: PROMPT_ROUTE_HOOK_VERSION }, null, 2)}\n`,
   );
-  return scriptExists ? "refreshed" : "installed";
+  return { script: installed ? "refreshed" : "installed" };
 }
 
 function ensureRegistered(configPath: string, scriptPath: string, host: "claude" | "codex"): EnsureHookHostResult["config"] {
@@ -824,7 +858,12 @@ export function ensurePromptRouteHook(options: EnsureHookOptions = {}): EnsureHo
     if ((options.mode ?? "explicit") === "auto" && !hostHasManagedHook(spec)) continue;
     try {
       const hookDir = join(spec.root, "hooks", HOOK_DIR);
-      const script = ensureScript(hookDir);
+      const { script, warning } = ensureScript(hookDir);
+      if (warning) {
+        results.push({ host: spec.host, script, config: "preserved", scriptPath: join(hookDir, SCRIPT_FILE),
+          configPath: spec.configPath, warning: `${spec.host}: prism-route ${warning}. Script and settings preserved. Review locally before updating.` });
+        continue;
+      }
       if (script === "disabled") continue; // operator opt-out — do not re-register either
       const config = ensureRegistered(spec.configPath, join(hookDir, SCRIPT_FILE), spec.host);
       const result: EnsureHookHostResult = { host: spec.host, script, config, scriptPath: join(hookDir, SCRIPT_FILE), configPath: spec.configPath };

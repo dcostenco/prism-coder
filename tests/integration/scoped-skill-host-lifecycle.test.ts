@@ -10,7 +10,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -34,8 +33,6 @@ let promptRouteHook: typeof import("../../src/promptRouteHostHook.js");
 let prismUserId: string;
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-const require = createRequire(import.meta.url);
-const TSX_CLI = require.resolve("tsx/cli");
 const SCOPED_SKILL_NAME = "release-note-helper";
 const SCOPED_SKILL_MARKER = "PUBLIC_FIXTURE_REACHED_HOST";
 const SCOPED_PROMPT = "Draft a release note for the updated account page";
@@ -111,7 +108,7 @@ function response(value: unknown): Promise<Response> {
 }
 
 async function runRouteCli(prompt: string, loaded = "") {
-  const child = spawn(process.execPath, [TSX_CLI, "src/cli.ts", "route-prompt", "--loaded", loaded], {
+  const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", "route-prompt", "--loaded", loaded], {
     cwd: process.cwd(),
     env: { ...process.env, PRISM_CONFIG_PATH: join(fixtureRoot, "config.db") },
     stdio: ["pipe", "pipe", "pipe"],
@@ -403,10 +400,12 @@ describe("scoped skill host lifecycle", () => {
       const hookScript = join(hookDir, "on_prompt.py");
       writeFileSync(hookScript, promptRouteHook.PROMPT_ROUTE_HOOK_SCRIPT);
       chmodSync(hookScript, 0o755);
+      // The host runs the built CLI. Keep TypeScript loader startup and its
+      // temporary IPC socket out of the hook's real execution deadline.
       const cliWrapper = join(fixtureRoot, "prism-test-cli");
       writeFileSync(
         cliWrapper,
-        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(TSX_CLI)} ${JSON.stringify(join(process.cwd(), "src", "cli.ts"))} "$@"\n`,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(process.cwd(), "dist", "cli.js"))} "$@"\n`,
       );
       chmodSync(cliWrapper, 0o755);
 

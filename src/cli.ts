@@ -479,6 +479,7 @@ program
               try {
                 const { ensurePromptRouteHook, HOOK_TRUST_ENTRIES } = await import('./promptRouteHostHook.js');
                 for (const r of ensurePromptRouteHook({ hosts: hookHosts, mode: 'explicit' })) {
+                  if (r.warning) { console.warn(`⚠ ${r.warning}`); continue; }
                   const state = r.script === 'unchanged' && r.config === 'unchanged' ? 'up to date' : 'installed';
                   if (r.config === 'skipped-unparseable') {
                     // The file was left byte-identical on purpose: replacing

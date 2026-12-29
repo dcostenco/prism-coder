@@ -1604,6 +1604,8 @@ export async function sessionShareProjectMemoryHandler(args: unknown) {
 }
 
 interface SessionLoadContextOptions {
+  /** Internal dispatch only. Bootstrap and CLI must keep their existing behavior. */
+  explicitMcpRead?: (historicalBody: string) => string;
   /** Native hosts already receive tier-entitled packages from prism connect. */
   includeSkillContent?: boolean;
   /** Fair-share display budget when session_bootstrap loads multiple projects. */
@@ -1730,6 +1732,22 @@ export async function sessionLoadContextHandler(
         debugLog(`[session_load_context] Fresh project skill injection failed — continuing without`);
       }
     }
+    let historyText: string | undefined;
+    if (options.explicitMcpRead && !options.storageOverride && level !== "quick" && includeSkillContent) {
+      const { SqliteStorage } = await import("../storage/sqlite.js");
+      if (storage instanceof SqliteStorage) {
+        const { renderLedgerHistory } = await import("./ledgerOnlyRecall.js");
+        const header = "No handoff found for this project and role.\n";
+        const budget = maxTokens ? Math.floor(maxTokens * 3.5) - header.length - freshSkillBlock.length : Infinity;
+        const window = await storage.readLedgerWindow(project, PRISM_USER_ID, effectiveRole || "global");
+        const block = renderLedgerHistory(window, MEMORY_BOUNDARY_PREFIX, MEMORY_BOUNDARY_SUFFIX, budget);
+        const rendered = block.startsWith(MEMORY_BOUNDARY_PREFIX) && block.endsWith(MEMORY_BOUNDARY_SUFFIX)
+          ? options.explicitMcpRead(block.slice(MEMORY_BOUNDARY_PREFIX.length, -MEMORY_BOUNDARY_SUFFIX.length))
+          : block;
+        historyText = header + rendered + freshSkillBlock;
+      }
+    }
+    // Unreadable storage or a concurrent handoff must not unlock a save.
     if (convId) {
       const { registerContextLoaded } = await import("../session/sessionContext.js");
       const { BOUNDARIES_VERSION } = await import("../boundaries/boundaries.js");
@@ -1747,7 +1765,7 @@ export async function sessionLoadContextHandler(
       content: [{
         type: "text",
         text: includeSkillContent
-          ? freshText
+          ? historyText ?? freshText
           : capNativeStartupText(nativeFreshText, level, options.nativeMaxChars, MEMORY_BOUNDARY_SUFFIX),
       }],
       isError: false,
