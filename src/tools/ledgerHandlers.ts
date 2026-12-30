@@ -116,7 +116,6 @@ const activeCompactions = new Set<string>();
 
 // ─── v0.4.0: Import server type for resource notifications ───
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { notifyResourceUpdate } from "../server.js";
 
 // ─── Security: Stored Prompt Injection Prevention ─────────────
 // SECURITY FIX: Sanitize all user-provided text before persistence.
@@ -1412,6 +1411,7 @@ export async function sessionSaveHandoffHandler(args: unknown, server?: Server) 
   // ─── Trigger resource subscription notification ───
   if (server && (data.status === "created" || data.status === "updated")) {
     try {
+      const { notifyResourceUpdate } = await import("../server.js");
       notifyResourceUpdate(project, server);
     } catch (err) {
       console.error(`[session_save_handoff] Resource notification failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);

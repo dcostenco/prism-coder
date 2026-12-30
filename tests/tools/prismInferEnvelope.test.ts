@@ -149,3 +149,43 @@ it("binds identical local calls to separate ledger IDs without changing the text
         expect((await throughMcp(REQUEST)).structuredContent).not.toHaveProperty("source_event_id");
     } finally { append.mockRestore(); }
 });
+
+it("correlates an unresolved control stream with the local operation and metric without retrying", async () => {
+    const { mkdtempSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const { createOmlxTarget } = await import("../../src/utils/omlxProvider.js");
+    const { ownedOmlxGenerate } = await import("../../src/utils/omlxOwned.js");
+    const { fakeControl, endsWithoutTerminal, terminal } = await import("./omlxControlFake.js");
+    const runtime = injected.deps!.omlx!;
+    const fake = fakeControl({ script: endsWithoutTerminal, status: ids => ({ status: 200, body: terminal(ids, "completed") }) });
+    const stateDirectory = mkdtempSync(join(tmpdir(), "prism-control-test-"));
+    runtime.detect = vi.fn(async () => createOmlxTarget("http://127.0.0.1:8000/v1", MODEL, 65536, "fixture-only"));
+    runtime.generate = vi.fn<typeof runtime.generate>((target, request, signal) =>
+        ownedOmlxGenerate(target, request, signal, { fetchImpl: fake.fetchImpl, stateDirectory, drainBudgetMs: 300 }));
+    const ledger = await import("../../src/storage/inferMetricsLedger.js");
+    // Exercise the report decision. The default synthetic policy throws on text exhaustion.
+    const policy = await import("../../src/utils/thinPolicy.js");
+    const decide = policy.decide;
+    const report = vi.spyOn(policy, "decide").mockImplementation((name, ...args) =>
+        name === "inferFinalFallback" ? "refuse_local" : decide(name, ...args));
+    const append = vi.spyOn(ledger, "appendInferMetric");
+    try {
+        const reply = await throughMcp(REQUEST);
+        const data = reply.structuredContent;
+        expect(data).toMatchObject({ backend: "refused", output: "", used_cloud: false,
+            gate_outcome: { status: "refused", reason: "omlx_control_error", served_anyway: false } });
+        expect(runtime.generate).toHaveBeenCalledOnce();
+        expect(injected.deps!.callCloud).not.toHaveBeenCalled();
+        const registrations = fake.calls.filter(call => call.method === "PUT");
+        expect(registrations).toHaveLength(1);
+        const parts = registrations[0].path.split("/");
+        const event = append.mock.calls.at(-1)?.[0].source_event_id;
+        expect(event).toMatch(/^[0-9a-f-]{36}$/);
+        expect(data?.omlx_control_failure).toEqual({ stage: "terminal", job_id: parts.at(-3), operation_id: parts.at(-1), event_id: event });
+        expect(data).not.toHaveProperty("source_event_id");
+        expect(JSON.stringify(reply.content)).not.toContain(parts.at(-1));
+        expect(JSON.stringify(registrations[0].body)).not.toContain("reportControlFailure");
+        expect(JSON.stringify(reply)).not.toContain("fixture-only");
+    } finally { append.mockRestore(); report.mockRestore(); }
+});

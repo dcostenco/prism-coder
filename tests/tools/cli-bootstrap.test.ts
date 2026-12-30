@@ -55,18 +55,27 @@ vi.mock("../../src/connect.js", () => ({
   normalizeHostName: vi.fn(),
 }));
 
-vi.mock("../../src/tools/ledgerHandlers.js", () => ({
-  sessionBootstrapHandler: mockSessionBootstrapHandler,
-  sessionLoadContextHandler: vi.fn(),
-  sessionSaveLedgerHandler: vi.fn(),
-  sessionSaveHandoffHandler: vi.fn(),
-}));
+const ledger = vi.hoisted(() => ({ loaded: false }));
+vi.mock("../../src/tools/ledgerHandlers.js", () => {
+  ledger.loaded = true;
+  return {
+    sessionBootstrapHandler: mockSessionBootstrapHandler,
+    sessionLoadContextHandler: vi.fn(),
+    sessionSaveLedgerHandler: vi.fn(),
+    sessionSaveHandoffHandler: vi.fn(),
+  };
+});
 
 vi.mock("../../src/tools/behavioralVerifierHandler.js", () => ({
   verifyBehaviorHandler: mockVerifyBehaviorHandler,
 }));
 
 import { runBootstrapCommand, runVerifyBehaviorCommand } from "../../src/cli.js";
+
+const loadedAtRegistration = ledger.loaded;
+it("registers CLI commands without loading the history and embedding providers", () => {
+  expect(loadedAtRegistration).toBe(false);
+});
 
 const CANONICAL_BOOTSTRAP_TEXT = "👋 Welcome back, Avery.\n\n> **Prism System Ready**";
 const ORIGINAL_SYNALUX_BASE_URL = process.env.PRISM_SYNALUX_BASE_URL;

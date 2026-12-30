@@ -84,7 +84,15 @@ export function omlxModelTarget(target: OmlxTarget, model: string): OmlxTarget {
     if (advertised) advertisedModels.set(derived, advertised);
     return derived;
 }
+export const CONTROL_FAILURE_STAGES = ["ownership", "register", "registration", "execute", "terminal", "settlement"] as const;
+export interface OmlxControlFailure {
+    stage: typeof CONTROL_FAILURE_STAGES[number];
+    job_id: string;
+    operation_id?: string;
+}
 export interface OmlxRequest {
+    /** Local report only. Never forwarded to the provider or used to decide retries. */
+    reportControlFailure?: boolean;
     messages: readonly { role: string; content: string; images?: readonly string[] }[];
     maxTokens: number; temperature?: number; timeoutMs: number; deadlineMs?: number; think?: boolean;
     profile?: Record<string, unknown>;
@@ -101,7 +109,7 @@ export interface OmlxRequest {
     keepLoaded?: boolean;
 }
 export type LocalGeneration = { ok: true; text: string; thinking?: string; doneReason?: string; promptTokens?: number; completionTokens?: number }
-    | { ok: false; reason: string;
+    | { ok: false; reason: string; controlFailure?: OmlxControlFailure;
         /** Set by guardedOmlxGenerate: false when it returned before the runtime's
          *  generate was invoked, or when the provider proved nothing started. */
         generationStarted?: boolean;

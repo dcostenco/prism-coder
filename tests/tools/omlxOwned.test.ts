@@ -426,3 +426,22 @@ describe("recovery of a stale owned marker", () => {
         expect(quiet.calls).toEqual([]);
     });
 });
+
+it("reports registration failure using the locally generated IDs, without an execution claim", async () => {
+    const fake = fakeControl({ register: 503, status: () => ({ status: 404 }), cancel: () => ({ status: 409 }) });
+    const result = await ownedOmlxGenerate(target(), { ...REQUEST, reportControlFailure: true }, new AbortController().signal,
+        { fetchImpl: fake.fetchImpl, stateDirectory: state(), drainBudgetMs: 300 });
+    const path = fake.calls.find(call => call.method === "PUT")!.path.split("/");
+    expect(result).toEqual({ ok: false, reason: "omlx_control_error",
+        controlFailure: { stage: "register", job_id: path.at(-3), operation_id: path.at(-1) } });
+    expect(fake.calls.some(call => call.path.endsWith("/execute"))).toBe(false);
+});
+
+it("keeps an ambiguous stop quarantined even when diagnostics are requested", async () => {
+    const fake = fakeControl({ script: endsWithoutTerminal, status: ids => ({ status: 200, body: record(ids, { state: "claimed", claim_state: "claimed" }) }) });
+    const directory = state();
+    const result = await ownedOmlxGenerate(target(), { ...REQUEST, reportControlFailure: true }, new AbortController().signal,
+        { fetchImpl: fake.fetchImpl, stateDirectory: directory, drainBudgetMs: 300 });
+    expect(result).toEqual({ ok: false, reason: "omlx_stop_unproved" });
+    expect(marker(directory).active).toBe(true);
+});

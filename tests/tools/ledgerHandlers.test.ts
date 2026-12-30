@@ -154,9 +154,11 @@ vi.mock("../../src/sync/factory.js", () => ({
   })),
 }));
 
-vi.mock("../../src/server.js", () => ({
-  notifyResourceUpdate: vi.fn(),
-}));
+const notifications = vi.hoisted(() => ({ loaded: false, send: vi.fn() }));
+vi.mock("../../src/server.js", () => {
+  notifications.loaded = true;
+  return { notifyResourceUpdate: notifications.send };
+});
 
 vi.mock("../../src/utils/crdtMerge.js", () => ({
   mergeHandoff: vi.fn(() => ({
@@ -247,6 +249,9 @@ import {
   registerContextLoaded,
   requireContextLoadedForProject,
 } from "../../src/session/sessionContext.js";
+
+// Capture at module evaluation so test order cannot hide eager server startup.
+const serverLoadedWithLedger = notifications.loaded;
 
 const BOOTSTRAP_DEPTH_CASES = ["quick", "standard", "deep"] as const;
 const BOOTSTRAP_TIER_SKILLS = {
@@ -2446,6 +2451,19 @@ describe("ledgerHandlers", () => {
       open_todos: ["Run final tests"],
       active_branch: "main",
     };
+
+    it("keeps the MCP server out of CLI history startup", () => {
+      expect(serverLoadedWithLedger).toBe(false);
+    });
+
+    it.each(["created", "updated"] as const)("still notifies subscribers when a handoff is %s", async status => {
+      const server = {} as NonNullable<Parameters<typeof sessionSaveHandoffHandler>[1]>;
+      storage.saveHandoff.mockResolvedValue({ status, version: 2 });
+      const result = await sessionSaveHandoffHandler(validArgs, server);
+      expect(result.isError).toBe(false);
+      expect(notifications.send).toHaveBeenCalledTimes(1);
+      expect(notifications.send).toHaveBeenCalledWith(validArgs.project, server);
+    });
 
     it("saves handoff and returns success with version", async () => {
       storage.saveHandoff.mockResolvedValue({ status: "created", version: 1 });

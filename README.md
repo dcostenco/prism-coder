@@ -2,10 +2,10 @@
 
 **Give your AI agent memory that lasts and track local model usage.** Persistent sessions, knowledge graphs, local tool routing and a breakdown of token use. Memory is fully local and free.
 
-> **Current release: v20.24.6 — Local session history and customized hooks**
-> Recover recent decisions and tasks from local history when no handoff exists.
-> Prism also reports local edits to Codex and Claude Code prompt hooks.
-> [What's new](#whats-new-in-v20246)
+> **Current release: v20.24.7 — Faster command startup and local inference diagnostics**
+> The CLI loads fewer modules at startup. Structured oMLX control failures can now
+> include identifiers for matching a failed operation to its local usage record.
+> [What's new](#whats-new-in-v20247)
 
 [![npm](https://img.shields.io/npm/v/prism-mcp-server?color=cb0000&label=npm)](https://www.npmjs.com/package/prism-mcp-server)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed-00ADD8)](https://github.com/modelcontextprotocol/servers)
@@ -299,6 +299,16 @@ replace values that you have set there yourself; the one exception is Gemini's
 `enableAgents` elsewhere, Prism writes the old place until it is updated.
 
 ---
+
+## What's New in v20.24.7
+
+- **Command startup.** Prism loads session history handlers only when a command needs them.
+  Reading history no longer loads the entire MCP server. This reduces startup work for
+  commands such as `prism local bridge` and `prism sync push`.
+- **Local inference diagnostics.** When an oMLX answer request returns a structured
+  `omlx_control_error` refusal, `omlx_control_failure` can identify the stage, job,
+  operation (when available) and local usage event. It contains no provider message.
+  The stage does not establish whether generation started or whether a retry is safe.
 
 ## What's New in v20.24.6
 

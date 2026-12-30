@@ -2,7 +2,7 @@
  * job whose single operation goes through the provider's control routes, so a
  * run is treated as stopped only on the provider's durable proof. */
 import { createHash } from "node:crypto";
-import { OMLX_ADMISSION_WINDOW_MS, OmlxError, inferenceJobStateDirectory, omlxControlEndpoint, type LocalGeneration, type OmlxRequest, type OmlxTarget } from "./omlxProvider.js";
+import { OMLX_ADMISSION_WINDOW_MS, OmlxError, inferenceJobStateDirectory, omlxControlEndpoint, type LocalGeneration, type OmlxControlFailure, type OmlxRequest, type OmlxTarget } from "./omlxProvider.js";
 import { recoverOwnedJob, runOwnedJob, type OwnedAction, type OwnedObservation, type OwnedProviderRequest } from "./omlxJobControl.js";
 import { CONTROL_AUTH_REFUSED, assertControlRequestSize, cancelOperation, executeOperation, operationStatus, registerOperation, type ControlEndpoint } from "./omlxControl.js";
 import { responsesInput } from "./omlxImages.js";
@@ -126,9 +126,10 @@ function responsesRequest(target: OmlxTarget, request: OmlxRequest): Record<stri
  * and keep reading for a bounded time. Acknowledged only on a terminal that
  * proves this operation stopped. */
 async function ownedAction(endpoint: ControlEndpoint, target: OmlxTarget, request: OmlxRequest, owned: OwnedProviderRequest,
-    remainingMs: () => number, cancelReadMs: number, cancel: OperationCancel): Promise<OwnedAction<LocalGeneration>> {
+    remainingMs: () => number, cancelReadMs: number, cancel: OperationCancel, trace: Pick<OmlxControlFailure, "stage" | "operation_id">): Promise<OwnedAction<LocalGeneration>> {
     const body = responsesRequest(target, request);
     if (owned.signal.aborted || remainingMs() <= 0) throw new Error("owned_job_stopped");
+    trace.stage = "register";
     const registered = await registerOperation(endpoint, owned.jobId, owned.operationId, body, target.settingsSha256);
     if (registered.status !== 200) {
         if (registered.errorCode === "auth") throw new OmlxError("omlx_auth_failed");
@@ -138,6 +139,7 @@ async function ownedAction(endpoint: ControlEndpoint, target: OmlxTarget, reques
             throw new OmlxError(registered.status === 413 ? "omlx_image_too_large" : "omlx_image_invalid");
         throw new Error(`omlx_control_register_${registered.status}`);
     }
+    trace.stage = "registration";
     const registration = controlRecord(registered.body, owned.jobId, owned.operationId);
     if (!registration || registration.claim_state !== "none" || registration.state !== "registered"
         || registration.model_id !== target.model || (target.settingsSha256 && registration.settings_sha256 !== target.settingsSha256))
@@ -162,6 +164,7 @@ async function ownedAction(endpoint: ControlEndpoint, target: OmlxTarget, reques
         const remaining = Math.floor(remainingMs());
         if (owned.signal.aborted || remaining < 1) throw new Error("owned_job_stopped");
         const admission = Math.min(request.admissionMs ?? OMLX_ADMISSION_WINDOW_MS, remaining);
+        trace.stage = "execute";
         for await (const { event, data } of executeOperation(endpoint, owned.jobId, owned.operationId, body, admission, stream.signal, target.settingsSha256)) {
             const d = data as Record<string, unknown> | undefined;
             if (event === "delta" && typeof d?.text === "string") {
@@ -183,6 +186,7 @@ async function ownedAction(endpoint: ControlEndpoint, target: OmlxTarget, reques
         stream.abort();
         await cancelling;
     }
+    trace.stage = "terminal";
     const outcome = stoppedOutcome(controlRecord(terminal, owned.jobId, owned.operationId), requestId);
     if (!outcome) throw new Error("omlx_control_unresolved");
     const acknowledgement = { provider_id: target.url, job_id: owned.jobId, operation_id: owned.operationId, provider_request_id: requestId };
@@ -231,14 +235,21 @@ export async function ownedOmlxGenerate(target: OmlxTarget, request: OmlxRequest
     if (budgetMs <= 0) return { ok: false, reason: "timeout", budgetExhausted: true };
     const cancel = coalesceOperationCancels(endpoint);
     let inputFailure: string | undefined;
+    // Only locally generated identifiers and a fixed stage. No provider text or claim about execution.
+    const trace: Pick<OmlxControlFailure, "stage" | "operation_id"> = { stage: "ownership" };
     const result = await runOwnedJob({
         providerId: target.url, stateDirectory, budgetMs, signal, bindBeforeDispatch: true,
         drain: { ...OWNED_DRAIN, ...(options.drainBudgetMs === undefined ? {} : { budgetMs: options.drainBudgetMs }) },
         acquire: async () => async () => {},
         observe: marker => observeOwned(endpoint, target.url, marker, cancel),
     }, context => context.providerAction(async owned => {
-        try { return await ownedAction(endpoint, target, request, owned, () => Math.min(context.remainingMs(), requestRemainingMs()),
-            options.cancelReadMs ?? OWNED_CANCEL_READ_MS, cancel); }
+        trace.operation_id = owned.operationId;
+        try {
+            const action = await ownedAction(endpoint, target, request, owned, () => Math.min(context.remainingMs(), requestRemainingMs()),
+                options.cancelReadMs ?? OWNED_CANCEL_READ_MS, cancel, trace);
+            trace.stage = "settlement";
+            return action;
+        }
         catch (error) {
             if ((error instanceof OmlxError && ["omlx_image_invalid", "omlx_image_too_large", "omlx_settings_changed", "omlx_auth_failed"].includes(error.reason))
                 || (error instanceof Error && error.message === "omlx_settings_changed"))
@@ -252,7 +263,9 @@ export async function ownedOmlxGenerate(target: OmlxTarget, request: OmlxRequest
     if (result.status === "provider_busy") return { ok: false, reason: "omlx_provider_busy", ...(result.quarantined ? { quarantined: true } : {}) };
     if (quarantined) return { ok: false, reason: "omlx_stop_unproved" };
     if (inputFailure && result.status !== "deadline" && result.status !== "cancelled") return { ok: false, reason: inputFailure };
-    return { ok: false, reason: result.status === "deadline" || result.status === "cancelled" ? "timeout" : "omlx_control_error" };
+    if (result.status === "deadline" || result.status === "cancelled") return { ok: false, reason: "timeout" };
+    return { ok: false, reason: "omlx_control_error",
+        ...(request.reportControlFailure ? { controlFailure: { job_id: result.job_id, ...trace } } : {}) };
 }
 
 /** Right after the device lease: clear this provider's stale marker on proof. */

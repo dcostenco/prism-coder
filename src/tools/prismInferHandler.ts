@@ -24,7 +24,7 @@ import { editValidationSchema, summarizeEdits, type EditValidation, type TargetC
 import { ownedOmlxGenerate, recoverOwnedOmlx, validateOmlxRequestEnvelope } from "../utils/omlxOwned.js";
 import { approvedHostTask, consumeHostExecution, HostAuthorizationError, hostTaskResponse, hostTasksRequired, prepareHostTask, snapshotHostTask } from "../utils/hostTasks.js";
 import { validateOmlxImageInput } from "../utils/omlxImages.js";
-import { OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelIds, omlxModelTarget, omlxGenerationStarted, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
+import { CONTROL_FAILURE_STAGES, type OmlxControlFailure, OmlxError, createOmlxRuntime, detectOmlx, guardedOmlxGenerate, loopbackUrl, omlxAdvertises, omlxModelIds, omlxModelTarget, omlxGenerationStarted, withInferenceResourceLease, withOllamaResourceLease, type OmlxRuntime, type OmlxTarget, type OmlxUnloadReport } from "../utils/omlxProvider.js";
 import { observeOmlxGenerations, omlxLayer1Fetch, omlxLayer1Options, unloadServedOmlxModels } from "../utils/omlxLayer1.js";
 import { servedModelKeptLoaded } from "../utils/keepLoadedUnload.js";
 import { OMLX_CLASSIFIER_NEXT_STEPS, OMLX_CLASSIFIER_RAW_REASONS, OMLX_CLASSIFIER_RESIDUAL, type OmlxClassifierFailure, type OmlxClassifierObservation, type OmlxClassifierReason } from "../utils/omlxClassifierReasons.js";
@@ -546,6 +546,11 @@ const PRISM_INFER_RESULT_OUTPUT_SCHEMA: NonNullable<Tool["outputSchema"]> = {
         drift_reminder: { type: "string" },
         edit_validation: editValidationSchema,
         source_event_id: { type: "string" },
+        omlx_control_failure: {
+            type: "object", additionalProperties: false, required: ["stage", "job_id", "event_id"],
+            properties: { stage: { type: "string", enum: [...CONTROL_FAILURE_STAGES] },
+                job_id: { type: "string" }, operation_id: { type: "string" }, event_id: { type: "string" } },
+        },
         output: { type: "string" },
         backend: { type: "string" },
         model_picked: { type: ["string", "null"] },
@@ -2267,6 +2272,7 @@ export const ROUTING_POLICY_ABSENT_REASON = "routing_policy_absent";
 export type OutputOrigin = "model" | "repaired" | "replaced";
 
 export interface PrismInferResult {
+    omlx_control_failure?: OmlxControlFailure;
     selection?: { source: "explicit" | "role_assignment" | "auto"; requested_runtime: string; requested_model: string | null;
         requested_effort: string | null; actual_runtime: string | null; actual_model: string | null; actual_effort: null };
     host_handoff?: { profile: HostProfile; request: Record<string, unknown>; request_sha256: string; executed: false };
@@ -3540,6 +3546,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         if (next === "ERROR") erredBy.add(source);
         return merged;
     };
+    let controlFailure: OmlxControlFailure | undefined;
     const refusedResult = (reason: string, refusal?: PrismInferResult["refusal"]): PrismInferResult => ({
         output: "",
         backend: "refused",
@@ -3549,6 +3556,7 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         used_cloud: false,
         attempts,
         ...entMeta,
+        ...(reason === "omlx_control_error" && controlFailure ? { omlx_control_failure: controlFailure } : {}),
         gate_outcome: { status: "refused", reason, served_anyway: false },
         refusal_layer: l1Layer ?? undefined,
         ...(refusal ? { refusal } : {}),
@@ -4478,8 +4486,11 @@ async function runInferCore(args: PrismInferArgs, deps: InferDeps, t0: number, t
         ? async (_url, _model, prompt, system, maxTokens, temperature, timeoutMs, think, _images, history) => {
             const messages = [...(system === undefined ? [] : [{ role: "system", content: system }]),
                 ...(history ?? []), { role: "user", content: prompt, ...(image ? { images: resolvedImages } : {}) }];
-            return guardedOmlxGenerate(omlxRuntime, omlxTarget!, { messages, maxTokens, temperature, timeoutMs: Math.min(timeoutMs, omlxDeadline - Date.now()), think }, deps.freemem,
-                undefined, { reserveBytes, classifyFailures: fallbackActive });
+            const answer = await guardedOmlxGenerate(omlxRuntime, omlxTarget!, { messages, maxTokens, temperature,
+                timeoutMs: Math.min(timeoutMs, omlxDeadline - Date.now()), think, ...(wantReport ? { reportControlFailure: true } : {}) },
+                deps.freemem, undefined, { reserveBytes, classifyFailures: fallbackActive });
+            controlFailure = !answer.ok && answer.reason === "omlx_control_error" ? answer.controlFailure : undefined;
+            return answer;
         }
         : selectedOllama ? (url, model, prompt, system, maxTokens, temperature, timeoutMs, think, images, history) =>
             deps.callLocal(url, model, prompt, system, maxTokens, temperature, timeoutMs, think, images, history, selectedOllama!.ctxTokens)
@@ -5680,6 +5691,18 @@ export function inferStructuredResult(result: PrismInferResult): Record<string, 
     return structured;
 }
 
+/** Separate from source_event_id: a failed operation is not a successful draft. */
+function controlFailureReport(result: PrismInferResult, eventId: string) {
+    const trace = result.omlx_control_failure;
+    if (!trace || result.backend !== "refused" || result.used_cloud || result.gate_outcome?.status !== "refused"
+        || result.gate_outcome.reason !== "omlx_control_error" || result.gate_outcome.served_anyway) return {};
+    const id = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const { stage, job_id, operation_id } = trace;
+    if (!CONTROL_FAILURE_STAGES.includes(stage) || typeof job_id !== "string" || !id.test(job_id)
+        || (operation_id !== undefined && (typeof operation_id !== "string" || !id.test(operation_id)))) return {};
+    return { omlx_control_failure: { stage, job_id, ...(operation_id ? { operation_id } : {}), event_id: eventId } };
+}
+
 /** Put what the unloads after a request came to on its ledger row, and in the log. Never throws. */
 async function recordUnload(requestId: string, settling: Promise<UnloadSettlement>,
     fallbackRow?: Parameters<typeof recordInferUnload>[3]): Promise<void> {
@@ -5857,6 +5880,7 @@ export async function prismInferHandler(args: unknown, deps?: InferDeps, context
             ],
             structuredContent: {
                 ...inferStructuredResult(result),
+                ...controlFailureReport(result, requestId),
                 ...(!result.used_cloud && (result.backend === "omlx" || result.backend.startsWith("ollama-")) ? { source_event_id: requestId } : {}),
             },
         };

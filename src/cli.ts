@@ -12,12 +12,6 @@ import { getSetting } from './storage/configStorage.js';
 import { PRISM_USER_ID, SERVER_CONFIG } from './config.js';
 import { getCurrentGitState } from './utils/git.js';
 import {
-  sessionBootstrapHandler,
-  sessionLoadContextHandler,
-  sessionSaveLedgerHandler,
-  sessionSaveHandoffHandler,
-} from './tools/ledgerHandlers.js';
-import {
   configureClaudeAgentPolicy,
   configureClaudeNativeStartup,
   configureCodexAgentPolicy,
@@ -162,6 +156,7 @@ program
 export const isRecoverableBootstrapStorageError = isRecoverableStartupStorageError;
 
 async function printBootstrapDisplay(): Promise<void> {
+  const { sessionBootstrapHandler } = await import('./tools/ledgerHandlers.js');
   const result = await sessionBootstrapHandler({});
   const output = result.content?.map((part: any) => part?.text).filter(Boolean).join('\n') || '';
   if (!output) throw new Error('session_bootstrap returned no display content');
@@ -795,6 +790,7 @@ program
         // Delegates to the real handler so all enrichments (morning briefing,
         // reality drift, SDM recall, visual memory, skill injection,
         // behavioral warnings, etc.) are included automatically.
+        const { sessionLoadContextHandler } = await import('./tools/ledgerHandlers.js');
         const result = await sessionLoadContextHandler({ project, ...(requestedLevel ? { level: requestedLevel } : {}), role });
 
         // Surface handler-level errors (e.g. invalid args, storage failures)
@@ -908,7 +904,7 @@ saveCmd
         decisions: parseJsonArrayArg(options.decisions, 'decisions'),
         role: options.role,
       };
-
+      const { sessionSaveLedgerHandler } = await import('./tools/ledgerHandlers.js');
       const result = await sessionSaveLedgerHandler(args);
 
       if (options.json) {
@@ -978,7 +974,7 @@ saveCmd
         expected_version: options.expectedVersion,
         role: options.role,
       };
-
+      const { sessionSaveHandoffHandler } = await import('./tools/ledgerHandlers.js');
       const result = await sessionSaveHandoffHandler(args);
 
       if (options.json) {

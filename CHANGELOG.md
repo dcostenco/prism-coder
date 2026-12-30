@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.7 — 2026-12-29
+
+- **Command startup.** Prism loads session history handlers only when a command needs them.
+  Reading history no longer loads the entire MCP server. This reduces startup work for
+  commands such as `prism local bridge` and `prism sync push`.
+- **Local inference diagnostics.** When an oMLX answer request returns a structured
+  `omlx_control_error` refusal, `omlx_control_failure` can identify the stage, job,
+  operation (when available) and local usage event. It contains no provider message.
+  The stage does not establish whether generation started or whether a retry is safe.
+
 ## 20.24.6 — 2026-12-29
 
 - **Local session history.** When no handoff exists, an explicit standard or deep
