@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.8 — 2026-12-30
+
+- **Local oMLX requests.** Prism now allows up to four seconds to register an operation.
+  Status and cancellation requests still time out after two seconds. The overall job
+  deadline is unchanged. Prism sends one registration request per operation.
+
 ## 20.24.7 — 2026-12-29
 
 - **Command startup.** Prism loads session history handlers only when a command needs them.

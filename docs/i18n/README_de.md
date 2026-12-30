@@ -2,10 +2,10 @@
 
 **Give your AI agent memory that lasts and track local model usage.** Persistent sessions, knowledge graphs, local tool routing and a breakdown of token use. Memory is fully local and free.
 
-> **Current release: v20.24.7 — Faster command startup and local inference diagnostics**
-> The CLI loads fewer modules at startup. Structured oMLX control failures can now
-> include identifiers for matching a failed operation to its local usage record.
-> [What's new](#whats-new-in-v20247)
+> **Current release: v20.24.8 — More time to register local oMLX requests**
+> Prism waits up to four seconds for registration. Status and cancellation still
+> have a two-second limit.
+> [What's new](#whats-new-in-v20248)
 
 [![npm](https://img.shields.io/npm/v/prism-mcp-server?color=cb0000&label=npm)](https://www.npmjs.com/package/prism-mcp-server)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed-00ADD8)](https://github.com/modelcontextprotocol/servers)
@@ -299,6 +299,12 @@ replace values that you have set there yourself; the one exception is Gemini's
 `enableAgents` elsewhere, Prism writes the old place until it is updated.
 
 ---
+
+## What's New in v20.24.8
+
+- **Local oMLX requests.** Prism now allows up to four seconds to register an operation.
+  Status and cancellation requests still time out after two seconds. The overall job
+  deadline is unchanged. Prism sends one registration request per operation.
 
 ## What's New in v20.24.7
 

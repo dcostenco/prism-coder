@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createOmlxTarget, OmlxError, omlxModelTarget, type OmlxRequest } from "../../src/utils/omlxProvider.js";
 import { ownedOmlxGenerate, recoverOwnedOmlx, splitThinking } from "../../src/utils/omlxOwned.js";
-import { assertControlRequestSize, registerOperation } from "../../src/utils/omlxControl.js";
+import { assertControlRequestSize, cancelOperation, operationStatus, registerOperation } from "../../src/utils/omlxControl.js";
 import { cancellation, completes, endsWithoutTerminal, fakeControl, record, runsUntilCancel, sse, terminal } from "./omlxControlFake.js";
 
 const MODEL = "synthetic-model";
@@ -16,6 +16,52 @@ const target = () => createOmlxTarget(URL_, MODEL, 65536, "synthetic-provider-ke
 const state = () => mkdtempSync(join(tmpdir(), "prism-owned-omlx-"));
 const markerPath = (directory: string) => join(directory, createHash("sha256").update(URL_).digest("hex") + ".json");
 const marker = (directory: string) => JSON.parse(readFileSync(markerPath(directory), "utf8"));
+
+describe("control deadlines", () => {
+    it("allows slow registration once while bounding status, cancel and stalled registration", async () => {
+        vi.useFakeTimers();
+        const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+            const controller = new AbortController();
+            setTimeout(() => controller.abort(new DOMException("expired", "TimeoutError")), ms);
+            return controller.signal;
+        });
+        try {
+            const send = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+                await new Promise<void>((resolve, reject) => {
+                    const timer = setTimeout(resolve, 3_000);
+                    init!.signal!.addEventListener("abort", () => {
+                        clearTimeout(timer);
+                        reject(init!.signal!.reason);
+                    }, { once: true });
+                });
+                return new Response("{}");
+            });
+            const endpoint = { base: URL_, apiKey: randomUUID(), fetchImpl: send };
+            const result = Promise.allSettled([
+                registerOperation(endpoint, "job", "slow", {}),
+                operationStatus(endpoint, "job", "slow"),
+                cancelOperation(endpoint, "job", "slow"),
+            ]);
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(await result).toMatchObject([
+                { status: "fulfilled", value: { status: 200 } },
+                { status: "rejected", reason: { name: "TimeoutError" } },
+                { status: "rejected", reason: { name: "TimeoutError" } },
+            ]);
+            send.mockImplementationOnce((_url, init) => new Promise<Response>((_, reject) => {
+                init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+            }));
+            const stalled = expect(registerOperation(endpoint, "job", "stalled", {})).rejects.toMatchObject({ name: "TimeoutError" });
+            await vi.advanceTimersByTimeAsync(4_000);
+            await stalled;
+            expect(timeout.mock.calls.flat()).toEqual([4_000, 2_000, 2_000, 4_000]);
+            expect(send.mock.calls.map(([, init]) => init?.method)).toEqual(["PUT", "GET", "POST", "PUT"]);
+        } finally {
+            timeout.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+});
 
 describe("the keep-loaded flag on the owned request", () => {
     const bodies = async (request: OmlxRequest) => {

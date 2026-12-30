@@ -2,6 +2,7 @@
  * server-sent event stream), cancel and status. The key and the fetch are
  * passed in by the caller; nothing here is persisted or logged. */
 
+const REGISTRATION_TIMEOUT_MS = 4_000;
 const CALL_TIMEOUT_MS = 2_000;
 const MAX_EVENT_BYTES = 256 * 1024;
 const MAX_BODY_BYTES = 256 * 1024;
@@ -28,11 +29,11 @@ function requestBody(value: unknown): string {
     return text;
 }
 
-async function call(endpoint: ControlEndpoint, method: string, url: string, body?: unknown): Promise<ControlReply> {
+async function call(endpoint: ControlEndpoint, method: string, url: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<ControlReply> {
     const response = await endpoint.fetchImpl(url, {
         method, headers: headers(endpoint, body !== undefined),
         ...(body === undefined ? {} : { body: requestBody(body) }),
-        redirect: "error", signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        redirect: "error", signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
     if (text.length > MAX_BODY_BYTES) return { status: response.status, body: undefined };
@@ -47,7 +48,7 @@ export function registerOperation(endpoint: ControlEndpoint, jobId: string, oper
     // Reserve the larger execute envelope before creating a durable operation.
     assertControlRequestSize(request, settingsSha256);
     return call(endpoint, "PUT", operationUrl(endpoint, jobId, operationId), {
-        request, ...(settingsSha256 ? { expected_settings_sha256: settingsSha256 } : {}) });
+        request, ...(settingsSha256 ? { expected_settings_sha256: settingsSha256 } : {}) }, REGISTRATION_TIMEOUT_MS);
 }
 
 export function assertControlRequestSize(request: unknown, settingsSha256?: string): void {
