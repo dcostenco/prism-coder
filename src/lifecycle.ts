@@ -33,16 +33,25 @@ function log(msg: string) {
 // The registry lives in its own small module so request code can register a task without importing the server lifecycle.
 export { BackgroundTaskRegistry };
 
-/**
- * Checks if a process is an orphan (adopted by init/launchd, PPID=1).
- * Returns false on Windows (PID logic is different there).
- */
-function isOrphanProcess(pid: number): boolean {
-  if (process.platform === "win32") {
-    // Windows doesn't have reliable PPID checks via 'ps'. 
-    // Safer to assume it's NOT an orphan to avoid killing valid instances.
-    return false;
+function readOwnerPid(): number {
+  const raw = fs.readFileSync(PID_FILE, "utf8").trim();
+  const pid = Number(raw);
+  if (!Number.isSafeInteger(pid) || pid <= 1 || String(pid) !== raw) {
+    throw new Error("Invalid Prism PID file");
   }
+  return pid;
+}
+
+// Only positive evidence permits takeover. A restricted host may be unable
+// to signal a peer or run ps while that peer is still serving another client.
+function inspectOwner(pid: number): "dead" | "orphan" | "preserve" {
+  if (pid === process.pid) return "preserve";
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? "dead" : "preserve";
+  }
+  if (process.platform === "win32") return "preserve";
 
   try {
     // SECURITY: Use execFileSync (no shell) to prevent command injection.
@@ -51,10 +60,9 @@ function isOrphanProcess(pid: number): boolean {
       encoding: "utf8",
       timeout: 5000,
     }).trim();
-    return ppid === "1";
+    return ppid === "1" ? "orphan" : "preserve";
   } catch {
-    // If ps fails (e.g. process gone), assume it's safe to claim
-    return true;
+    return "preserve";
   }
 }
 
@@ -80,42 +88,31 @@ export function acquireLock() {
 
   if (fs.existsSync(PID_FILE)) {
     try {
-      const oldPid = parseInt(fs.readFileSync(PID_FILE, "utf8").trim(), 10);
-      
-      if (oldPid && oldPid !== process.pid) {
-        let isAlive = false;
+      const oldPid = readOwnerPid();
+      const owner = inspectOwner(oldPid);
+      if (owner === "preserve" && fs.existsSync(PID_FILE)) {
+        log("Existing PID ownership retained. Coexisting...");
+        return;
+      }
+      if (owner === "orphan") {
+        log(`Found orphan process (PID ${oldPid}, PPID=1). Terminating...`);
         try {
-          process.kill(oldPid, 0); // 0 signal checks for existence
-          isAlive = true;
-        } catch {
-          isAlive = false;
-        }
-
-        if (isAlive) {
-          // Process exists. Is it a zombie?
-          if (isOrphanProcess(oldPid)) {
-            log(`Found zombie process (PID ${oldPid}, PPID=1). Terminating...`);
-            try {
-              process.kill(oldPid, "SIGTERM");
-              // Give it 100ms to die, then force kill if needed
-              setTimeout(() => {
-                try { process.kill(oldPid, "SIGKILL"); } catch {}
-              }, 100);
-            } catch (e) {
-              log(`Failed to kill zombie: ${e}`);
+          process.kill(oldPid, "SIGTERM");
+          setTimeout(() => {
+            if (inspectOwner(oldPid) === "orphan") {
+              try { process.kill(oldPid, "SIGKILL"); } catch {}
             }
-          } else {
-            // It has a parent (e.g., another VS Code window or Claude Desktop)
-            log(`Existing server (PID ${oldPid}) is active and managed. Coexisting...`);
-            // We do NOT overwrite the PID file here. 
-            // If we overwrite it, the *active* server will fail to clean up 
-            // the PID file when it eventually shuts down.
-            return; 
-          }
+          }, 100);
+        } catch (error) {
+          // It may have exited between the parent check and the signal.
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
         }
       }
     } catch (err) {
-      log(`Warning: Failed to process existing PID file: ${err instanceof Error ? err.message : String(err)}`);
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        log(`Warning: Failed to process existing PID file: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
     }
   }
 
@@ -127,18 +124,28 @@ export function acquireLock() {
     if (wxErr.code === "EEXIST") {
       // File was created between our check and write — re-read and verify
       try {
-        const racePid = parseInt(fs.readFileSync(PID_FILE, "utf8").trim(), 10);
-        let raceAlive = false;
-        try { process.kill(racePid, 0); raceAlive = true; } catch { raceAlive = false; }
-        if (!raceAlive || isOrphanProcess(racePid)) {
-          // Dead or orphan — safe to overwrite
+        const racePid = readOwnerPid();
+        const raceOwner = inspectOwner(racePid);
+        if (readOwnerPid() === racePid && raceOwner !== "preserve") {
           fs.writeFileSync(PID_FILE, process.pid.toString(), "utf8");
           log(`Acquired singleton lock (PID ${process.pid}) — stale PID ${racePid} replaced`);
         } else {
-          log(`Existing server (PID ${racePid}) is active. Coexisting...`);
+          log(`Existing PID ownership retained. Coexisting...`);
           return;
         }
       } catch (innerErr) {
+        // A retiring owner can remove its file while ps runs. Retry once,
+        // using exclusive creation so a new owner always wins.
+        if ((innerErr as NodeJS.ErrnoException).code === "ENOENT") {
+          try {
+            fs.writeFileSync(PID_FILE, String(process.pid), { flag: "wx" });
+          } catch (retryError) {
+            if ((retryError as NodeJS.ErrnoException).code !== "EEXIST") {
+              log(`Failed to reclaim PID file: ${String(retryError)}`);
+            }
+          }
+          return;
+        }
         log(`Warning: Failed to handle PID race: ${innerErr instanceof Error ? innerErr.message : String(innerErr)}`);
       }
     } else {
@@ -212,7 +219,7 @@ export function registerShutdownHandlers(): (reason: string) => void {
       // 3. Remove PID lockfile (only if WE own it)
       if (fs.existsSync(PID_FILE)) {
         try {
-          const storedPid = parseInt(fs.readFileSync(PID_FILE, "utf8").trim(), 10);
+          const storedPid = readOwnerPid();
           if (storedPid === process.pid) {
             fs.unlinkSync(PID_FILE);
           }
