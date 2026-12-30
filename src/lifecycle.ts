@@ -33,8 +33,8 @@ function log(msg: string) {
 // The registry lives in its own small module so request code can register a task without importing the server lifecycle.
 export { BackgroundTaskRegistry };
 
-function readOwnerPid(): number {
-  const raw = fs.readFileSync(PID_FILE, "utf8").trim();
+function readOwnerPid(file: string | number = PID_FILE): number {
+  const raw = fs.readFileSync(file, "utf8").trim();
   const pid = Number(raw);
   if (!Number.isSafeInteger(pid) || pid <= 1 || String(pid) !== raw) {
     throw new Error("Invalid Prism PID file");
@@ -82,18 +82,32 @@ export function acquireLock() {
     return;
   }
 
-  if (!fs.existsSync(PRISM_DIR)) {
-    fs.mkdirSync(PRISM_DIR, { recursive: true });
-  }
+  fs.mkdirSync(PRISM_DIR, { recursive: true });
+  const claim = String(process.pid);
+  // Claim first. If the owner retires during inspection, retry exclusive
+  // creation once without inspecting or overwriting a new winner.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.writeFileSync(PID_FILE, claim, { encoding: "utf8", flag: "wx" });
+      log(`Acquired singleton lock (PID ${claim})`);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        log(`Failed to claim PID file: ${String(error)}`);
+        return;
+      }
+      if (attempt > 0) return;
+    }
 
-  if (fs.existsSync(PID_FILE)) {
     try {
       const oldPid = readOwnerPid();
       const owner = inspectOwner(oldPid);
-      if (owner === "preserve" && fs.existsSync(PID_FILE)) {
+      if (owner === "preserve") {
+        readOwnerPid(); // ENOENT means the owner retired during inspection.
         log("Existing PID ownership retained. Coexisting...");
         return;
       }
+      if (owner === "orphan" && readOwnerPid() !== oldPid) return;
       if (owner === "orphan") {
         log(`Found orphan process (PID ${oldPid}, PPID=1). Terminating...`);
         try {
@@ -108,48 +122,25 @@ export function acquireLock() {
           if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
         }
       }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        log(`Warning: Failed to process existing PID file: ${err instanceof Error ? err.message : String(err)}`);
+
+      // Validate and update the same file. A replacement at this path
+      // must never receive a write intended for the stale owner.
+      const fd = fs.openSync(PID_FILE, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
+      try {
+        if (readOwnerPid(fd) !== oldPid) return;
+        if (fs.writeSync(fd, claim, 0, "utf8") !== claim.length) {
+          throw new Error("Incomplete PID write");
+        }
+        fs.ftruncateSync(fd, claim.length);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        log(`Failed to inspect or reclaim PID file: ${String(error)}`);
         return;
       }
-    }
-  }
-
-  // Claim the lock for this process — use 'wx' for atomic exclusive creation (prevents TOCTOU)
-  try {
-    fs.writeFileSync(PID_FILE, process.pid.toString(), { encoding: "utf8", flag: "wx" });
-    log(`Acquired singleton lock (PID ${process.pid})`);
-  } catch (wxErr: any) {
-    if (wxErr.code === "EEXIST") {
-      // File was created between our check and write — re-read and verify
-      try {
-        const racePid = readOwnerPid();
-        const raceOwner = inspectOwner(racePid);
-        if (readOwnerPid() === racePid && raceOwner !== "preserve") {
-          fs.writeFileSync(PID_FILE, process.pid.toString(), "utf8");
-          log(`Acquired singleton lock (PID ${process.pid}) — stale PID ${racePid} replaced`);
-        } else {
-          log(`Existing PID ownership retained. Coexisting...`);
-          return;
-        }
-      } catch (innerErr) {
-        // A retiring owner can remove its file while ps runs. Retry once,
-        // using exclusive creation so a new owner always wins.
-        if ((innerErr as NodeJS.ErrnoException).code === "ENOENT") {
-          try {
-            fs.writeFileSync(PID_FILE, String(process.pid), { flag: "wx" });
-          } catch (retryError) {
-            if ((retryError as NodeJS.ErrnoException).code !== "EEXIST") {
-              log(`Failed to reclaim PID file: ${String(retryError)}`);
-            }
-          }
-          return;
-        }
-        log(`Warning: Failed to handle PID race: ${innerErr instanceof Error ? innerErr.message : String(innerErr)}`);
-      }
-    } else {
-      log(`Warning: Failed to write PID file: ${wxErr instanceof Error ? wxErr.message : String(wxErr)}`);
     }
   }
 }
