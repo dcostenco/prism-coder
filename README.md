@@ -2,10 +2,9 @@
 
 **Give your AI agent memory that lasts and track local model usage.** Persistent sessions, knowledge graphs, local tool routing and a breakdown of token use. Memory is fully local and free.
 
-> **Current release: v20.24.8 — More time to register local oMLX requests**
-> Prism waits up to four seconds for registration. Status and cancellation still
-> have a two-second limit.
-> [What's new](#whats-new-in-v20248)
+> **Current release: v20.24.9 — Optional code review on macOS**
+> Run `prism review status` to check for the separate companion.
+> [What's new](#whats-new-in-v20249)
 
 [![npm](https://img.shields.io/npm/v/prism-mcp-server?color=cb0000&label=npm)](https://www.npmjs.com/package/prism-mcp-server)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-listed-00ADD8)](https://github.com/modelcontextprotocol/servers)
@@ -299,6 +298,18 @@ replace values that you have set there yourself; the one exception is Gemini's
 `enableAgents` elsewhere, Prism writes the old place until it is updated.
 
 ---
+
+## What's New in v20.24.9
+
+- **Optional review on macOS.** Run `prism review status` to check for a matching
+  companion. An operator can install a separately supplied private bundle with
+  `prism review install <bundle>` or fetch it from a private GitHub release with
+  `prism review fetch <owner/repo>`. Prism checks the bundle against the digest
+  pinned in this release.
+- **Scoped checks.** After operator setup, Codex and Claude Code can propose changes
+  on the same approved task. An operator can add `prism review check-commit <project>`
+  to an existing Git hook to check staged changes to enrolled files. Installing
+  Prism alone does not enroll files, install a review hook or supervise ordinary chats.
 
 ## What's New in v20.24.8
 

@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## 20.24.9 — 2026-12-31
+
+- **Optional review on macOS.** Run `prism review status` to check for a matching
+  companion. An operator can install a separately supplied private bundle with
+  `prism review install <bundle>` or fetch it from a private GitHub release with
+  `prism review fetch <owner/repo>`. Prism checks the bundle against the digest
+  pinned in this release.
+- **Scoped checks.** After operator setup, Codex and Claude Code can propose changes
+  on the same approved task. An operator can add `prism review check-commit <project>`
+  to an existing Git hook to check staged changes to enrolled files. Installing
+  Prism alone does not enroll files, install a review hook or supervise ordinary chats.
+
 ## 20.24.8 — 2026-12-30
 
 - **Local oMLX requests.** Prism now allows up to four seconds to register an operation.

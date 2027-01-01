@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { Command } from 'commander';
+import { fetchReview, registerReview } from './reviewController.js';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -38,6 +39,7 @@ import {
 } from './dashboard/dashboardAccess.js';
 
 const program = new Command();
+registerReview(program);
 
 const local = program.command('local').description('Local coding setup and backend preference');
 local.command('run').description('Execute one fully reviewed host-task packet through the host terminal')
@@ -332,11 +334,12 @@ program
   .description('Register Prism with installed MCP hosts (close hosts before writing)')
   .option('--host <name>', 'Target one host: claude-code, claude-desktop, cursor, gemini, or codex')
   .option('--all', 'Target all supported hosts instead of auto-detecting installed hosts')
+  .option('--review-from <owner/repo>', 'Fetch the matching macOS review companion from a private GitHub release')
   .option('--dry-run', 'Preview configuration changes without writing files')
   .option('--refresh', 'Refresh only entries previously created by Prism; custom entries stay untouched')
   .option('--no-self-update', 'Skip the npm self-update check; configure with the currently installed version')
   .option('--no-models', 'Skip model convergence; keep whatever model versions are installed')
-  .action(async (options: { host?: string; all?: boolean; dryRun?: boolean; refresh?: boolean; selfUpdate?: boolean; models?: boolean }) => {
+  .action(async (options: { host?: string; all?: boolean; reviewFrom?: string; dryRun?: boolean; refresh?: boolean; selfUpdate?: boolean; models?: boolean }) => {
     try {
       // Take the subscription key from the settings store when the environment
       // does not carry it. connect writes into each host's MCP env block only
@@ -373,6 +376,7 @@ program
         console.log('Close target MCP hosts before registration so they cannot edit configuration concurrently.');
       }
       const hosts = options.host ? [normalizeHostName(options.host)] : undefined;
+      if (options.reviewFrom !== undefined) fetchReview(options.reviewFrom, options.dryRun === true);
       const summary = connectHosts({
         all: !!options.all,
         dryRun: !!options.dryRun,
