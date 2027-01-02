@@ -1,6 +1,7 @@
 # Prism Coder
 
-**Give your AI agent memory that lasts and track local model usage.** Persistent sessions, knowledge graphs, local tool routing and a breakdown of token use. Memory is fully local and free.
+**Pick up your project in a new chat.** Save a decision and the next task in
+Prism, then ask your coding assistant to retrieve them. Local memory is free.
 
 > **Current release: v20.24.9 — Optional code review on macOS**
 > Run `prism review status` to check for the separate companion.
@@ -11,6 +12,71 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Models on HuggingFace](https://img.shields.io/badge/🤗-prism--coder-yellow)](https://huggingface.co/dcostenco)
 
+## Start with local memory
+
+You need npm and Node.js 22.13 or later in the 22.x series, or Node.js 24 or
+newer. Local memory needs no Synalux account, API key, dashboard, Web IDE or
+model download. Your coding app (the host) may require its own account.
+Local memory stays in a database on your device. If you're already signed in,
+check which storage backend is selected. Cloud memory uses the Synalux portal.
+Your host may send recalled
+information to its model provider. [Privacy details](#local-first-and-privacy)
+
+### Connect one host
+
+For a new installation, close your coding apps and run these commands in a
+terminal. Upgrades can refresh managed hooks. If the Prism plugin already
+registers the server, skip this setup to avoid a duplicate registration.
+
+```bash
+npm install -g prism-mcp-server
+prism --version
+prism connect --help
+```
+
+Replace `HOST` with one name from the help output, such as `codex`.
+Registration can change instructions, settings and hooks. Shared skills can
+affect other apps. If you previously signed in, Prism may copy your saved
+Synalux subscription key into the host configuration.
+
+Preview the host changes first. A preview can create Prism's local settings
+database even though it skips host registration. Stop if you see a conflict
+and keep your existing configuration intact.
+
+```bash
+prism connect --host HOST --no-models --no-self-update --dry-run
+```
+
+If the changes look right, run this command with the same host name.
+
+```bash
+prism connect --host HOST --no-models --no-self-update
+```
+
+These flags skip model setup and the package update check for this run.
+Plain `prism connect` targets all detected hosts. Reopen your host, review
+its trust prompts and check that Prism is connected in its MCP server list.
+If it is disconnected, read the status before retrying. Removing the server
+can leave settings behind and block reconnection. Share only redacted errors
+when asking for help.
+
+### Check a save in a fresh chat
+
+In a test project, try this example with a harmless decision.
+
+> Save this project decision in Prism. Use CSV for exports. Next, test empty exports.
+
+Check that the Prism save succeeded for this project. In a fresh chat in
+the same project, ask the following question.
+
+> What export format did we choose, and what's next? Use the Prism record.
+
+Look for a successful Prism read for this project and an answer that mentions
+CSV and testing empty exports. If the read returns no record, check the
+project and the original save result before relying on the answer.
+
+## Optional local model features
+
 ![Prism dashboard Test panel: an image test on Ollama passed, with the reference (a solid red square) shown next to the model's own answer](docs/screenshots/local-ai-ollama-test-image.png)
 
 *A real run of the dashboard's own test on a local Ollama vision model, in the
@@ -20,9 +86,9 @@ answer is accurate.*
 
 ## Why developers use Prism
 
-- **One memory for every agent you use.** Claude Code, Claude Desktop, Cursor,
-  Gemini CLI and Codex share the same project memory: handoffs, a session ledger,
-  a knowledge graph and search. `prism connect` sets them all up in one command.
+- **Project memory for coding agents.** Prism provides handoffs, a session
+  ledger, a knowledge graph and search. You can register it with Claude Code,
+  Claude Desktop, Cursor, Gemini CLI and Codex.
 - **Your own machine does the work first.** Prism picks a local Ollama or oMLX
   model from what is installed, your free memory and the request's context, and
   uses the cloud only when your plan and your settings allow it.
@@ -31,7 +97,7 @@ answer is accurate.*
 - **Bring your own model (new in v20.23.0).** Choose an Ollama model and Prism
   runs it with its own context, for code, chat and images; on a plan with the
   top size class, at any size.
-- **Checked before it answers.** Local requests run under the safety policy
+- **Managed inference checks.** Managed local requests run under the safety policy
   Synalux serves, applied on your device. A request it holds back goes to your
   plan's cloud only when your plan and settings allow it; otherwise it is refused
   or handed back to your agent. Image requests stay on your device. When Prism
@@ -39,15 +105,18 @@ answer is accurate.*
 - **Skills arrive when they help.** Skills load from what your prompt is about,
   on the first turn and mid-session; in Claude Code, protected rules come back
   after the agent compacts its context.
-- **Free on your machine.** Memory, the dashboard and direct use of local models
-  need no account and no API key; managed local inference needs a free Synalux
+- **Free on your machine.** Local memory, the dashboard and direct use of local models
+  need no Synalux account or API key. Managed local inference needs a free Synalux
   sign-in once.
 
-## Try it in two minutes
+<a id="try-it-in-two-minutes"></a>
+
+## Optional managed inference with Ollama
+
+After connecting Prism, open the dashboard if you want to test an installed
+Ollama model. Managed inference requires Synalux sign-in.
 
 ```bash
-npm install -g prism-mcp-server
-prism connect      # sets up every agent host it finds
 prism dashboard    # opens the dashboard in your browser
 ```
 
@@ -91,7 +160,7 @@ lacks it. Plans change often; follow the links for current terms. Prism uses
 
 Prism Coder is an [MCP server](https://modelcontextprotocol.io) that gives Claude, Cursor, and other AI tools long-term memory that survives across sessions. It works with open-weight `prism-coder` models for fast local tool-routing. Use `inference_metrics` for raw usage and [`local_savings`](#local_savings--eligible-local-tokens) for the eligible token estimate.
 
-**Memory, the dashboard and direct use of local models need no account and no API keys, and work offline.**  
+**Once installed, local memory, the dashboard and direct use of installed local models work offline without a Synalux account or API key.** Your host may still need a network connection.
 Managed local inference (`prism_infer`) also needs the safety and decision policy that Synalux serves: Prism downloads it after you sign in to Synalux in the Prism dashboard (`prism dashboard`, Account), verifies it and keeps it on disk, so later calls also work offline. See [Local inference and the Synalux policy](#local-inference-and-the-synalux-policy).  
 Cloud sync, cloud answers and team features come with a Synalux account that includes them, through the [Synalux portal](https://synalux.ai).
 
@@ -203,20 +272,18 @@ See the [oMLX guide](docs/omlx.md) for requirements and troubleshooting.
 
 ## Get started
 
+For a first installation, [connect one host and check local memory](#start-with-local-memory).
+The dashboard and the following settings are optional.
+
 Memory search automatically applies ACT-R ranking: relevance plus recency,
 frequency and memory associations. No upvote or prompt instruction is required.
 To opt out, use **Account & Settings → Preferences → Automatic Memory Ranking
 (ACT-R)**, then restart your AI client. `PRISM_ACTR_ENABLED=false` also disables
 it. This ranking is separate from the neural graph's stored importance filter.
 
-```bash
-npm install -g prism-mcp-server
-prism connect
-prism dashboard
-```
-
-Use `prism connect --dry-run` to preview changes, `prism connect --all` to
-configure every detected host, or `prism connect --refresh` to reconcile
+Use the [single-host preview](#connect-one-host) to review changes.
+Use `prism connect --all` to target all supported hosts, or
+`prism connect --refresh` to reconcile
 Prism-managed entries after an upgrade. Restart the host after connecting.
 
 `prism dashboard` opens the current local Mind Palace without a Synalux login.
@@ -300,6 +367,10 @@ replace values that you have set there yourself; the one exception is Gemini's
 ---
 
 ## What's New in v20.24.9
+
+**Catch changes that slipped in after review.** Suppose a reviewer approves a trail importer and a later edit changes how it handles empty files. With the optional commit check enabled, the earlier approval no longer covers that edit. A separate commit touching only unrelated files can still proceed.
+
+Run `prism review status` to check setup. For an enrolled task, use `prism review show TASK_ID` to see its progress.
 
 - **Optional review on macOS.** Run `prism review status` to check for a matching
   companion. An operator can install a separately supplied private bundle with
@@ -453,13 +524,8 @@ open agent. In Codex, trust the three Prism entries under `/hooks`.
 
 ## Quickstart
 
-Local memory needs no account, no API key, and no cloud. Install Prism, then
-register it with every supported MCP host already installed on your machine:
-
-```bash
-npm install --global prism-mcp-server
-prism connect
-```
+Start with [one host and local memory](#start-with-local-memory). The following
+details cover multi-host registration, upgrades and existing settings.
 
 `prism connect` detects Claude Code, Claude Desktop (macOS/Windows/Linux), Cursor,
 Gemini CLI, and Codex.
@@ -557,10 +623,10 @@ Your AI agent forgets everything between sessions. Prism fixes that — and adds
 
 ### Mind Palace — persistent memory that survives across sessions
 
-Every conversation feeds a persistent store. The next session loads the right context automatically — no re-explaining.
+Pick up a project by checking the latest activity and open tasks. The screenshots below show Prism 20.24.9 with sample data from a trail map project.
 
 <p align="center">
-  <img src="docs/mind-palace-dashboard-v20.8-full.png" alt="Mind Palace Dashboard — full page: session ledger, memory analytics, lifecycle controls, background scheduler" width="700" />
+  <img src="docs/screenshots/20.24.9/dashboard.png" alt="Prism 20.24.9 dashboard with the Trail Atlas sample project, upcoming work and keyword graph" width="860" />
 </p>
 
 The dashboard shows your current project state, pending TODOs, intent health, and a neural knowledge graph — all built automatically from your agent sessions.
@@ -594,15 +660,15 @@ open. The same data is available from the dashboard's **Export ZIP** and
 Ask "what did I decide about the auth flow last month?" and get an answer with citations, combining vector similarity, full-text search, and graph traversal.
 
 <p align="center">
-  <img src="docs/knowledge-graph.jpg" alt="Knowledge Graph — 190 keywords, 47 edges, 12 projects visualized" width="500" />
+  <img src="docs/screenshots/20.24.9/knowledge-graph.png" alt="Neural Graph linking the sample project to seven keywords, including elevation and routes" width="720" />
 </p>
 
-### Session History — immutable audit trail
+### Session History — recent work and decisions
 
-Every session is logged with files changed, decisions made, and TODOs. Search, filter, and replay any past session.
+Read saved sessions from newest to oldest. In this example, the decision to use kilometres appears alongside the route preview change.
 
 <p align="center">
-  <img src="docs/session-ledger.jpg" alt="Session Ledger — 93 sessions, 847 decisions logged across 12 projects" width="700" />
+  <img src="docs/screenshots/20.24.9/session-ledger.png" alt="Recent Sessions with a decision to show distances in kilometres" width="720" />
 </p>
 
 ### Inference Metrics — see where your tokens go
@@ -646,10 +712,10 @@ Prism: "Correct — your revert would hide the ticket entirely."
 
 ### Time Travel
 
-Roll back to any previous session state. Compare diffs between versions. Restore a known-good state with one click.
+Find an earlier handoff by its version and summary. Use it to recover project context while keeping your Git history intact.
 
 <p align="center">
-  <img src="docs/time-travel-timeline.jpg" alt="Time Travel — version timeline with diff view and one-click restore" width="500" />
+  <img src="docs/screenshots/20.24.9/handoff-versions.png" alt="Four saved handoff versions for the sample trail map project" width="720" />
 </p>
 
 ### Cognitive Routing
@@ -658,23 +724,27 @@ Three memory types, automatically sorted: **episodic** (what happened — sessio
 
 ### Multi-Agent Hivemind
 
-Coordinate multiple AI agents working on the same project. Each agent has its own session, but they share memory through the knowledge graph. The Hivemind Radar shows real-time agent status, tasks, and activity.
+Before assigning work, check who is already on it. Hivemind Radar shows each role’s current task, status and last heartbeat. Here, QA is testing offline directions while the developer builds the route planner.
 
 <p align="center">
-  <img src="docs/hivemind-radar.jpg" alt="Hivemind Radar — 5 agents with real-time status, tasks, and activity feed" width="500" />
+  <img src="docs/screenshots/20.24.9/hivemind-radar.png" alt="Hivemind Radar with four sample roles, their tasks, status indicators and heartbeat times" width="420" />
 </p>
 
 ### Neural Search
 
-Search across all memories with highlighted results, knowledge graph editing, and memory density metrics.
+Open Vector Search to look up past work. Leave Context Boost enabled to favor the selected project.
 
 <p align="center">
-  <img src="docs/v6_cognitive_load_dashboard.jpg" alt="Neural Search with Knowledge Graph Editor and Memory Density" width="500" />
+  <img src="docs/screenshots/20.24.9/search.png" alt="Vector Search input with Context Boost enabled" width="720" />
 </p>
 
 ---
 
 ## Local-first and privacy
+
+The table covers Prism memory and inference. The optional `prism scm` commands can send search queries or full file contents to Synalux even when signed out. Your host can send
+prompts and retrieved context to its model provider even when you are signed
+out of Synalux. Check the host's data settings before saving sensitive material.
 
 Signed-out Prism uses local memory and can use local models directly. A Synalux account adds the cloud features included in its plan and provides the policy that managed local inference needs. Cloud sync and team sharing use the Synalux portal.
 
@@ -684,7 +754,7 @@ Signed-out Prism uses local memory and can use local models directly. A Synalux 
 | Inference | Direct use of local models. Managed `prism_infer` needs Synalux's policy (below). | Local models with plan-eligible Synalux fallback |
 | Synalux credentials | None | Account credentials |
 | Synalux web search / scrape | Unavailable | Available with an eligible plan (provider keys server-side) |
-| User content sent to Synalux | None | Memory text, file paths, search queries, and inference prompts/drafts when their cloud feature is used, sent to the portal over TLS. Cloud memory writes have personal identifiers redacted. Inference and route requests are transient. |
+| Memory and inference content sent to Synalux | None | Memory text, file paths, search queries, and inference prompts/drafts when their cloud feature is used, sent to the portal over TLS. Cloud memory writes have personal identifiers redacted. Inference and route requests are transient. |
 | Works offline | ✅ | Local features yes; sync/cloud no |
 
 **The sign-in on this machine.** After you sign in, the dashboard keeps your
@@ -812,9 +882,9 @@ regardless of plan or `cloud_fallback`. See [oMLX behavior](docs/omlx.md#runtime
 
 ## Why Prism Coder
 
-**Your local data stays on your device.** Memory, local models and the answer
-check run on your machine. Data leaves it only when you turn
-on a cloud feature, and then only what that feature needs; see
+**Local memory is stored on your device.** Connected services can process
+data off your device. Your host may also send recalled information to its
+model provider. See
 [Local-first and privacy](#local-first-and-privacy).
 
 - **Local use is free**, with no cap on the local model size; managed
@@ -1130,9 +1200,6 @@ The LLM context window is treated as ephemeral scratch space; durable state live
 ```bash
 prism load <project>      # load session context
 prism save                # save ledger + handoff
-prism search <query>      # search code across repos (exact / regex / symbol / semantic)
-prism review <files...>   # AI code review — security, performance, style
-prism scan <files...>     # security scan — secrets, licenses, Dockerfile
 prism browser ...         # persistent local browser testing and structured automation
 prism push                # push local SQLite to the cloud backend
 prism register-models     # alias dcostenco/prism-coder:* -> prism-coder:*
@@ -1164,22 +1231,34 @@ The compatibility patches are best effort; they are not a CAPTCHA-bypass
 guarantee. See [Prism Browser local testing](docs/prism-browser.md) for the
 command surface, safety model, and verified acceptance cases.
 
-### `prism search` — semantic code search
+**Remote SCM commands.** Even when signed out, search sends your query and
+review and scan send file names and full file contents to the configured
+endpoint (`https://synalux.ai` by default). Use only data you have permission
+to share. Replace `OWNER/NAME` with your repository. Search defaults to exact
+matching. Add `--mode semantic` for semantic search.
+
+```text
+prism scm search <query> --repo OWNER/NAME
+prism scm review <files...> --repo OWNER/NAME
+prism scm scan <files...> --repo OWNER/NAME
+```
+
+### `prism scm search` — semantic code search
 
 <p align="center">
-  <img src="docs/scm_search_cli.jpg" alt="prism search — semantic code search with relevance scores" width="500" />
+  <img src="docs/screenshots/20.24.9/scm-search.png" alt="Prism 20.24.9 help for prism scm search with supported options" width="740" />
 </p>
 
-### `prism review` — AI code review with security and privacy checks
+### `prism scm review` — AI code review with security and privacy checks
 
 <p align="center">
-  <img src="docs/scm_review_cli.jpg" alt="prism review — AI code review with security and privacy findings" width="400" />
+  <img src="docs/screenshots/20.24.9/scm-review.png" alt="Prism 20.24.9 help for prism scm review with supported options" width="740" />
 </p>
 
-### `prism scan` — security scanner for secrets, Dockerfiles, licenses
+### `prism scm scan` — security scanner for secrets, Dockerfiles, licenses
 
 <p align="center">
-  <img src="docs/scm_scan_cli.jpg" alt="prism scan — security scan finding secrets and container issues" width="400" />
+  <img src="docs/screenshots/20.24.9/scm-scan.png" alt="Prism 20.24.9 help for prism scm scan with supported options" width="740" />
 </p>
 
 ---
@@ -2067,7 +2146,9 @@ only defence and there is no fresher record to compare against. Tracked as
 
 ## What's New in v20.5.0 – v20.5.2
 
-### The First Message Never Leaves Your Machine
+<a id="the-first-message-never-leaves-your-machine"></a>
+
+### Prism matches first-message keywords locally
 
 Symptom-triggered skills — the rules that fire on "can't see X", "no rows",
 "the list is empty" — are meant to load on the turn an incident report arrives.
